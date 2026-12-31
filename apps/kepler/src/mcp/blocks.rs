@@ -257,6 +257,13 @@ fn edit(name: &str, plan: &Plan, seen: &Seen) -> Result<Edit, String> {
                 path: Document::try_from(path.clone()).map_err(|e| e.to_string())?,
                 text: text.clone(),
             },
+            // Such as a system's Rust or a shader. The hub holds only documents and texts.
+            Step::File { path, .. } if !is_document(path.doc()) => {
+                return Err(format!(
+                    "nothing changed: the hub can't hold {path} yet. Use `kepler block` in the \
+                     game's folder"
+                ));
+            }
             Step::File { path, text } => {
                 let value = read_document(path.doc(), text).and_then(Data::new);
                 let value = value.ok_or_else(|| format!("{path}: the hub can't take it"))?;
@@ -314,6 +321,13 @@ fn is_text(doc: &str) -> bool {
         .rsplit_once('.')
         .map(|(_, end)| end.to_ascii_lowercase());
     matches!(end.as_deref(), Some("md" | "txt"))
+}
+
+fn is_document(doc: &str) -> bool {
+    let end = doc
+        .rsplit_once('.')
+        .map(|(_, end)| end.to_ascii_lowercase());
+    matches!(end.as_deref(), Some("json" | "yaml" | "yml"))
 }
 
 /// What the hub writes for a document of a block.
@@ -597,6 +611,33 @@ mod tests {
             why.contains("\"registry\" in the project, on this machine"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn the_hub_takes_no_file_that_is_not_a_document_or_a_text() {
+        let seen = Seen {
+            game: Game::default(),
+            revision: Revision(0),
+            several: BTreeSet::new(),
+        };
+        for doc in [
+            "shaders/glow.wgsl",
+            "systems/glow/Cargo.toml",
+            "models/glow.gltf",
+        ] {
+            let plan = Plan {
+                edits: vec![Step::File {
+                    path: Path::parse(doc).unwrap(),
+                    text: "text".into(),
+                }],
+                texts: BTreeMap::new(),
+            };
+            let why = edit("glow", &plan, &seen).unwrap_err();
+            assert!(
+                why.contains(&format!("the hub can't hold {doc} yet")),
+                "{why}"
+            );
+        }
     }
 
     #[test]

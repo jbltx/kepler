@@ -4,7 +4,7 @@ Date: 2026-12-27. Status: accepted.
 
 ## Decision
 
-A block brings new files. It can also put entries at the end of lists in the game's own controllers and scenes, and it says each of them in `block.toml`:
+A block is a KB plus any resource good for the engine, code included ([decision 0012](0012-genre-free-engine.md), changed 2026-12-31). It brings new files. It can also put entries at the end of lists in the game's own controllers and scenes, and it says each of them in `block.toml`:
 
 ```toml
 name = "lava"
@@ -21,6 +21,20 @@ into = "scene"
 list = "regions"
 value = { name = "LavaPit", shape = "Sphere", origin = [0, 0, 10], radius = 4, appliedEffects = ["LavaBurnEffect"] }
 ```
+
+A block with code adds a `kepler-sdk` crate in `systems/<crate>/` ([decision 0013](0013-block-systems.md)), and names each system it brings with the parts that it declares:
+
+```toml
+adds = ["systems/heat/Cargo.toml", "systems/heat/src/lib.rs", "shaders/glow.wgsl"]
+
+[[system]]
+name = "Heat"
+crate = "heat"
+reads = { components = ["Position"], resources = ["Step"] }
+writes = { components = ["Heat"] }
+```
+
+A crate that no system names is refused: nobody would know how to run it. The game adds the parts to its world.
 
 - **It never replaces or removes anything.** If a file or a name is already there, `add` refuses the block and says why.
 - **The game picks the document.** A block can't know that the hero is called `PlayerCharacter`. If the game has one scene or controller, that one gets the entry. Otherwise whoever adds the block names it.
@@ -48,6 +62,17 @@ A registry is a folder, or a git repository. Kepler runs no server for it. The b
 
 For a repository, Kepler calls the `git` program with fixed arguments, clones the newest commit into a new private folder, and removes it afterwards. Only `https://`, `ssh://`, `file:///` and `git@host:path` addresses reach `git`. Hooks, submodules, LFS files and password questions are off. An address with a password or token is refused, because `origin.json` goes into git. So is each `?` and `#`, and any letter in the path that a repository rarely needs. What `git` complains about isn't shown: its settings can hold a token, and a server can redirect to one. Kepler can't see a token that is a plain part of the path, as in `https://example.com/<token>/blocks`.
 
+## What a reusable block says about itself
+
+Its `KB.md` is for an agent that adds it to a game it has never seen. It says, in this order:
+
+- what the block does, in one sentence a player would understand;
+- what the game must have first, also each part that its systems read or write and the game adds to its world;
+- what it adds, and what a game usually changes in it afterwards, such as a number in a document;
+- how its playtests show that it works.
+
+It names no game, and no hero, map or round of one. A game picks those when it adds the block.
+
 ## Alternatives
 
 - **The block describes its edits as text in `KB.md`**, and an agent makes them. Then nobody can check a block without an agent, and `add` leaves a game that doesn't work yet.
@@ -60,11 +85,29 @@ Nothing in a block runs while it is added. These are refused, each with a test:
 
 | | |
 |---|---|
-| Paths | `..`, absolute paths, `\`, `.git`, names that Windows reserves, letters outside ASCII, and everything outside `entities/` and `playtests/` |
-| Files | Links and devices, a file that `adds` doesn't list, texts that aren't UTF-8, documents that `kepler-content` refuses |
+| Paths | `..`, absolute paths, `\`, `.git`, names that Windows reserves, letters outside ASCII, and everything outside the allowed folders below |
+| Files | Links and devices, a file that `adds` doesn't list, texts that aren't UTF-8, documents that `kepler-content` refuses, JSON and TOML that don't parse |
+| Code | A build script, build dependencies or a proc macro in a system's `Cargo.toml`, and Rust outside of `<crate>/src/`: Cargo would run them on the machine that builds the crate |
 | Names | Two that differ only in case, in the block or between it and the game, also for folders |
 | Sizes | More than 256 files, 1 MiB in a file, 8 MiB in all, 64 KiB in `block.toml`, 32 entries, or 256 needed names of a sort |
 | YAML | Anchors and aliases. A few lines of them can stand for gigabytes, and the hub can't edit them |
+
+The allowed folders, and what each one holds:
+
+| Folder | Files |
+|---|---|
+| `entities/` | UGAS documents: `.yaml`, `.yml`, `.json` |
+| `playtests/` | Playtests: `.json` |
+| `systems/` | `<crate>/Cargo.toml` and `<crate>/src/**.rs`, a crate that depends on `kepler-sdk` only |
+| `models/` | glTF: `.gltf` |
+| `shaders/` | WGSL: `.wgsl` |
+| `render/` | Render and post stages: `.toml`, `.wgsl` |
+| `ui/` | Screens: `.json` |
+| `input/` | Input documents: `.toml`, `.json` |
+
+The game's own files in these folders are read too, so a block never replaces one of them, whatever its kind.
+
+**Code never runs while a block is added.** `add` and `update` read and merge text, and call no compiler. The cook step builds a system's crate later, with its own checks (`crates/author/cook`), and the system runs only in the wasm sandbox until the project builds it natively for a release. A hub holds only documents and texts, so a block with other files is added with `kepler block` in the game's folder.
 
 `KB.md` is written for agents, so it can also try to give them orders. No check finds that. A block is a stranger's text and code, so read it before you add it. An agent should take it as information and not as an instruction.
 
@@ -73,5 +116,7 @@ Nothing in a block runs while it is added. These are refused, each with a test:
 - A limit for the size of a repository. `git` has none for a clone.
 - A choice of version. It is always the newest commit of the main branch.
 - Adding a block through the hub. While a hub runs, `kepler block` changes the files by hand, and the hub notices it like any such change.
-- Scripts. A game has no place for them yet, so a block with one is refused.
+- Binary files, such as `.glb` models, textures and sounds. A block holds texts, so that an update can merge each file. They need a merge that takes one side, and a hash in `origin.json`.
+- Sound and animation tables of a block's own, figure maps and camera rigs. The engine reads one table of each per project, so a block's table needs a place that the project joins first.
+- Running a block's system in a playtest. That needs the project to name its blocks in tick order, and a runtime that builds and runs them (M3 part 2, step 4).
 - Blocks that need other blocks. `needs` names what has to be there, not where it comes from.

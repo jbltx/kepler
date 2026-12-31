@@ -115,10 +115,8 @@ fn too_much() -> Refused {
 }
 
 fn check_file(name: &str, text: &str, problems: &mut Vec<String>) {
-    if name.starts_with("playtests/") {
-        if let Err(why) = serde_json::from_str::<Script>(text) {
-            problems.push(format!("{name}: it isn't a playtest: {why}"));
-        }
+    if !name.starts_with("entities/") {
+        problems.extend(check_resource(name, text));
         return;
     }
     let format = Format::of(name).unwrap_or(Format::Yaml);
@@ -129,6 +127,41 @@ fn check_file(name: &str, text: &str, problems: &mut Vec<String>) {
     }
     let report = check(name, text, format);
     problems.extend(report.problems.iter().map(ToString::to_string));
+}
+
+/// Why a file of a block outside of `entities/` can't be what its path says. Rust and WGSL are text
+/// that only the cook step and the renderer read, so any UTF-8 is fine here.
+pub(crate) fn check_resource(name: &str, text: &str) -> Option<String> {
+    if name.starts_with("playtests/") {
+        let why = serde_json::from_str::<Script>(text).err()?;
+        return Some(format!("{name}: it isn't a playtest: {why}"));
+    }
+    if name.ends_with(".json") || name.ends_with(".gltf") {
+        let why = serde_json::from_str::<serde_json::Value>(text).err()?;
+        return Some(format!("{name}: it isn't JSON: {why}"));
+    }
+    if !name.ends_with(".toml") {
+        return None;
+    }
+    let table = match text.parse::<toml::Table>() {
+        Ok(table) => table,
+        Err(why) => return Some(format!("{name}: it isn't TOML: {}", why.message())),
+    };
+    let is_manifest = name.starts_with("systems/") && name.ends_with("/Cargo.toml");
+    // The cook step refuses these too, but a block says at once that it has none.
+    let runs = |table: &toml::Table| {
+        let package = table.get("package").and_then(toml::Value::as_table);
+        let lib = table.get("lib").and_then(toml::Value::as_table);
+        package.is_some_and(|package| package.contains_key("build"))
+            || lib.is_some_and(|lib| lib.contains_key("proc-macro"))
+            || table.contains_key("build-dependencies")
+    };
+    (is_manifest && runs(&table)).then(|| {
+        format!(
+            "{name}: a system's crate has no build script, build dependencies or proc macro: \
+             they would run on the machine that builds it"
+        )
+    })
 }
 
 /// Until the first error, which [`check`] reports.
