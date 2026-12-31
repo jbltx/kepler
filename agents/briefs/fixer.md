@@ -15,3 +15,5 @@ Before every push: git fetch origin && git merge origin/main, and rerun the quic
 Timebox: the job ends at 90 minutes, setup included. If you can't finish within 70 minutes, push what works, say what is left in a comment on the PR, and stop. Then delete the coverage build to save disk: rm -rf "$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/llvm-cov-target".
 
 When you are done, say what you pushed in a comment on the PR, and stop. `needs-fix` goes once `gate` passes. The folder is deleted when you stop.
+
+Before you open an issue, search the open ones: `gh issue list --state open --search "<key words>"`, also by the name of the failing test. If one matches, add what you saw there as a comment instead. Open a new issue only when none does.
