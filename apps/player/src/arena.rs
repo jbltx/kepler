@@ -4,7 +4,7 @@
 use crate::{
     figure::{self, Character, Characters, Posed},
     follow::{RIGHT, TO_EYE, UP},
-    show::{Seen, Show},
+    show::{Place, Seen, Show},
 };
 use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
 use kepler_arena::{
@@ -176,7 +176,7 @@ impl ArenaShow {
     }
 
     /// `shown` is where the others are shown, if not where the game has them.
-    fn remember(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Vec3>) {
+    fn remember(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Place>) {
         let tick = arena.world().tick();
         let place = |entity| arena.actors().find(|a| a.entity == entity)?.position;
         for happened in arena.happened() {
@@ -263,8 +263,8 @@ impl ArenaShow {
     /// What the actor does, for the clip of its model, and where it faces. Both follow the way it
     /// is shown on, `place` if there is one: an other one shown where the server had it turns and
     /// walks as it moves there, and not as the prediction moves it.
-    fn body(&mut self, actor: Actor, place: Option<Vec3>, tick: u64) {
-        let Some(place) = place.or(actor.position) else {
+    fn body(&mut self, actor: Actor, shown: Option<Place>, tick: u64) {
+        let Some(place) = shown.map(|shown| shown.at).or(actor.position) else {
             return;
         };
         let hurt = self.health.get(&actor.entity).and_then(|(_, hurt)| *hurt);
@@ -274,7 +274,9 @@ impl ArenaShow {
             facing: Quat::IDENTITY,
             ik: Ik::default(),
         });
-        let step = place - body.place;
+        // A tick's step. One shown elsewhere moves in the time between frames, which can be more
+        // or less than a tick: its way says how fast.
+        let step = shown.map_or(place - body.place, |shown| shown.per_tick);
         let step = Vec3::new(step.x, 0.0, step.z);
         let is_down = is_down(&actor);
         // Up from down, the character stands somewhere else: a new life starts at the spawn point.
@@ -585,7 +587,7 @@ impl Show for ArenaShow {
         self.see_shown(arena, &BTreeMap::new())
     }
 
-    fn see_shown(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Vec3>) -> Vec<Seen> {
+    fn see_shown(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Place>) -> Vec<Seen> {
         self.remember(arena, shown);
         let tick = arena.world().tick();
         let actors: Vec<_> = arena.actors().collect();
@@ -1086,6 +1088,38 @@ mod tests {
         let walk = hero.rate(Doing::Walking, kepler_arena::WALK_SPEED, posed.scale);
         assert!(walk > 2.0, "{walk}");
         assert!((rate - want).abs() < 0.01 * want, "{rate} {want}");
+    }
+
+    /// Another one, shown on the way between two snapshots of the server, walks as fast as that way
+    /// goes, at any frame rate. Before, its speed came from the step between two frames, as if each
+    /// were a tick: at 30 frames a second it went twice as fast (#861).
+    #[test]
+    fn an_other_one_shown_elsewhere_walks_alike_at_any_frame_rate() {
+        let setup = setup();
+        let walk = |frames_a_second: f32| {
+            let mut show = ArenaShow::new(setup.clone()).with_characters(Some(Characters::arena()));
+            let arena = show.start();
+            let other = arena.actors().find(|a| !a.is_player).unwrap();
+            let start = other.position.unwrap();
+            let per_tick = Vec3::X * (kepler_arena::WALK_SPEED / TICKS_PER_SECOND);
+            let ticks_a_frame = TICKS_PER_SECOND / frames_a_second;
+            for frame in 0..20_u8 {
+                let at = start + per_tick * (f32::from(frame) * ticks_a_frame);
+                let shown = BTreeMap::from([(other.entity, Place { at, per_tick })]);
+                show.see_shown(&arena, &shown);
+            }
+            let body = &show.bodies[&other.entity];
+            (body.animator, body.facing)
+        };
+        let at_60 = walk(60.0);
+        assert!(matches!(at_60.0.doing(), Doing::Walking | Doing::Running));
+        for frames_a_second in [30.0, 144.0] {
+            assert_eq!(
+                walk(frames_a_second),
+                at_60,
+                "at {frames_a_second} frames a second"
+            );
+        }
     }
 
     /// While the hero runs, the picture holds each planted foot where it touched the floor. The

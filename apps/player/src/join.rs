@@ -624,6 +624,105 @@ pub(crate) mod tests {
         near(&shown(&player), &at_35, "the newest");
     }
 
+    /// The pile, with one ball as the own hero, which the camera follows.
+    struct Hero {
+        pile: Pile,
+        hero: kepler_ecs::Entity,
+    }
+
+    impl crate::show::Show for Hero {
+        type Game = Scene;
+
+        fn start(&mut self) -> Scene {
+            self.pile.start()
+        }
+
+        fn see(&mut self, scene: &Scene) -> Vec<crate::show::Seen> {
+            let mut seen = self.pile.see(scene);
+            for seen in &mut seen {
+                seen.is_focus = seen.key.0 == self.hero;
+            }
+            seen
+        }
+
+        fn places(&self, scene: &Scene) -> std::collections::BTreeMap<kepler_ecs::Entity, Vec3> {
+            self.pile.places(scene)
+        }
+
+        fn status(&self, scene: &Scene) -> String {
+            self.pile.status(scene)
+        }
+    }
+
+    /// The hero flies on while the server's snapshots differ only in another ball, which the player
+    /// didn't predict. Each snapshot restores and runs again to the same hero, so the hero is shown
+    /// where it is predicted: its own flight on the frame's new ticks is no correction (#861).
+    #[test]
+    fn a_correction_of_another_one_doesnt_hold_the_hero_back() {
+        use crate::show::Show;
+        const FRAME: Duration = Duration::from_millis(16);
+        let mut server = Scene::new(20);
+        let before = Pile { bodies: 20 }.places(&server);
+        server
+            .input(&Throw {
+                from: Vec3::new(-30.0, 40.0, 0.0),
+                velocity: Vec3::new(8.0, 15.0, 0.0),
+            })
+            .unwrap();
+        server.tick().unwrap();
+        let places = Pile { bodies: 20 }.places(&server);
+        let hero = *places.keys().find(|e| !before.contains_key(e)).unwrap();
+        for _ in 1..30 {
+            server.tick().unwrap();
+        }
+        let fake = Driven::default();
+        let show = Hero {
+            pile: Pile { bodies: 20 },
+            hero,
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(fake.clone()))));
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        *fake.ahead.borrow_mut() = Some(40);
+        for _ in 0..3 {
+            player.advance(FRAME).unwrap();
+        }
+        assert_eq!(player.ticks(), 40);
+        let hero_at = |scene: &Scene| Pile { bodies: 20 }.places(scene)[&hero];
+        for round in 0..3_u64 {
+            // Another ball that only the server has, far from the hero.
+            server
+                .input(&Throw {
+                    from: Vec3::new(30.0, 40.0, 30.0 + round as f32 * 5.0),
+                    velocity: Vec3::Y * 5.0,
+                })
+                .unwrap();
+            for _ in 0..5 {
+                server.tick().unwrap();
+            }
+            fake.states
+                .borrow_mut()
+                .push(server.world().save().unwrap());
+            // The player runs 4 more ticks on the frame of the snapshot.
+            let ahead = 44 + round * 4;
+            *fake.ahead.borrow_mut() = Some(ahead);
+            player.advance(FRAME).unwrap();
+            assert_eq!(player.ticks(), ahead);
+            // The server's own run to that tick is what the player predicts.
+            let mut want = Scene::new(20);
+            want.world_mut()
+                .load(&server.world().save().unwrap())
+                .unwrap();
+            while want.world().tick() < ahead {
+                want.tick().unwrap();
+            }
+            let shown = player.picture().focus.unwrap();
+            let off = (shown - hero_at(&want)).length();
+            assert!(off < 1e-4, "round {round}: the hero is shown {off} behind");
+        }
+    }
+
     /// The server says WATCH with a snapshot on the same frame: the player shows that snapshot,
     /// and doesn't blend from what it predicted (#861).
     #[test]

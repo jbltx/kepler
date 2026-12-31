@@ -154,6 +154,23 @@ impl<K: Ord + Clone> Delayed<K> {
         }
     }
 
+    /// How far this one is shown to move in a tick of time now: along the way to the newest
+    /// snapshot, and not at all once it is there. `None` as for [`at`](Self::at). It doesn't
+    /// depend on how often the client draws, so a frame rate never changes how fast one walks.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // As in `advance`.
+    pub fn velocity(&self, key: &K) -> Option<[f32; 3]> {
+        let (_, places) = self.newest.as_ref()?;
+        let to = *places.get(key)?;
+        let gap = self.gap as f32;
+        match self.from.get(key) {
+            Some(from) if self.since < gap => {
+                Some(std::array::from_fn(|i| (to[i] - from[i]) / gap))
+            }
+            _ => Some([0.0; 3]),
+        }
+    }
+
     /// The tick of the newest snapshot.
     #[must_use]
     pub fn tick(&self) -> Option<u64> {
@@ -194,6 +211,22 @@ mod tests {
             (delayed.tick(), delayed.at(&1)),
             (Some(14), Some([4.0, 0.0, 0.0]))
         );
+    }
+
+    #[test]
+    fn the_speed_on_the_way_doesnt_depend_on_the_frames() {
+        let mut delayed = Delayed::default();
+        delayed.snapshot(10, BTreeMap::from([(1, [0.0; 3])]));
+        assert_eq!(delayed.velocity(&1), Some([0.0; 3]), "nowhere to come from");
+        assert_eq!(delayed.velocity(&2), None);
+        delayed.snapshot(14, BTreeMap::from([(1, [4.0, 0.0, 8.0]), (2, [9.0; 3])]));
+        assert_eq!(delayed.velocity(&2), Some([0.0; 3]), "a new one stands");
+        for step in [0.5, 2.0, 0.25] {
+            assert_eq!(delayed.velocity(&1), Some([1.0, 0.0, 2.0]));
+            delayed.advance(step);
+        }
+        delayed.advance(1.25);
+        assert_eq!(delayed.velocity(&1), Some([0.0; 3]), "there");
     }
 
     #[test]

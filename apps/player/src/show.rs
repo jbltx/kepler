@@ -43,7 +43,7 @@ pub trait Show {
     /// game has them: see [`places`](Self::places). What follows from how they move, such as where
     /// they face and how they walk, follows from that way, so that nothing of the prediction shows
     /// on them.
-    fn see_shown(&mut self, game: &Self::Game, _shown: &BTreeMap<Entity, Vec3>) -> Vec<Seen> {
+    fn see_shown(&mut self, game: &Self::Game, _shown: &BTreeMap<Entity, Place>) -> Vec<Seen> {
         self.see(game)
     }
 
@@ -73,6 +73,15 @@ pub trait Show {
     fn values(&self, _game: &Self::Game) -> Values {
         Values::default()
     }
+}
+
+/// Where a character is shown, if not where the game has it, and how fast it moves there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub at: Vec3,
+    /// How far it is shown to move in a tick of time. A step between two frames would depend on
+    /// the frame rate.
+    pub per_tick: Vec3,
 }
 
 /// Something to draw. Between two ticks it's on the way from where it was to where it is.

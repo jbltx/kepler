@@ -71,9 +71,10 @@ pub struct Player<S: Show> {
     rewind_due: bool,
     /// The newest snapshot of the server, to go back to when the person stops driving.
     snapshot: Option<Vec<u8>>,
-    /// The server's snapshot corrected the prediction in this frame, and where each part of the own
-    /// hero was shown before. [`predict`](Self::predict) shows it.
-    corrected: Option<BTreeMap<(Entity, u16), Vec3>>,
+    /// The server's snapshot corrected the prediction in this frame: where each part of the own
+    /// hero was shown before, and how far the correction moved the hero at that same tick.
+    /// [`predict`](Self::predict) shows it.
+    corrected: Option<Corrected>,
 }
 
 /// Who owns a run that the player only shows.
@@ -335,6 +336,9 @@ impl<S: Show> Player<S> {
         // Where each part of the own hero was predicted, to show it there after the correction.
         // The others are the server's anyway.
         let focus = self.focus();
+        // Where the hero was predicted at the tick that the player runs to again, to measure the
+        // correction there: what the hero goes on to do on this frame's new ticks is no correction.
+        let from = focus.and_then(|focus| self.places_now().get(&focus).copied());
         let was: BTreeMap<_, _> = if self.predicting && self.loaded {
             self.now
                 .iter()
@@ -373,25 +377,35 @@ impl<S: Show> Player<S> {
         if self.predicting {
             // `predict` shows it, once in the frame: the others' way on the screen goes on from the
             // frame before.
-            self.corrected = Some(was);
+            let to = focus.and_then(|focus| self.places_now().get(&focus).copied());
+            let moved = from
+                .zip(to)
+                .map(|(from, to)| std::array::from_fn(|i| from[i] - to[i]));
+            self.corrected = Some(Corrected { was, moved });
         } else {
             self.now = self.see();
-            self.correct(&BTreeMap::new());
+            self.correct(&Corrected::default());
         }
         Ok(())
     }
 
-    /// Shows each part of the own hero where it was, `was`, before the correction that the game
-    /// shows now, and moves it to where it is a step a frame.
-    fn correct(&mut self, was: &BTreeMap<(Entity, u16), Vec3>) {
+    /// Shows each part of the own hero where it was before the correction that the game shows
+    /// now, and moves it to where it is a step a frame.
+    fn correct(&mut self, corrected: &Corrected) {
         let smoothing = kepler_client::Smoothing::DEFAULT;
+        let was = &corrected.was;
         let mut offsets = std::mem::take(&mut self.offsets);
         // Something new, or gone, has no place to be shown from.
         offsets.retain(|key, _| was.contains_key(key));
         for seen in &self.now {
             if let Some(was) = was.get(&seen.key) {
                 let offset = offsets.entry(seen.key).or_default();
-                offset.correct(&smoothing, array(*was), array(seen.thing.at.position));
+                match corrected.moved {
+                    // Measured at one tick: the ticks that ran since move the hero as they should.
+                    Some(moved) => offset.correct(&smoothing, moved, [0.0; 3]),
+                    // A show without places: what was shown against what is predicted now.
+                    None => offset.correct(&smoothing, array(*was), array(seen.thing.at.position)),
+                }
             }
         }
         offsets.retain(|_, offset| *offset != kepler_client::Offset::default());
@@ -437,8 +451,8 @@ impl<S: Show> Player<S> {
         if ran > 0 || corrected.is_some() {
             self.now = self.see();
         }
-        if let Some(was) = corrected {
-            self.correct(&was);
+        if let Some(corrected) = corrected {
+            self.correct(&corrected);
         }
         for offset in self.offsets.values_mut() {
             offset.frame(&kepler_client::Smoothing::DEFAULT);
@@ -479,7 +493,12 @@ impl<S: Show> Player<S> {
             .filter(|entity| Some(*entity) != focus)
             .filter_map(|entity| {
                 let [x, y, z] = self.others.at(&entity)?;
-                Some((entity, Vec3::new(x, y, z)))
+                let [dx, dy, dz] = self.others.velocity(&entity)?;
+                let place = crate::show::Place {
+                    at: Vec3::new(x, y, z),
+                    per_tick: Vec3::new(dx, dy, dz),
+                };
+                Some((entity, place))
             })
             .collect();
         self.show.see_shown(&self.game, &shown)
@@ -828,6 +847,16 @@ fn end_tag(at: Vec3, result: &str, next: &str) -> kepler_ui::Tag {
         edges: kepler_ui::Edges::Clamp { margin: 12.0 },
         occlusion: kepler_ui::Occlusion::Ignore,
     }
+}
+
+/// A correction of the own hero by a snapshot of the server.
+#[derive(Default)]
+struct Corrected {
+    /// Where each part of the hero was shown before.
+    was: BTreeMap<(Entity, u16), Vec3>,
+    /// How far the correction moved the hero, from where it was predicted to where it is, at the
+    /// same tick. `None` if the show doesn't say where the hero is.
+    moved: Option<[f32; 3]>,
 }
 
 fn array(v: Vec3) -> [f32; 3] {
