@@ -33,6 +33,8 @@ pub fn passes() -> Result<Passes> {
 
 /// Turns the post effects on or off. If they can't be on, it says why, and the picture goes on
 /// without them. Gives whether they are on.
+// A page has no picture without a window, which is all that calls it now.
+#[cfg_attr(target_arch = "wasm32", expect(dead_code))]
 pub fn set(renderer: &mut Renderer, gpu: &Gpu, on: bool) -> bool {
     let passes = if on {
         match passes() {
