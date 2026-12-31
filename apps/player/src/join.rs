@@ -334,6 +334,11 @@ mod tests {
         player.advance(FRAME).unwrap();
         assert_eq!(player.ticks(), 40);
         assert_eq!(player.hash().unwrap(), server.world().hash().unwrap());
+        // Each snapshot that it restored, with its tick, for `kepler replay check --hashes`.
+        assert!(player.has_server());
+        let ticks: Vec<u64> = player.restored().iter().map(|(tick, _)| *tick).collect();
+        assert_eq!(ticks, [37, 38, 39, 40]);
+        assert_eq!(player.restored()[3].1, server.world().hash().unwrap());
         assert!(!player.picture().things.is_empty());
         assert_ne!(player.status(), "waiting for the server");
 
