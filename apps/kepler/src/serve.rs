@@ -386,7 +386,9 @@ fn serve(options: &Options) -> Result<u8, Failure> {
             let left = wake.saturating_duration_since(Instant::now());
             if let Some(connection) = listener.wait_accept(left) {
                 let player = host.connect();
-                let connection = Lagged::new(connection, options.lag, SEED ^ u64::from(player.0));
+                let seed = SEED ^ u64::from(player.0);
+                let clock = Box::new(move || micros(start.elapsed()));
+                let connection = Lagged::new(connection, options.lag, seed, clock);
                 seats.push(Seat {
                     player,
                     connection,
