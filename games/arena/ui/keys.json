@@ -17,6 +17,7 @@
           { "text": "Left click: fireball", "size": 20 },
           { "text": "P: pause    N: one tick    Enter: play again", "size": 20 },
           { "text": "Changing a key comes later.", "size": 16, "color": "#ffffffa0" },
+          { "text": "G: graphics", "size": 16, "color": "#ffffffa0" },
           { "text": "K: close", "size": 16, "color": "#ffffffa0" }
         ]
       }
