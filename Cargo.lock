@@ -2010,7 +2010,9 @@ dependencies = [
 name = "kepler-relay"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.4.4",
  "kepler-netsim",
+ "kepler-wire",
 ]
 
 [[package]]
