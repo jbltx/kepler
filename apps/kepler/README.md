@@ -109,3 +109,5 @@ The hub reads and writes JSON and YAML. Agents see the same values in both.
 - At most 32 calls wait for their turn. More get an error, and nothing of them was done.
 - Subagents of one program share its name, its session and its news.
 - Text from other agents is in quotes and marked as data. That lowers the risk that an agent obeys it. It doesn't remove it.
+
+`kepler relay serve` forwards packets between peers that can't reach each other, over WebTransport. It prints its address and the SHA-256 of its certificate, as `serve-game` does. A peer joins a room by id through `kepler_relay::Peer` and sends to one peer of it or to all. The relay reads only the room and the peer, never what they send. `kepler relay serve --help` lists its limits, and [`deploy/README.md`](../../deploy/README.md) says how to run it in a container.

@@ -1674,6 +1674,7 @@ dependencies = [
  "kepler-hub",
  "kepler-netsim",
  "kepler-protocol",
+ "kepler-relay",
  "kepler-replay",
  "kepler-server",
  "kepler-ugas",
@@ -1999,6 +2000,13 @@ dependencies = [
  "kepler-ecs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kepler-relay"
+version = "0.0.0"
+dependencies = [
+ "kepler-netsim",
 ]
 
 [[package]]
