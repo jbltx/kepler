@@ -2,6 +2,10 @@
 //!
 //! The glyphs come from an atlas of one channel, which says how much of each pixel they cover.
 //! Whoever lays out the text fills it, with [`Overlay::resize_atlas`] and [`Overlay::write_atlas`].
+//!
+//! A frame asks the graphics card for as little as it can: the writes to the atlas go up together,
+//! quads and sizes only when they change, and a [`Batch`] draws several overlays with one submit. On macOS each submit and each upload costs
+//! Metal objects, and a text that changes 4 times a second made them pile up (#817).
 
 use crate::{Frame, Gpu};
 use bytemuck::{Pod, Zeroable};
@@ -44,6 +48,31 @@ struct Globals {
     padding: [f32; 2],
 }
 
+/// What an overlay asked the graphics card for since it was made. Each is an object of the card's
+/// driver, or a staging buffer in wgpu, so a frame that changes nothing should add none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Made {
+    /// Buffers: for the sizes, and for the quads each time they need more room.
+    pub buffers: u32,
+    /// Atlases.
+    pub textures: u32,
+    pub bind_groups: u32,
+    /// Writes to a buffer or the atlas.
+    pub uploads: u32,
+    /// Command buffers that [`Overlay::draw`] submitted. [`Batch::submit`] says when it does.
+    pub submits: u32,
+}
+
+impl std::ops::AddAssign for Made {
+    fn add_assign(&mut self, other: Self) {
+        self.buffers += other.buffers;
+        self.textures += other.textures;
+        self.bind_groups += other.bind_groups;
+        self.uploads += other.uploads;
+        self.submits += other.submits;
+    }
+}
+
 pub struct Overlay {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -52,6 +81,14 @@ pub struct Overlay {
     atlas: wgpu::Texture,
     group: wgpu::BindGroup,
     quads: wgpu::Buffer,
+    /// What the atlas holds, on this side. The writes of a frame go up as one rectangle.
+    pixels: Vec<u8>,
+    /// Left, top, right and bottom of what changed in `pixels` since the last upload.
+    dirty: Option<[u32; 4]>,
+    /// The quads and frame size that the card has, so that an unchanged frame uploads nothing.
+    uploaded: Vec<Quad>,
+    frame_size: Option<[u32; 2]>,
+    made: Made,
 }
 
 impl Overlay {
@@ -112,7 +149,23 @@ impl Overlay {
             atlas,
             group,
             quads: quad_buffer(device, 256),
+            pixels: vec![0; area(FIRST_ATLAS)],
+            dirty: None,
+            uploaded: vec![],
+            frame_size: None,
+            made: Made {
+                buffers: 2,
+                textures: 1,
+                bind_groups: 1,
+                ..Made::default()
+            },
         }
+    }
+
+    /// What it asked the graphics card for, so far.
+    #[must_use]
+    pub fn made(&self) -> Made {
+        self.made
     }
 
     #[must_use]
@@ -133,61 +186,121 @@ impl Overlay {
             &self.atlas,
             &self.sampler,
         );
+        self.made.textures += 1;
+        self.made.bind_groups += 1;
+        // A new texture is zeroed.
+        self.pixels.clear();
+        self.pixels.resize(area(size), 0);
+        self.dirty = None;
     }
 
-    /// Writes a rectangle of the atlas: `size[0]` bytes for each of `size[1]` rows.
+    /// Writes a rectangle of the atlas: `size[0]` bytes for each of `size[1]` rows. It goes to the
+    /// graphics card with the next draw, together with the other writes before it.
     ///
     /// # Panics
-    /// If `pixels` has another length. A rectangle outside of the atlas is an error of wgpu.
-    pub fn write_atlas(&self, gpu: &Gpu, at: [u32; 2], size: [u32; 2], pixels: &[u8]) {
+    /// If `pixels` has another length, or the rectangle doesn't fit in the atlas.
+    pub fn write_atlas(&mut self, _gpu: &Gpu, at: [u32; 2], size: [u32; 2], pixels: &[u8]) {
         assert_eq!(pixels.len() as u64, u64::from(size[0]) * u64::from(size[1]));
         if size.contains(&0) {
             return;
         }
+        let [width, height] = self.atlas_size();
+        let end = [at[0] + size[0], at[1] + size[1]];
+        assert!(
+            end[0] <= width && end[1] <= height,
+            "{size:?} at {at:?} is outside of an atlas of {width} by {height}"
+        );
+        let (width, row) = (width as usize, size[0] as usize);
+        for (y, line) in (at[1] as usize..).zip(pixels.chunks_exact(row)) {
+            let start = y * width + at[0] as usize;
+            self.pixels[start..start + row].copy_from_slice(line);
+        }
+        self.dirty = Some(match self.dirty {
+            None => [at[0], at[1], end[0], end[1]],
+            Some([left, top, right, bottom]) => [
+                left.min(at[0]),
+                top.min(at[1]),
+                right.max(end[0]),
+                bottom.max(end[1]),
+            ],
+        });
+    }
+
+    /// Sends what changed in the atlas, as one rectangle.
+    fn upload_atlas(&mut self, gpu: &Gpu) {
+        let Some([left, top, right, bottom]) = self.dirty.take() else {
+            return;
+        };
+        let width = self.atlas.width();
+        let start = top as usize * width as usize + left as usize;
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.atlas,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
-                    x: at[0],
-                    y: at[1],
+                    x: left,
+                    y: top,
                     z: 0,
                 },
                 aspect: wgpu::TextureAspect::All,
             },
-            pixels,
+            &self.pixels[start..],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size[0]),
+                bytes_per_row: Some(width),
                 rows_per_image: None,
             },
             wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
+                width: right - left,
+                height: bottom - top,
                 depth_or_array_layers: 1,
             },
         );
+        self.made.uploads += 1;
     }
 
     /// Draws `quads` over what the frame has, in their order: a later one covers an earlier one.
-    #[allow(clippy::cast_precision_loss)] // A frame is never 2^24 pixels wide.
+    /// It submits on its own. To draw several overlays with one submit, use a [`Batch`].
     pub fn draw(&mut self, gpu: &Gpu, frame: &Frame, quads: &[Quad]) {
-        // A browser warns about a draw of nothing.
-        if quads.is_empty() {
-            return;
+        let mut batch = Batch::new(gpu, frame);
+        batch.draw(self, quads);
+        if batch.submit() {
+            self.made.submits += 1;
         }
-        let bytes: &[u8] = bytemuck::cast_slice(quads);
-        if bytes.len() as u64 > self.quads.size() {
-            self.quads = quad_buffer(&gpu.device, quads.len().next_power_of_two());
+    }
+
+    /// Records the draw of `quads` into `encoder`. Once per overlay and submit: the buffers are
+    /// written before the submit, so a second one would win.
+    #[allow(clippy::cast_precision_loss)] // A frame is never 2^24 pixels wide.
+    fn encode(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame,
+        quads: &[Quad],
+    ) {
+        self.upload_atlas(gpu);
+        if self.uploaded != quads {
+            let bytes: &[u8] = bytemuck::cast_slice(quads);
+            if bytes.len() as u64 > self.quads.size() {
+                self.quads = quad_buffer(&gpu.device, quads.len().next_power_of_two());
+                self.made.buffers += 1;
+            }
+            gpu.queue.write_buffer(&self.quads, 0, bytes);
+            self.made.uploads += 1;
+            self.uploaded.clear();
+            self.uploaded.extend_from_slice(quads);
         }
-        gpu.queue.write_buffer(&self.quads, 0, bytes);
-        let globals = Globals {
-            size: frame.size.map(|side| side as f32),
-            padding: [0.0; 2],
-        };
-        gpu.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        if self.frame_size != Some(frame.size) {
+            let globals = Globals {
+                size: frame.size.map(|side| side as f32),
+                padding: [0.0; 2],
+            };
+            gpu.queue
+                .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+            self.made.uploads += 1;
+            self.frame_size = Some(frame.size);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay"),
@@ -208,8 +321,65 @@ impl Overlay {
             let count = u32::try_from(quads.len()).expect("fewer quads than memory holds");
             pass.draw(0..4, 0..count);
         }
-        gpu.queue.submit([encoder.finish()]);
     }
+}
+
+/// Overlays drawn over one frame with one submit, in the order of their draws.
+pub struct Batch<'a> {
+    gpu: &'a Gpu,
+    frame: &'a Frame,
+    /// Made with the first draw that has quads.
+    encoder: Option<wgpu::CommandEncoder>,
+    /// The overlays drawn so far, as their addresses, to catch one drawn twice.
+    drawn: Vec<*const Overlay>,
+}
+
+impl<'a> Batch<'a> {
+    #[must_use]
+    pub fn new(gpu: &'a Gpu, frame: &'a Frame) -> Self {
+        Self {
+            gpu,
+            frame,
+            encoder: None,
+            drawn: vec![],
+        }
+    }
+
+    /// Draws `quads` over what the frame has, and over the overlays drawn before.
+    ///
+    /// # Panics
+    /// If `overlay` was drawn in this batch already: it has one buffer for its quads, and the
+    /// second draw would replace the first.
+    pub fn draw(&mut self, overlay: &mut Overlay, quads: &[Quad]) {
+        // A browser warns about a draw of nothing.
+        if quads.is_empty() {
+            return;
+        }
+        let address: *const Overlay = overlay;
+        assert!(
+            !self.drawn.contains(&address),
+            "an overlay is drawn once per batch"
+        );
+        self.drawn.push(address);
+        let gpu = self.gpu;
+        let encoder = self
+            .encoder
+            .get_or_insert_with(|| gpu.device.create_command_encoder(&Default::default()));
+        overlay.encode(gpu, encoder, self.frame, quads);
+    }
+
+    /// Submits what was drawn, if anything was. Says whether it submitted.
+    pub fn submit(self) -> bool {
+        let Some(encoder) = self.encoder else {
+            return false;
+        };
+        self.gpu.queue.submit([encoder.finish()]);
+        true
+    }
+}
+
+fn area([width, height]: [u32; 2]) -> usize {
+    width as usize * height as usize
 }
 
 fn atlas(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Texture {
@@ -350,6 +520,108 @@ mod tests {
         overlay.draw(&gpu, &canvas.frame(), &vec![glyph; 1000]);
         overlay.draw(&gpu, &canvas.frame(), &[solid]);
         overlay.draw(&gpu, &canvas.frame(), &[]);
+    }
+
+    /// A text that changes on every frame: each frame uploads the quads and one rectangle of the
+    /// atlas, however many glyphs it wrote, and asks for no new buffer, texture or submit.
+    #[test]
+    fn a_frame_asks_the_card_for_little_and_for_nothing_new() {
+        let gpu = Gpu::noop();
+        let canvas = crate::Canvas::new(&gpu, [64, 32]);
+        let mut overlay = Overlay::new(&gpu, crate::Canvas::FORMAT);
+        let start = overlay.made();
+        assert_eq!(start.submits, 0);
+        let frames = 1000;
+        for frame in 0..frames {
+            // Five glyphs in new places, as a changing number would.
+            for glyph in 0..5 {
+                let at = [(frame * 7 + glyph * 11) % 248, (frame * 3) % 248];
+                overlay.write_atlas(&gpu, at, [8, 8], &[200; 64]);
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let glyph = Quad::solid([frame as f32, 0.0, 8.0, 8.0], [255; 4]);
+            let frame = canvas.frame();
+            let mut batch = Batch::new(&gpu, &frame);
+            batch.draw(&mut overlay, &[glyph]);
+            assert!(batch.submit());
+        }
+        let made = overlay.made();
+        // The quads and the atlas each frame, and the size of the frame once.
+        assert_eq!(made.uploads, 2 * frames + 1);
+        assert_eq!(made.buffers, start.buffers);
+        assert_eq!(made.textures, start.textures);
+        assert_eq!(made.bind_groups, start.bind_groups);
+        assert_eq!(made.submits, 0);
+        // A frame like the one before uploads nothing.
+        let glyph = Quad::solid([999.0, 0.0, 8.0, 8.0], [255; 4]);
+        overlay.draw(&gpu, &canvas.frame(), &[glyph]);
+        assert_eq!(overlay.made().uploads, made.uploads);
+        assert_eq!(overlay.made().submits, 1);
+    }
+
+    /// The writes of a frame land where they were written, also after the atlas got a new size.
+    #[test]
+    fn the_writes_of_a_frame_go_up_as_one_rectangle() {
+        let gpu = Gpu::noop();
+        let mut overlay = Overlay::new(&gpu, crate::Canvas::FORMAT);
+        overlay.resize_atlas(&gpu, [8, 4]);
+        overlay.write_atlas(&gpu, [1, 0], [2, 1], &[1, 2]);
+        overlay.write_atlas(&gpu, [5, 2], [1, 2], &[3, 4]);
+        assert_eq!(overlay.dirty, Some([1, 0, 6, 4]));
+        #[rustfmt::skip]
+        assert_eq!(overlay.pixels, [
+            0, 1, 2, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 3, 0, 0,
+            0, 0, 0, 0, 0, 4, 0, 0,
+        ]);
+        overlay.upload_atlas(&gpu);
+        assert_eq!(overlay.dirty, None);
+        assert_eq!(overlay.made().uploads, 1);
+        overlay.resize_atlas(&gpu, [2, 2]);
+        assert_eq!(overlay.pixels, [0; 4]);
+        assert_eq!(overlay.made().textures, 3);
+    }
+
+    #[test]
+    fn a_batch_submits_once_and_only_if_it_draws() {
+        let gpu = Gpu::noop();
+        let canvas = crate::Canvas::new(&gpu, [16, 16]);
+        let frame = canvas.frame();
+        let (mut a, mut b) = (
+            Overlay::new(&gpu, crate::Canvas::FORMAT),
+            Overlay::new(&gpu, crate::Canvas::FORMAT),
+        );
+        let mut batch = Batch::new(&gpu, &frame);
+        batch.draw(&mut a, &[]);
+        assert!(!batch.submit());
+        let solid = Quad::solid([0.0, 0.0, 4.0, 4.0], [255; 4]);
+        let mut batch = Batch::new(&gpu, &frame);
+        batch.draw(&mut a, &[solid]);
+        batch.draw(&mut b, &[solid]);
+        assert!(batch.submit());
+    }
+
+    #[test]
+    #[should_panic(expected = "an overlay is drawn once per batch")]
+    fn an_overlay_is_drawn_once_per_batch() {
+        let gpu = Gpu::noop();
+        let canvas = crate::Canvas::new(&gpu, [16, 16]);
+        let frame = canvas.frame();
+        let mut overlay = Overlay::new(&gpu, crate::Canvas::FORMAT);
+        let solid = Quad::solid([0.0, 0.0, 4.0, 4.0], [255; 4]);
+        let mut batch = Batch::new(&gpu, &frame);
+        batch.draw(&mut overlay, &[solid]);
+        batch.draw(&mut overlay, &[solid]);
+    }
+
+    #[test]
+    #[should_panic(expected = "outside of an atlas of 4 by 4")]
+    fn a_write_outside_of_the_atlas_is_refused() {
+        let gpu = Gpu::noop();
+        let mut overlay = Overlay::new(&gpu, crate::Canvas::FORMAT);
+        overlay.resize_atlas(&gpu, [4, 4]);
+        overlay.write_atlas(&gpu, [3, 0], [2, 1], &[0; 2]);
     }
 
     #[test]
