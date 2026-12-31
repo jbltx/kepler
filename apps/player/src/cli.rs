@@ -61,6 +61,12 @@ const USAGE: &str = "usage: kepler-player [options]
   --hashes <file>       with --join: writes the state hash of each tick restored from the server
                         there when the window closes, or on V. `kepler replay check <replay>
                         --hashes <file>` compares them with the server's replay
+  --trace               with --join: writes a line to stderr every 5 seconds, with the delay from
+                        an input to the snapshot that shows it, the frame time, and how many ticks
+                        an input goes ahead of the newest snapshot. The delay and the count of
+                        inputs waiting are estimates, marked ~: an input counts as shown once the
+                        server acknowledged it and a snapshot of a later tick came. An input the
+                        server refused, such as one that came too late, counts as shown too
 
 In the window:
   W A S D      walk
@@ -97,6 +103,8 @@ struct Options {
     cert_hash: Option<[u8; 32]>,
     /// With `--join`: where `--hashes` writes the hashes restored from the server.
     restored: Option<PathBuf>,
+    /// With `--join`: writes what the delay and the frames do.
+    trace: bool,
 }
 
 /// `None` for `--help`.
@@ -122,6 +130,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("controls") => options.controls = true,
             Long("no-post") => options.no_post = true,
             Long("bench") => options.bench = true,
+            Long("trace") => options.trace = true,
             Long("join") => options.join = Some(args.value()?.string()?),
             Long("cert-hash") => {
                 let hash = crate::join::certificate_hash(&args.value()?.string()?)?;
@@ -145,10 +154,14 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         restored: options.restored.clone(),
         model: options.model.clone(),
         no_post: options.no_post,
+        trace: options.trace,
         ..Options::default()
     };
     if options.join.is_some() && options != joins {
-        return Err("--join goes alone, or with --hashes, --model or --no-post".into());
+        return Err("--join goes alone, or with --hashes, --model, --no-post or --trace".into());
+    }
+    if options.trace && options.join.is_none() {
+        return Err("--trace needs --join".into());
     }
     if options.bodies > Some(scene::MOST_BODIES) {
         return Err("--bodies can be at most 10000".into());
@@ -311,7 +324,11 @@ fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_a
     };
     let connection = kepler_wire::socket::connect(url, hash)
         .map_err(|e| format!("can't join the server at {url}: {e}"))?;
-    Ok(Some(Box::new(crate::join::Remote::join(connection)?)))
+    let remote = crate::join::Remote::join(connection)?;
+    if options.trace {
+        return Ok(Some(Box::new(remote.traced(|line| eprintln!("{line}")))));
+    }
+    Ok(Some(Box::new(remote)))
 }
 
 /// From `--model`, or else arena's own. A pile has none.
@@ -438,6 +455,13 @@ mod tests {
         assert_eq!(options.cert_hash, Some([0xab; 32]));
         let with = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--no-post"]);
         assert!(with.unwrap().unwrap().no_post);
+        let traced = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--trace"]);
+        assert!(traced.unwrap().unwrap().trace);
+        assert_eq!(parse(&["--trace"]).unwrap_err(), "--trace needs --join");
+        // The client can't tell a refused input from one that ran, and the help says so.
+        let help = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(help.contains("estimates, marked ~"), "{help}");
+        assert!(help.contains("refused, such as one that came too late, counts as shown"));
         let said = parse(&["--join", "https://127.0.0.1:4433"]).unwrap_err();
         assert_eq!(said, "--join and --cert-hash go together");
         let said = parse(&[
@@ -450,7 +474,7 @@ mod tests {
         ]);
         assert_eq!(
             said.unwrap_err(),
-            "--join goes alone, or with --hashes, --model or --no-post"
+            "--join goes alone, or with --hashes, --model, --no-post or --trace"
         );
         let said = parse(&["--cert-hash", "12"]).unwrap_err();
         assert!(said.contains("isn't a SHA-256"), "{said}");
@@ -585,6 +609,7 @@ mod tests {
             join: None,
             cert_hash: None,
             restored: None,
+            trace: false,
         };
         assert_eq!(good, Some(want));
         assert!(parse(&["--controls"]).unwrap().unwrap().controls);

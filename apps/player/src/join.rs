@@ -122,6 +122,9 @@ impl Ticks {
     }
 }
 
+/// Where the lines of `--trace` go.
+type Write = Box<dyn FnMut(&str)>;
+
 /// The client's side of `kepler-wire` over a real connection.
 pub struct Remote<T> {
     client: Client,
@@ -136,6 +139,8 @@ pub struct Remote<T> {
     /// The tick of the last input. The next never goes earlier, though the estimate may drop:
     /// a release that the server ran before its press would leave the key held.
     last_tick: u64,
+    /// With `--trace`: what it measures, and where its lines go.
+    trace: Option<(crate::trace::Trace, Write)>,
 }
 
 impl<T: Closes> Remote<T> {
@@ -155,7 +160,21 @@ impl<T: Closes> Remote<T> {
             ticks: None,
             watches: false,
             last_tick: 0,
+            trace: None,
         })
+    }
+
+    /// Measures the delay of the inputs and the frame time, and hands `write` a line about them
+    /// every few seconds, such as to stderr.
+    #[must_use]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    // The page writes no trace: only `--trace` of the native player does.
+    pub fn traced(mut self, write: impl FnMut(&str) + 'static) -> Self {
+        self.trace = Some((
+            crate::trace::Trace::new(crate::trace::EVERY),
+            Box::new(write),
+        ));
+        self
     }
 
     /// The connection, such as to wait on it.
@@ -212,6 +231,9 @@ impl<T: Closes> Remote<T> {
                 self.end(format!("can't send an input: {e}"));
                 return None;
             }
+            if let Some((trace, _)) = &mut self.trace {
+                trace.sent(tick, self.client.newest(), now);
+            }
         }
         if let Err(e) = self.client.send(&mut self.connection, now) {
             self.end(format!("can't send to the server: {e}"));
@@ -235,6 +257,9 @@ impl<T: Closes> Remote<T> {
         if self.over.is_some() {
             return None;
         }
+        if let Some((trace, _)) = &mut self.trace {
+            trace.frame(now);
+        }
         let mut newest = None;
         for event in self.client.receive(&mut self.connection, now) {
             match event {
@@ -243,6 +268,9 @@ impl<T: Closes> Remote<T> {
                         let tick_micros = clock.tick_micros();
                         let ticks = self.ticks.get_or_insert_with(|| Ticks::new(tick_micros));
                         ticks.heard(rebuilt.tick(), now);
+                    }
+                    if let Some((trace, _)) = &mut self.trace {
+                        trace.shown(rebuilt.tick(), self.client.pending(), now);
                     }
                     let state = rebuilt.snapshot().to_vec();
                     if let Err(e) = self.client.keep(&mut self.connection, rebuilt) {
@@ -264,6 +292,11 @@ impl<T: Closes> Remote<T> {
         }
         if self.connection.is_closed() {
             self.end("the server went away".into());
+        }
+        if let Some((trace, write)) = &mut self.trace
+            && let Some(line) = trace.due(now)
+        {
+            write(&line);
         }
         newest
     }
@@ -812,6 +845,87 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(said, [false, true, false]);
+    }
+
+    /// The lines of `--trace` of 16 s of a run 150 ms away each way, as `kepler serve-game --lag
+    /// 150`, with two inputs every half second. The server reads what comes until `deaf`.
+    fn traced_lines(deaf: Time) -> Vec<String> {
+        let lag = Impairments {
+            delay: 150_000,
+            ..Impairments::NONE
+        };
+        let network = Rc::new(RefCell::new(Network::symmetric(701, lag)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let player = host.connect();
+        let lines = Rc::new(RefCell::new(Vec::<String>::new()));
+        let written = lines.clone();
+        let mut remote = Remote::join(Sim(network.clone(), Side::B))
+            .unwrap()
+            .traced(move |line| written.borrow_mut().push(line.to_owned()));
+        let (mut due, mut frame) = (0, 0_u64);
+        for t in (0..16 * SECOND).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            if t >= due {
+                due += TICK;
+                if t < deaf {
+                    host.receive(player, &mut theirs, t).unwrap();
+                }
+                host.tick(t).unwrap();
+                if host.players().next().is_some() {
+                    host.send(player, &mut theirs).unwrap();
+                }
+            }
+            if t % TICK < 1000 {
+                frame += 1;
+                remote.newest_at(t);
+                if frame.is_multiple_of(30) {
+                    // Two at once, as when several held keys are let go: each counts.
+                    remote.send_at(&[ball(), ball()], t);
+                }
+            }
+        }
+        lines.take()
+    }
+
+    /// With `--trace`, a line every 5 s says the delay from an input to the snapshot that shows it.
+    #[test]
+    fn a_traced_remote_says_the_delay_of_its_inputs() {
+        let lines = traced_lines(Time::MAX);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        // The round trip, the lead and a tick: about 400 ms, as #856 measured.
+        let last = &lines[2];
+        let delay: u64 = last
+            .split("input to snapshot ~")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or_else(|| panic!("no delay in {last}"));
+        assert!((300..500).contains(&delay), "{last}");
+        assert!(last.starts_with("trace 15 s:"), "{last}");
+        // 10 sends of 2 inputs in 5 s, and the last one on its way.
+        assert!(last.contains(", 20 inputs),"), "{last}");
+        assert!(last.ends_with(" ~2 waiting"), "{last}");
+        assert!(last.contains(" frame 16.7 ms"), "{last}");
+        assert!(last.contains(" lead "), "{last}");
+    }
+
+    /// Snapshots of later ticks keep coming, but the server never had the inputs: none ran.
+    #[test]
+    fn a_trace_shows_no_input_that_the_server_never_had() {
+        // The welcome has come by then, the first input not yet.
+        let lines = traced_lines(SECOND * 4 / 10);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for line in &lines {
+            assert!(line.contains(" no input shown,"), "{line}");
+        }
+        assert!(lines[2].ends_with(" ~60 waiting"), "{lines:?}");
     }
 
     /// A host of a pile on a free port of localhost, which the test ticks by hand.
