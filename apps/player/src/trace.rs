@@ -1,6 +1,10 @@
 //! What `--trace` measures of a joined run, every few seconds: how long an input takes to show in a
 //! snapshot, how long a frame takes, and how far ahead of the server an input goes. If the delay
 //! grows the longer a run goes (#855), these lines say which part grows.
+//!
+//! The delay and the count of waiting inputs are estimates, marked `~` in each line: the client
+//! learns only that the server acknowledged an input, not that it ran. An input the server refused,
+//! such as one that came too late, counts as shown.
 
 use kepler_wire::Time;
 use std::collections::VecDeque;
@@ -123,7 +127,7 @@ impl Trace {
         match self.delays.mean() {
             Some(mean) => {
                 line += &format!(
-                    " input to snapshot {:.0} ms (most {:.0}, {} inputs),",
+                    " input to snapshot ~{:.0} ms (most {:.0}, {} inputs),",
                     ms(mean),
                     ms(self.delays.most as f64),
                     self.delays.count
@@ -145,7 +149,7 @@ impl Trace {
         if let Some(mean) = self.leads.mean() {
             line += &format!(" lead {mean:.1} ticks (most {}),", self.leads.most);
         }
-        line += &format!(" {} waiting", self.waiting.len());
+        line += &format!(" ~{} waiting", self.waiting.len());
         self.start = Some((first, now));
         self.frames = Spread::default();
         self.delays = Spread::default();
@@ -175,8 +179,8 @@ mod tests {
         assert_eq!(trace.due(4999 * MS), None, "too soon");
         assert_eq!(
             trace.due(5000 * MS).unwrap(),
-            "trace 5 s: input to snapshot 380 ms (most 380, 1 inputs), frame 25.0 ms (most 34.0, \
-             2 frames), lead 4.5 ticks (most 5), 1 waiting"
+            "trace 5 s: input to snapshot ~380 ms (most 380, 1 inputs), frame 25.0 ms (most 34.0, \
+             2 frames), lead 4.5 ticks (most 5), ~1 waiting"
         );
 
         // The next line has only what came since.
@@ -185,12 +189,12 @@ mod tests {
         assert_eq!(trace.due(9000 * MS), None);
         assert_eq!(
             trace.due(10_000 * MS).unwrap(),
-            "trace 10 s: input to snapshot 5170 ms (most 5170, 1 inputs), frame 5050.0 ms (most \
-             5050.0, 1 frames), 0 waiting"
+            "trace 10 s: input to snapshot ~5170 ms (most 5170, 1 inputs), frame 5050.0 ms (most \
+             5050.0, 1 frames), ~0 waiting"
         );
         assert_eq!(
             trace.due(15_000 * MS).unwrap(),
-            "trace 15 s: no input shown, no frame, 0 waiting"
+            "trace 15 s: no input shown, no frame, ~0 waiting"
         );
     }
 
@@ -207,7 +211,7 @@ mod tests {
         trace.shown(13, 0, 300 * MS);
         assert_eq!(
             trace.due(5000 * MS).unwrap(),
-            "trace 5 s: input to snapshot 250 ms (most 300, 2 inputs), no frame, 0 waiting"
+            "trace 5 s: input to snapshot ~250 ms (most 300, 2 inputs), no frame, ~0 waiting"
         );
     }
 

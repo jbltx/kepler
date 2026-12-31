@@ -681,7 +681,7 @@ mod tests {
         // The round trip, the lead and a tick: about 400 ms, as #856 measured.
         let last = &lines[2];
         let delay: u64 = last
-            .split("input to snapshot ")
+            .split("input to snapshot ~")
             .nth(1)
             .and_then(|rest| rest.split(' ').next())
             .and_then(|ms| ms.parse().ok())
@@ -690,7 +690,7 @@ mod tests {
         assert!(last.starts_with("trace 15 s:"), "{last}");
         // 10 sends of 2 inputs in 5 s, and the last one on its way.
         assert!(last.contains(", 20 inputs),"), "{last}");
-        assert!(last.ends_with(" 2 waiting"), "{last}");
+        assert!(last.ends_with(" ~2 waiting"), "{last}");
         assert!(last.contains(" frame 16.7 ms"), "{last}");
         assert!(last.contains(" lead "), "{last}");
     }
@@ -704,7 +704,7 @@ mod tests {
         for line in &lines {
             assert!(line.contains(" no input shown,"), "{line}");
         }
-        assert!(lines[2].ends_with(" 60 waiting"), "{lines:?}");
+        assert!(lines[2].ends_with(" ~60 waiting"), "{lines:?}");
     }
 
     /// A host of a pile on a free port of localhost, which the test ticks by hand.

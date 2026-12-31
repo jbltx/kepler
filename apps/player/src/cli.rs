@@ -63,7 +63,10 @@ const USAGE: &str = "usage: kepler-player [options]
                         --hashes <file>` compares them with the server's replay
   --trace               with --join: writes a line to stderr every 5 seconds, with the delay from
                         an input to the snapshot that shows it, the frame time, and how many ticks
-                        an input goes ahead of the newest snapshot
+                        an input goes ahead of the newest snapshot. The delay and the count of
+                        inputs waiting are estimates, marked ~: an input counts as shown once the
+                        server acknowledged it and a snapshot of a later tick came. An input the
+                        server refused, such as one that came too late, counts as shown too
 
 In the window:
   W A S D      walk
@@ -455,6 +458,10 @@ mod tests {
         let traced = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--trace"]);
         assert!(traced.unwrap().unwrap().trace);
         assert_eq!(parse(&["--trace"]).unwrap_err(), "--trace needs --join");
+        // The client can't tell a refused input from one that ran, and the help says so.
+        let help = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(help.contains("estimates, marked ~"), "{help}");
+        assert!(help.contains("refused, such as one that came too late, counts as shown"));
         let said = parse(&["--join", "https://127.0.0.1:4433"]).unwrap_err();
         assert_eq!(said, "--join and --cert-hash go together");
         let said = parse(&[
