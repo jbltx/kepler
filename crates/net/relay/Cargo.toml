@@ -11,4 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+getrandom = { workspace = true }
 kepler-netsim = { workspace = true }
+
+# Real sockets on this machine, for the lobby's test over loopback.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+kepler-wire = { workspace = true }

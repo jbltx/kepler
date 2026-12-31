@@ -21,10 +21,16 @@
 //! ```
 //!
 //! Each message goes on the ordered channel. Numbers are little-endian. Like [`Relay`](crate::Relay),
-//! [`Lobby`] does no I/O and reads no clock: the caller hands it each connection, the time, and
-//! the entropy that codes, seeds and rooms come from. A connection that was refused, or whose
-//! match started, can create or join again. One that sits in no lobby for
-//! [`LobbyLimits::join_within`] is let go.
+//! [`Lobby`] does no I/O and reads no clock: the caller hands it each connection and the time.
+//! Codes, seeds and rooms come from the operating system's randomness, each drawn on its own, so
+//! that what one player sees tells nothing of the next code or room. Tests hand it a source of
+//! their own with [`Lobby::with_random`].
+//!
+//! A connection that was refused, or whose match started, can create or join again. One that sits
+//! in no lobby for [`LobbyLimits::join_within`] is let go. A lobby that ends gives its members
+//! back, but never more than [`LobbyLimits::pending`] connections sit in no lobby: those over it
+//! are refused with [`LobbyRefusal::Full`] whatever they send, and let go after `join_within`,
+//! which leaves them the time to read how their lobby ended.
 
 use crate::{Channel, Link, PeerId, Received, Room, SendError, Time, Transport};
 use std::collections::BTreeMap;
@@ -244,6 +250,9 @@ struct Conn<T> {
     lobby: Option<Code>,
     /// Since when it sits in no lobby.
     idle: Time,
+    /// It came back from a lobby when [`LobbyLimits::pending`] connections sat in none: it may
+    /// only read how its lobby ended, then it is let go.
+    leaving: bool,
 }
 
 struct Open {
@@ -257,7 +266,7 @@ struct Open {
 /// The lobbies of a server, on connections. See the module's documentation.
 pub struct Lobby<T> {
     limits: LobbyLimits,
-    entropy: u64,
+    random: Random,
     next: u64,
     links: BTreeMap<Link, Conn<T>>,
     lobbies: BTreeMap<Code, Open>,
@@ -265,13 +274,27 @@ pub struct Lobby<T> {
     expired: BTreeMap<Code, Time>,
 }
 
+/// Where codes, seeds and rooms come from: each call gives 64 fresh bits.
+type Random = Box<dyn FnMut() -> u64 + Send>;
+
+/// 64 bits of the operating system's randomness.
+fn os_random() -> u64 {
+    // Linux, Windows and macOS give it once they booted: without it no code is safe to give.
+    getrandom::u64().expect("the operating system gives randomness")
+}
+
 impl<T: Transport> Lobby<T> {
-    /// `entropy` seeds the codes, seeds and rooms: give it one from the OS, or a guessed code
-    /// joins a stranger's match.
-    pub fn new(limits: LobbyLimits, entropy: u64) -> Self {
+    /// Draws codes, seeds and rooms from the operating system's randomness.
+    pub fn new(limits: LobbyLimits) -> Self {
+        Lobby::with_random(limits, os_random)
+    }
+
+    /// Draws codes, seeds and rooms from `random`, such as a counter in a test. Outside tests it
+    /// must be unpredictable: a player who can guess the next code joins a stranger's match.
+    pub fn with_random(limits: LobbyLimits, random: impl FnMut() -> u64 + Send + 'static) -> Self {
         Lobby {
             limits,
-            entropy,
+            random: Box::new(random),
             next: 0,
             links: BTreeMap::new(),
             lobbies: BTreeMap::new(),
@@ -293,14 +316,18 @@ impl<T: Transport> Lobby<T> {
                 transport,
                 lobby: None,
                 idle: now,
+                leaving: false,
             },
         );
         Some(link)
     }
 
-    /// The connections in no lobby.
+    /// The connections in no lobby that may create or join one.
     pub fn pending(&self) -> usize {
-        self.links.values().filter(|c| c.lobby.is_none()).count()
+        self.links
+            .values()
+            .filter(|c| c.lobby.is_none() && !c.leaving)
+            .count()
     }
 
     pub fn connections(&self) -> usize {
@@ -387,7 +414,11 @@ impl<T: Transport> Lobby<T> {
     }
 
     fn handle(&mut self, link: Link, received: Received, now: Time) -> Result<(), LobbyRefusal> {
-        let lobby = self.links.get(&link).and_then(|c| c.lobby);
+        let conn = self.links.get(&link).ok_or(LobbyRefusal::Wrong)?;
+        if conn.leaving {
+            return Err(LobbyRefusal::Full);
+        }
+        let lobby = conn.lobby;
         if received.channel != Channel::Ordered {
             return Err(LobbyRefusal::Wrong);
         }
@@ -417,7 +448,7 @@ impl<T: Transport> Lobby<T> {
                 };
                 open.members.insert(0, (link, me));
                 self.lobbies.insert(code, open);
-                self.seat(link, Some(code), now);
+                self.seat(link, code, now);
                 self.tell_members(code);
                 Ok(())
             }
@@ -438,7 +469,7 @@ impl<T: Transport> Lobby<T> {
                 open.next += 1;
                 let ready = false;
                 open.members.insert(id, (link, Member { id, name, ready }));
-                self.seat(link, Some(code), now);
+                self.seat(link, code, now);
                 self.tell_members(code);
                 Ok(())
             }
@@ -483,7 +514,7 @@ impl<T: Transport> Lobby<T> {
         let seed = self.draw();
         let room = self.draw();
         let open = self.lobbies.remove(&code).expect("just found");
-        self.expired.insert(code, now);
+        self.expire(code, now);
         let mut tail = vec![];
         tail.extend_from_slice(&seed.to_le_bytes());
         tail.extend_from_slice(&room.to_le_bytes());
@@ -498,7 +529,7 @@ impl<T: Transport> Lobby<T> {
             started.extend_from_slice(&id.to_le_bytes());
             started.extend_from_slice(&tail);
             self.send(*l, started);
-            self.seat(*l, None, now);
+            self.unseat(*l, now);
         }
         Ok(())
     }
@@ -508,22 +539,38 @@ impl<T: Transport> Lobby<T> {
         let Some(open) = self.lobbies.remove(&code) else {
             return;
         };
+        self.expire(code, now);
+        for (link, _) in open.members.values() {
+            self.send(*link, vec![REFUSED, why.code()]);
+            self.unseat(*link, now);
+        }
+    }
+
+    /// Remembers that a code stopped working. A player can't fill the memory with codes that it
+    /// opens and leaves, or starts: the oldest are forgotten first.
+    fn expire(&mut self, code: Code, now: Time) {
         self.expired.insert(code, now);
-        // A creator can't fill the memory with codes that it opens and leaves.
         while self.expired.len() > self.limits.lobbies.saturating_mul(4).max(1) {
             let oldest = self.expired.iter().min_by_key(|(_, since)| **since);
             let Some((&old, _)) = oldest else { break };
             self.expired.remove(&old);
         }
-        for (link, _) in open.members.values() {
-            self.send(*link, vec![REFUSED, why.code()]);
-            self.seat(*link, None, now);
+    }
+
+    /// Gives a member of a lobby that ended back to no lobby, or lets it leave if
+    /// [`LobbyLimits::pending`] connections sit there already.
+    fn unseat(&mut self, link: Link, now: Time) {
+        let full = self.pending() >= self.limits.pending;
+        if let Some(conn) = self.links.get_mut(&link) {
+            conn.lobby = None;
+            conn.idle = now;
+            conn.leaving = full;
         }
     }
 
-    fn seat(&mut self, link: Link, lobby: Option<Code>, now: Time) {
+    fn seat(&mut self, link: Link, code: Code, now: Time) {
         if let Some(conn) = self.links.get_mut(&link) {
-            conn.lobby = lobby;
+            conn.lobby = Some(code);
             conn.idle = now;
         }
     }
@@ -574,13 +621,9 @@ impl<T: Transport> Lobby<T> {
         }
     }
 
-    /// SplitMix64.
+    /// Each draw comes straight from the source: no state of the lobby links one to the next.
     fn draw(&mut self) -> u64 {
-        self.entropy = self.entropy.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.entropy;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        (self.random)()
     }
 }
 

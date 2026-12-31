@@ -82,7 +82,7 @@ fn two(lobby: &mut Lobby<Memory>) -> (LobbyClient<Memory>, LobbyClient<Memory>, 
 
 #[test]
 fn two_players_join_by_code_and_start_with_the_same_seed_settings_and_peers() {
-    let mut lobby = Lobby::new(LobbyLimits::DEFAULT, 7);
+    let mut lobby = Lobby::new(LobbyLimits::DEFAULT);
     let (mut ada, mut bob, code) = two(&mut lobby);
     let seen = ada.view().unwrap().clone();
     assert_eq!(seen.code, code);
@@ -159,7 +159,7 @@ fn two_players_join_by_code_and_start_with_the_same_seed_settings_and_peers() {
 
 #[test]
 fn a_started_lobby_gives_another_seed_and_room_than_the_next() {
-    let mut lobby = Lobby::new(LobbyLimits::DEFAULT, 1);
+    let mut lobby = Lobby::new(LobbyLimits::DEFAULT);
     let mut starts = vec![];
     for _ in 0..2 {
         let mut ada = client(&mut lobby, 0);
@@ -179,7 +179,7 @@ fn a_started_lobby_gives_another_seed_and_room_than_the_next() {
 
 #[test]
 fn a_wrong_code_says_so_and_the_player_may_try_again() {
-    let mut lobby = Lobby::new(LobbyLimits::DEFAULT, 3);
+    let mut lobby = Lobby::new(LobbyLimits::DEFAULT);
     let (_ada, _bob, code) = two(&mut lobby);
     let mut eve = client(&mut lobby, 0);
     let wrong = if code == Code::parse("22-222").unwrap() {
@@ -206,7 +206,7 @@ fn a_code_expires_and_says_so() {
         join_within: 1_000,
         ..LobbyLimits::DEFAULT
     };
-    let mut lobby = Lobby::new(limits, 4);
+    let mut lobby = Lobby::new(limits);
     let (mut ada, mut bob, code) = two(&mut lobby);
     lobby.pump(99);
     assert_eq!(lobby.lobbies(), 1);
@@ -241,7 +241,7 @@ fn a_code_expires_and_says_so() {
 
 #[test]
 fn the_code_of_a_started_match_expires() {
-    let mut lobby = Lobby::new(LobbyLimits::DEFAULT, 5);
+    let mut lobby = Lobby::new(LobbyLimits::DEFAULT);
     let mut ada = client(&mut lobby, 0);
     ada.create("ada", &[]).unwrap();
     lobby.pump(0);
@@ -261,7 +261,7 @@ fn the_code_of_a_started_match_expires() {
 
 #[test]
 fn the_lobby_closes_when_its_creator_leaves_and_not_when_another_does() {
-    let mut lobby = Lobby::new(LobbyLimits::DEFAULT, 6);
+    let mut lobby = Lobby::new(LobbyLimits::DEFAULT);
     let (mut ada, mut bob, _) = two(&mut lobby);
     let mut cy = client(&mut lobby, 0);
     cy.join(ada.view().unwrap().code, "cy").unwrap();
@@ -295,7 +295,7 @@ fn limits_refuse_a_full_lobby_a_full_server_and_long_names_or_settings() {
         settings: 9,
         ..LobbyLimits::DEFAULT
     };
-    let mut lobby = Lobby::new(limits, 8);
+    let mut lobby = Lobby::new(limits);
     let (_ada, _bob, code) = two(&mut lobby);
     let mut cy = client(&mut lobby, 0);
     cy.join(code, "cy").unwrap();
@@ -314,13 +314,10 @@ fn limits_refuse_a_full_lobby_a_full_server_and_long_names_or_settings() {
     );
     assert!(cy.view().is_none());
 
-    let mut none = Lobby::new(
-        LobbyLimits {
-            members: 0,
-            ..limits
-        },
-        8,
-    );
+    let mut none = Lobby::new(LobbyLimits {
+        members: 0,
+        ..limits
+    });
     let mut dan = client(&mut none, 0);
     dan.create("dan", &[]).unwrap();
     none.pump(0);
@@ -329,7 +326,7 @@ fn limits_refuse_a_full_lobby_a_full_server_and_long_names_or_settings() {
 
 #[test]
 fn messages_that_dont_fit_where_the_player_stands_are_refused() {
-    let mut lobby = Lobby::new(LobbyLimits::DEFAULT, 9);
+    let mut lobby = Lobby::new(LobbyLimits::DEFAULT);
     let (mut ada, _bob, code) = two(&mut lobby);
     let (mut raw, theirs) = pair();
     lobby.add(theirs, 0).unwrap();
@@ -402,7 +399,7 @@ fn connections_in_no_lobby_are_let_go_and_limited() {
         join_within: 10,
         ..LobbyLimits::DEFAULT
     };
-    let mut lobby = Lobby::new(limits, 10);
+    let mut lobby = Lobby::new(limits);
     let mut ada = client(&mut lobby, 0);
     let _bob = client(&mut lobby, 0);
     assert!(lobby.add(pair().0, 0).is_none());
@@ -434,7 +431,7 @@ fn codes_are_short_unambiguous_and_read_as_typed() {
     assert!(BadCode::Length.to_string().contains("K7-PQ2"));
 
     // The lobby's codes are of the alphabet, and differ.
-    let mut lobby = Lobby::new(LobbyLimits::DEFAULT, 11);
+    let mut lobby = Lobby::new(LobbyLimits::DEFAULT);
     let mut seen = BTreeSet::new();
     for _ in 0..50 {
         let mut ada = client(&mut lobby, 0);
@@ -447,6 +444,135 @@ fn codes_are_short_unambiguous_and_read_as_typed() {
         seen.insert(text);
     }
     assert_eq!(seen.len(), 50);
+}
+
+/// Starts a match of one player, `ada`, and gives its code and start.
+fn solo(lobby: &mut Lobby<Memory>, now: u64) -> (LobbyClient<Memory>, Code, Start) {
+    let mut ada = client(lobby, now);
+    ada.create("ada", &[]).unwrap();
+    lobby.pump(now);
+    events(&mut ada);
+    let code = ada.view().unwrap().code;
+    ada.ready(true).unwrap();
+    ada.start().unwrap();
+    lobby.pump(now);
+    match events(&mut ada).pop() {
+        Some(LobbyEvent::Started(start)) => (ada, code, start),
+        other => panic!("no start: {other:?}"),
+    }
+}
+
+#[test]
+fn codes_seeds_and_rooms_are_each_a_draw_of_the_source() {
+    // A seed and a room that a player sees tell nothing of the next code: no state of the lobby
+    // links one draw to the next.
+    let draws = [0, 0xAAAA_AAAA_AAAA_AAAA, 0x5555_5555_5555_5555, 31, 7, 9];
+    let mut next = draws.into_iter();
+    let mut lobby = Lobby::with_random(LobbyLimits::DEFAULT, move || next.next().unwrap());
+    let (_ada, code, start) = solo(&mut lobby, 0);
+    assert_eq!(code, Code::parse("22-222").unwrap());
+    assert_eq!((start.seed, start.room), (draws[1], draws[2]));
+    let (_bob, code, start) = solo(&mut lobby, 1);
+    assert_eq!(code, Code::parse("Z2-222").unwrap());
+    assert_eq!((start.seed, start.room), (7, 9));
+}
+
+#[test]
+fn the_os_gives_each_lobby_its_own_draws() {
+    let (_, _, a) = solo(&mut Lobby::new(LobbyLimits::DEFAULT), 0);
+    let (_, _, b) = solo(&mut Lobby::new(LobbyLimits::DEFAULT), 0);
+    assert_ne!((a.seed, a.room), (b.seed, b.room));
+}
+
+#[test]
+fn started_matches_keep_few_expired_codes() {
+    // Four expired codes for each lobby: a player who starts match after match can't fill the
+    // memory with them.
+    let limits = LobbyLimits {
+        lobbies: 1,
+        ..LobbyLimits::DEFAULT
+    };
+    let mut lobby = Lobby::new(limits);
+    let codes: Vec<Code> = (0..6).map(|now| solo(&mut lobby, now).1).collect();
+    let mut eve = client(&mut lobby, 6);
+    for (code, why) in [
+        (codes[0], LobbyRefusal::WrongCode),
+        (codes[1], LobbyRefusal::WrongCode),
+        (codes[2], LobbyRefusal::Expired),
+        (codes[5], LobbyRefusal::Expired),
+    ] {
+        eve.join(code, "eve").unwrap();
+        lobby.pump(6);
+        assert_eq!(events(&mut eve), [LobbyEvent::Refused(why)], "{code}");
+    }
+}
+
+/// With room for one connection in no lobby, the lobby of `ada` and `bob` ends at the time `end`
+/// gives, with the last event that each then gets: ada goes back to no lobby, bob may only read
+/// how the lobby ended.
+fn ends_with_one_pending(
+    end: impl FnOnce(&mut Lobby<Memory>, &mut LobbyClient<Memory>, &mut LobbyClient<Memory>) -> u64,
+    last: fn(&LobbyEvent) -> bool,
+) {
+    let limits = LobbyLimits {
+        pending: 1,
+        join_within: 100,
+        code_for: 50,
+        ..LobbyLimits::DEFAULT
+    };
+    let mut lobby = Lobby::new(limits);
+    let mut ada = client(&mut lobby, 0);
+    ada.create("ada", &[]).unwrap();
+    lobby.pump(0);
+    events(&mut ada);
+    let mut bob = client(&mut lobby, 0);
+    bob.join(ada.view().unwrap().code, "bob").unwrap();
+    lobby.pump(0);
+    assert_eq!(lobby.pending(), 0);
+    let now = end(&mut lobby, &mut ada, &mut bob);
+    assert_eq!((lobby.pending(), lobby.connections()), (1, 2));
+    assert!(lobby.add(pair().0, now).is_none());
+    for client in [&mut ada, &mut bob] {
+        let got = events(client).pop().unwrap();
+        assert!(last(&got), "{got:?}");
+    }
+
+    // Bob is refused whatever it asks, and let go after `join_within`. Ada may create again.
+    bob.create("bob", &[]).unwrap();
+    ada.create("ada", &[]).unwrap();
+    lobby.pump(now);
+    assert_eq!(events(&mut bob), [LobbyEvent::Refused(LobbyRefusal::Full)]);
+    assert_eq!(events(&mut ada), [LobbyEvent::Changed]);
+    lobby.pump(now + 100);
+    assert_eq!(lobby.connections(), 2);
+    lobby.pump(now + 101);
+    assert_eq!(lobby.connections(), 1);
+}
+
+#[test]
+fn a_started_lobby_gives_back_no_more_pending_connections_than_the_limit() {
+    ends_with_one_pending(
+        |lobby, ada, bob| {
+            ada.ready(true).unwrap();
+            bob.ready(true).unwrap();
+            lobby.pump(1);
+            ada.start().unwrap();
+            lobby.pump(1);
+            1
+        },
+        |event| matches!(event, LobbyEvent::Started(_)),
+    );
+}
+
+#[test]
+fn an_expired_lobby_gives_back_no_more_pending_connections_than_the_limit() {
+    ends_with_one_pending(
+        |lobby, _, _| {
+            lobby.pump(50);
+            50
+        },
+        |event| *event == LobbyEvent::Refused(LobbyRefusal::Expired),
+    );
 }
 
 #[test]
