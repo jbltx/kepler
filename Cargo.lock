@@ -1705,13 +1705,18 @@ dependencies = [
 name = "kepler-arena"
 version = "0.0.0"
 dependencies = [
+ "kepler-client",
  "kepler-content",
+ "kepler-delta",
  "kepler-ecs",
  "kepler-math",
+ "kepler-netsim",
  "kepler-physics",
  "kepler-replay",
+ "kepler-server",
  "kepler-spatial",
  "kepler-ugas",
+ "kepler-wire",
  "serde",
  "serde_json",
  "xxhash-rust",
@@ -1754,12 +1759,12 @@ dependencies = [
 name = "kepler-client"
 version = "0.0.0"
 dependencies = [
- "kepler-arena",
  "kepler-delta",
  "kepler-ecs",
  "kepler-netsim",
  "kepler-replay",
  "kepler-server",
+ "kepler-testgame",
  "kepler-wire",
  "serde_json",
  "xxhash-rust",
@@ -1855,9 +1860,9 @@ dependencies = [
 name = "kepler-delta"
 version = "0.0.0"
 dependencies = [
- "kepler-arena",
  "kepler-ecs",
  "kepler-replay",
+ "kepler-testgame",
  "miniz_oxide 0.8.9",
  "serde_json",
 ]
@@ -2076,10 +2081,10 @@ dependencies = [
 name = "kepler-rollback"
 version = "0.0.0"
 dependencies = [
- "kepler-arena",
  "kepler-ecs",
  "kepler-netsim",
  "kepler-replay",
+ "kepler-testgame",
  "serde",
  "serde_json",
 ]
@@ -2128,11 +2133,11 @@ dependencies = [
 name = "kepler-server"
 version = "0.0.0"
 dependencies = [
- "kepler-arena",
  "kepler-delta",
  "kepler-ecs",
  "kepler-netsim",
  "kepler-replay",
+ "kepler-testgame",
  "kepler-wire",
  "serde_json",
 ]
@@ -2163,6 +2168,16 @@ name = "kepler-test-mischief"
 version = "0.0.0"
 dependencies = [
  "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-testgame"
+version = "0.0.0"
+dependencies = [
+ "kepler-ecs",
+ "kepler-replay",
+ "kepler-rollback",
+ "serde",
 ]
 
 [[package]]
@@ -2205,11 +2220,11 @@ name = "kepler-wire"
 version = "0.0.0"
 dependencies = [
  "js-sys",
- "kepler-arena",
  "kepler-delta",
  "kepler-ecs",
  "kepler-netsim",
  "kepler-replay",
+ "kepler-testgame",
  "serde_json",
  "tokio",
  "wasm-bindgen",

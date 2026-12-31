@@ -1,4 +1,4 @@
-//! The soak gate: a server and two clients play arena's won round again and again through
+//! The soak gate: a server and two clients play the test game's won round again and again through
 //! `kepler-netsim` at 150 ms there and back with 2% loss, for the ticks of 30 minutes at 60 a
 //! second, as fast as the machine allows. A counting allocator measures the live heap and the
 //! allocations per tick. After a warm-up, neither may grow: a leak, or work per tick that rises,
@@ -10,25 +10,17 @@
 //! It takes minutes in a debug build, so the tests skip it. `cargo xtask soak` runs it in a build
 //! for speed, as part of `cargo xtask gate`.
 
-use kepler_arena::{Arena, DOCUMENTS, Input as Action, Outcome, Setup};
 use kepler_client::{Config, Predictor};
 use kepler_netsim::{Chance, Impairments, Network, Side};
 use kepler_replay::Header;
 use kepler_server::{Host, Note, Player, Time};
+use kepler_testgame::{Input as Action, Outcome, SEED, Script, Step, Toy, round as steps};
 use serde_json::Value;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
-
-#[allow(dead_code)]
-#[path = "../../../../games/arena/examples/arena_digest.rs"]
-mod arena_digest;
-use arena_digest::{ROUND_WON, Step, steps};
 
 /// Counts what this program allocates. So only one test may run at a time: `--ignored` runs the
 /// soak alone.
@@ -87,21 +79,21 @@ const HEADER: Header = Header {
     build: 0,
     content: 0,
     scripts: 0,
-    seed: 7,
+    seed: SEED,
 };
 
 /// The round's inputs, by the number of ticks that ran before them, and the round's length.
-fn script(setup: &Setup) -> (BTreeMap<u64, Vec<Action>>, u64) {
+fn script() -> (BTreeMap<u64, Vec<Action>>, u64) {
     let mut script: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
     let mut tick = 0;
-    for step in steps(setup, ROUND_WON).unwrap() {
+    for step in steps(Script::Won) {
         match step {
             Step::Inputs(inputs) => script.entry(tick).or_default().extend(inputs),
             Step::Ticks(ticks) => tick += ticks,
             Step::Observe(_) => {}
         }
     }
-    // A pause after the win, then Enter starts the next round.
+    // A pause after the win, then a restart starts the next round.
     let length = tick + 120;
     script.entry(length - 1).or_default().push(Action::Restart);
     (script, length)
@@ -110,11 +102,11 @@ fn script(setup: &Setup) -> (BTreeMap<u64, Vec<Action>>, u64) {
 struct Seat {
     network: Network,
     player: Player,
-    predictor: Predictor<Arena>,
+    predictor: Predictor<Toy>,
 }
 
 impl Seat {
-    fn new(setup: &Arc<Setup>, host: &mut Host<Arena>, seed: u64) -> Self {
+    fn new(host: &mut Host<Toy>, seed: u64) -> Self {
         let link = Impairments {
             delay: 75_000,
             jitter: 5_000,
@@ -126,7 +118,7 @@ impl Seat {
         };
         let mut network = Network::symmetric(seed, link);
         let player = host.connect();
-        let mut predictor = Predictor::new(Arena::new(setup, 7), Config::DEFAULT);
+        let mut predictor = Predictor::new(Toy::new(SEED), Config::DEFAULT);
         predictor
             .join(&mut network.endpoint(Side::B), 0)
             .expect("a hello");
@@ -200,10 +192,9 @@ struct Run {
 
 /// Plays rounds until `ticks` ran.
 fn play(ticks: u64) -> Run {
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-    let (script, round) = script(&setup);
+    let (script, round) = script();
     let mut host = Host::new(
-        Arena::new(&setup, 7),
+        Toy::new(SEED),
         HEADER,
         kepler_server::Config {
             tick_micros: TICK as u32,
@@ -211,14 +202,12 @@ fn play(ticks: u64) -> Run {
         },
     )
     .unwrap();
-    let mut seats: Vec<Seat> = (0..2)
-        .map(|seed| Seat::new(&setup, &mut host, seed))
-        .collect();
+    let mut seats: Vec<Seat> = (0..2).map(|seed| Seat::new(&mut host, seed)).collect();
     // The client's tick at which the player gave its next inputs, round by round.
     let mut given = 0;
     let mut starts = vec![];
     let mut progress = Progress::default();
-    let mut outcome = None;
+    let mut outcome = Outcome::Playing;
 
     for step in 0..ticks {
         let time = step * TICK;
@@ -240,9 +229,9 @@ fn play(ticks: u64) -> Run {
         let now = host.game().outcome();
         if now != outcome {
             match now {
-                Some(Outcome::Won) => progress.won += 1,
-                Some(Outcome::Lost) => progress.lost += 1,
-                None => {}
+                Outcome::Won => progress.won += 1,
+                Outcome::Lost => progress.lost += 1,
+                Outcome::Playing => {}
             }
             outcome = now;
         }
@@ -363,7 +352,7 @@ fn problems(starts: &[Counters], round: u64, limits: &Value) -> Vec<String> {
 
 #[test]
 #[ignore = "minutes in a debug build: cargo xtask soak runs it"]
-fn thirty_minutes_of_arena_leak_nothing_and_get_no_slower() {
+fn thirty_minutes_of_play_leak_nothing_and_get_no_slower() {
     let ticks = std::env::var(TICKS_VAR).map_or(TICKS, |t| t.parse().expect(TICKS_VAR));
     let limits: Value = serde_json::from_str(LIMITS).unwrap();
     let run = play(ticks);

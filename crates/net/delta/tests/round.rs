@@ -1,22 +1,16 @@
-//! Arena's two rounds, sent to clients as deltas over links that delay and lose packets. Every
+//! The test game's two rounds, sent to clients as deltas over links that delay and lose packets. Every
 //! packet that arrives must give the server's state hash.
 //!
 //! The bytes per tick are printed:
 //!
 //! ```bash
-//! cargo test -p kepler-delta --test arena -- --nocapture
+//! cargo test -p kepler-delta --test round -- --nocapture
 //! ```
 
-use kepler_arena::{Arena, DOCUMENTS, Setup};
 use kepler_delta::{Decoder, Encoder};
 use kepler_replay::Game;
+use kepler_testgame::{SEED, Script, Toy, run};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
-
-#[allow(dead_code)]
-#[path = "../../../../games/arena/examples/arena_digest.rs"]
-mod arena_digest;
-use arena_digest::{ROUND_LOST, ROUND_WON, run};
 
 /// A seeded generator, so that a failing run can be run again.
 struct SplitMix(u64);
@@ -63,7 +57,7 @@ const LINKS: [Link; 2] = [
 /// A client, and the messages on its way to and from it.
 struct Client {
     link: &'static Link,
-    arena: Arena,
+    toy: Toy,
     decoder: Decoder,
     /// The newest acknowledgement that reached the server.
     acked: Option<u64>,
@@ -77,10 +71,10 @@ struct Client {
 }
 
 impl Client {
-    fn new(setup: &Arc<Setup>, link: &'static Link, seed: u64) -> Self {
+    fn new(link: &'static Link, seed: u64) -> Self {
         Self {
             link,
-            arena: Arena::new(setup, 7),
+            toy: Toy::new(SEED),
             decoder: Decoder::new(),
             acked: None,
             down: VecDeque::new(),
@@ -106,11 +100,11 @@ impl Client {
         while self.down.front().is_some_and(|(at, _)| *at <= now) {
             let (_, packet) = self.down.pop_front().unwrap();
             let rebuilt = self.decoder.decode(&packet).expect("a packet that arrived");
-            self.arena
+            self.toy
                 .world_mut()
                 .load(rebuilt.snapshot())
                 .expect("the server's bytes");
-            let hash = self.arena.world().hash().unwrap();
+            let hash = self.toy.world().hash().unwrap();
             if hashes.get(&rebuilt.tick()) != Some(&hash) {
                 self.mismatches += 1;
             }
@@ -141,26 +135,26 @@ impl Client {
 
 /// Runs one round on the server, with a client on each link. Returns the clients, the server's
 /// snapshot of each tick and its packet for a client that acknowledged nothing.
-fn round(setup: &Arc<Setup>, script: &str) -> (Vec<Client>, BTreeMap<u64, Vec<u8>>) {
+fn round(script: Script) -> (Vec<Client>, BTreeMap<u64, Vec<u8>>) {
     let mut clients: Vec<Client> = (0..)
         .zip(&LINKS)
-        .map(|(seed, link)| Client::new(setup, link, seed))
+        .map(|(seed, link)| Client::new(link, seed))
         .collect();
     let mut encoder: Option<Encoder> = None;
     let mut hashes = BTreeMap::new();
     let mut snapshots = BTreeMap::new();
-    run(setup, script, |label, arena| {
+    run(script, |label, toy| {
         if label.is_some() {
             return;
         }
-        let snapshot = arena.world().save().unwrap();
+        let snapshot = toy.world().save().unwrap();
         let tick = match &mut encoder {
             Some(encoder) => encoder.push(snapshot.clone()).unwrap(),
             None => encoder
                 .insert(Encoder::new(snapshot.clone()).unwrap())
                 .tick(),
         };
-        hashes.insert(tick, arena.world().hash().unwrap());
+        hashes.insert(tick, toy.world().hash().unwrap());
         snapshots.insert(tick, snapshot);
         let encoder = encoder.as_ref().unwrap();
         for client in &mut clients {
@@ -172,9 +166,8 @@ fn round(setup: &Arc<Setup>, script: &str) -> (Vec<Client>, BTreeMap<u64, Vec<u8
 
 #[test]
 fn both_rounds_arrive_with_the_servers_hashes() {
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-    for (name, script) in [("rounds-won", ROUND_WON), ("rounds-lost", ROUND_LOST)] {
-        let (clients, snapshots) = round(&setup, script);
+    for (name, script) in [("rounds-won", Script::Won), ("rounds-lost", Script::Lost)] {
+        let (clients, snapshots) = round(script);
         for client in &clients {
             client.report(name);
             assert_eq!(client.mismatches, 0, "{name}, {}", client.link.name);
@@ -200,11 +193,10 @@ fn both_rounds_arrive_with_the_servers_hashes() {
 /// refuses the bytes, or the damage changed nothing that the client rebuilds.
 #[test]
 fn a_damaged_byte_makes_load_fail() {
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
     let mut snapshots = vec![];
-    run(&setup, ROUND_WON, |label, arena| {
+    run(Script::Won, |label, toy| {
         if label.is_none() && snapshots.len() <= 100 {
-            snapshots.push(arena.world().save().unwrap());
+            snapshots.push(toy.world().save().unwrap());
         }
     });
     let mut encoder = Encoder::new(snapshots[0].clone()).unwrap();
@@ -212,7 +204,7 @@ fn a_damaged_byte_makes_load_fail() {
         encoder.push(snapshot.clone()).unwrap();
     }
     let mut decoder = Decoder::new();
-    let mut arena = Arena::new(&setup, 7);
+    let mut toy = Toy::new(SEED);
     // The snapshot before is the baseline of the damaged packet.
     let baseline = decoder.keep(decoder.decode(&encoder.encode(None)).unwrap());
     encoder.push(snapshots[100].clone()).unwrap();
@@ -225,7 +217,7 @@ fn a_damaged_byte_makes_load_fail() {
     let mut damaged = packet.clone();
     damaged[packet.len() / 2 + 10] ^= 0x10;
     let refused = decoder.decode(&damaged).map_or(true, |rebuilt| {
-        arena.world_mut().load(rebuilt.snapshot()).is_err()
+        toy.world_mut().load(rebuilt.snapshot()).is_err()
     });
     assert!(refused);
 
@@ -236,7 +228,7 @@ fn a_damaged_byte_makes_load_fail() {
         match decoder.decode(&damaged) {
             Ok(rebuilt) if rebuilt.snapshot() == good.snapshot() => {}
             Ok(rebuilt) => {
-                let loaded = arena.world_mut().load(rebuilt.snapshot());
+                let loaded = toy.world_mut().load(rebuilt.snapshot());
                 assert!(loaded.is_err(), "byte {at} of {}", packet.len());
                 failed += 1;
             }
@@ -245,7 +237,7 @@ fn a_damaged_byte_makes_load_fail() {
     }
     // Deflate ignores some bits at its end, and the rest is checked.
     assert!(failed + 2 >= packet.len(), "{failed} of {}", packet.len());
-    arena.world_mut().load(good.snapshot()).unwrap();
+    toy.world_mut().load(good.snapshot()).unwrap();
 }
 
 /// The encoder knows how `save` starts its bytes, and the client writes the same start.

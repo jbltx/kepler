@@ -1,14 +1,13 @@
 //! The predictor's checks, one at a time, over a network with no impairment.
 
-use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
 use kepler_client::{Config, Error, Event, Predictor, Transport};
 use kepler_delta::Encoder;
 use kepler_ecs::World;
 use kepler_netsim::{Impairments, Network, Side};
 use kepler_replay::{Game, Header};
 use kepler_server::{Host, Player};
+use kepler_testgame::{Input as Action, SEED, Toy, focus};
 use kepler_wire::{Refusal, Server};
-use std::sync::Arc;
 
 const TICK: u64 = 16_667;
 const HEADER: Header = Header {
@@ -18,30 +17,26 @@ const HEADER: Header = Header {
     seed: 7,
 };
 
-fn setup() -> Arc<Setup> {
-    Arc::new(Setup::from_texts(&DOCUMENTS).unwrap())
-}
-
-fn host(setup: &Arc<Setup>, most_players: usize) -> Host<Arena> {
+fn host(most_players: usize) -> Host<Toy> {
     let config = kepler_server::Config {
         tick_micros: TICK as u32,
         most_players,
         ..kepler_server::Config::DEFAULT
     };
-    Host::new(Arena::new(setup, 7), HEADER, config).unwrap()
+    Host::new(Toy::new(SEED), HEADER, config).unwrap()
 }
 
 struct Seat {
     network: Network,
     player: Player,
-    predictor: Predictor<Arena>,
+    predictor: Predictor<Toy>,
 }
 
 impl Seat {
-    fn join(setup: &Arc<Setup>, host: &mut Host<Arena>, config: Config) -> Self {
+    fn join(host: &mut Host<Toy>, config: Config) -> Self {
         let mut network = Network::symmetric(3, Impairments::NONE);
         let player = host.connect();
-        let mut predictor = Predictor::new(Arena::new(setup, 7), config);
+        let mut predictor = Predictor::new(Toy::new(SEED), config);
         predictor.join(&mut network.endpoint(Side::B), 0).unwrap();
         Seat {
             network,
@@ -51,7 +46,7 @@ impl Seat {
     }
 
     /// One tick of the host at `step`, if `tick`, then a frame of the client.
-    fn step(&mut self, host: &mut Host<Arena>, step: u64, tick: bool) -> Vec<Event> {
+    fn step(&mut self, host: &mut Host<Toy>, step: u64, tick: bool) -> Vec<Event> {
         let time = step * TICK;
         self.network.advance_to(time);
         host.receive(self.player, &mut self.network.endpoint(Side::A), time)
@@ -76,7 +71,7 @@ fn errors_say_what_happened() {
     let texts: Vec<String> = [
         Error::Wire(kepler_wire::Error::NotJoined),
         Error::Game(kepler_ecs::Error::NotASnapshot),
-        Error::Unfit("no goblins".into()),
+        Error::Unfit("no stones".into()),
         Error::Encode("a map with keys that aren't text".into()),
         Error::NotReady,
     ]
@@ -88,7 +83,7 @@ fn errors_say_what_happened() {
         [
             "the wire: the client hasn't joined",
             &format!("the game: {}", kepler_ecs::Error::NotASnapshot),
-            "the server's state doesn't fit this game: no goblins",
+            "the server's state doesn't fit this game: no stones",
             "an input that can't be encoded: a map with keys that aren't text",
             "no snapshot from the server yet",
         ]
@@ -102,10 +97,9 @@ fn errors_say_what_happened() {
 
 #[test]
 fn before_the_first_snapshot_nothing_runs_and_no_input_goes() {
-    let setup = setup();
-    let mut predictor = Predictor::new(Arena::new(&setup, 7), Config::DEFAULT);
+    let mut predictor = Predictor::new(Toy::new(SEED), Config::DEFAULT);
     assert!(matches!(
-        predictor.input(Action::Move([1.0, 0.0])),
+        predictor.input(Action::Move([1, 0])),
         Err(Error::NotReady)
     ));
     assert_eq!(predictor.advance(1_000_000).unwrap(), 0);
@@ -121,9 +115,8 @@ fn before_the_first_snapshot_nothing_runs_and_no_input_goes() {
 
 #[test]
 fn the_first_snapshot_is_loaded_and_the_client_runs_ahead() {
-    let setup = setup();
-    let mut host = host(&setup, 8);
-    let mut seat = Seat::join(&setup, &mut host, Config::DEFAULT);
+    let mut host = host(8);
+    let mut seat = Seat::join(&mut host, Config::DEFAULT);
     let mut events = vec![];
     for step in 0..30 {
         events.extend(seat.step(&mut host, step, true));
@@ -145,7 +138,7 @@ fn the_first_snapshot_is_loaded_and_the_client_runs_ahead() {
     );
 
     // An input goes to the tick that runs next, and the server takes it there.
-    let tick = seat.predictor.input(Action::Move([1.0, 0.0])).unwrap();
+    let tick = seat.predictor.input(Action::Move([1, 0])).unwrap();
     assert_eq!(tick, seat.predictor.tick());
     for step in 30..40 {
         let events = seat.step(&mut host, step, true);
@@ -159,13 +152,12 @@ fn the_first_snapshot_is_loaded_and_the_client_runs_ahead() {
 
 #[test]
 fn past_the_window_the_client_waits() {
-    let setup = setup();
-    let mut host = host(&setup, 8);
+    let mut host = host(8);
     let config = Config {
         window: 10,
         ..Config::DEFAULT
     };
-    let mut seat = Seat::join(&setup, &mut host, config);
+    let mut seat = Seat::join(&mut host, config);
     for step in 0..5 {
         seat.step(&mut host, step, true);
     }
@@ -183,9 +175,8 @@ fn past_the_window_the_client_waits() {
 
 #[test]
 fn a_full_server_refuses() {
-    let setup = setup();
-    let mut host = host(&setup, 0);
-    let mut seat = Seat::join(&setup, &mut host, Config::DEFAULT);
+    let mut host = host(0);
+    let mut seat = Seat::join(&mut host, Config::DEFAULT);
     let events = seat.step(&mut host, 0, false);
     assert!(
         matches!(events[..], [Event::Refused(Refusal::Full)]),
@@ -195,9 +186,8 @@ fn a_full_server_refuses() {
 
 #[test]
 fn reliable_messages_and_damage_come_through() {
-    let setup = setup();
-    let mut host = host(&setup, 8);
-    let mut seat = Seat::join(&setup, &mut host, Config::DEFAULT);
+    let mut host = host(8);
+    let mut seat = Seat::join(&mut host, Config::DEFAULT);
     seat.step(&mut host, 0, true);
     host.send_reliable(
         seat.player,
@@ -219,11 +209,10 @@ fn reliable_messages_and_damage_come_through() {
 /// A snapshot of another game: the world refuses it and stays as it was, and it isn't kept.
 #[test]
 fn a_snapshot_that_doesnt_load_is_dropped() {
-    let setup = setup();
     let mut server = Server::new(TICK as u32, 8);
     let mut network = Network::symmetric(5, Impairments::NONE);
     let player = server.connect();
-    let mut predictor = Predictor::new(Arena::new(&setup, 7), Config::DEFAULT);
+    let mut predictor = Predictor::new(Toy::new(SEED), Config::DEFAULT);
     predictor.join(&mut network.endpoint(Side::B), 0).unwrap();
     server
         .receive(player, &mut network.endpoint(Side::A), 0)
@@ -252,16 +241,10 @@ fn a_snapshot_that_doesnt_load_is_dropped() {
     assert_eq!(predictor.game().world().hash().unwrap(), before);
 }
 
-fn hero(arena: &Arena) -> Option<[f32; 3]> {
-    let actor = arena.actors().find(|actor| actor.is_player)?;
-    actor.position.map(|p| [p.x, p.y, p.z])
-}
-
 /// Two snapshots in one frame, the newer first: the client keeps the newer. That first load
-/// isn't a correction, so the hero shows where it is at once.
+/// isn't a correction, so the walker shows where it is at once.
 #[test]
 fn of_snapshots_out_of_order_the_newest_counts() {
-    let setup = setup();
     let mut server = Server::new(TICK as u32, 8);
     let mut network = Network::symmetric(5, Impairments::NONE);
     let player = server.connect();
@@ -273,19 +256,19 @@ fn of_snapshots_out_of_order_the_newest_counts() {
         },
         ..Config::DEFAULT
     };
-    let mut predictor = Predictor::new(Arena::new(&setup, 7), config).with_focus(hero);
+    let mut predictor = Predictor::new(Toy::new(SEED), config).with_focus(focus);
     let placeholder = predictor.predicted();
     predictor.join(&mut network.endpoint(Side::B), 0).unwrap();
     server
         .receive(player, &mut network.endpoint(Side::A), 0)
         .unwrap();
-    let mut game = Arena::new(&setup, 7);
+    let mut game = Toy::new(SEED);
     game.tick().unwrap();
     let older = Encoder::new(game.world().save().unwrap()).unwrap();
     let older_tick = older.tick();
-    // The hero runs away from where the client's game has it before any snapshot.
+    // The walker runs away from where the client's game has it before any snapshot.
     for _ in 0..30 {
-        game.input(&Action::Move([0.0, 1.0])).unwrap();
+        game.input(&Action::Move([0, 1])).unwrap();
         game.tick().unwrap();
     }
     let newer = Encoder::new(game.world().save().unwrap()).unwrap();

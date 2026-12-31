@@ -2,14 +2,13 @@
 
 #![allow(dead_code)]
 
-use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
 use kepler_ecs::{Resource, Schedule, World};
 use kepler_netsim::{Network, Side};
 use kepler_replay::Game;
 use kepler_rollback::{Config, Pads, Session};
+use kepler_testgame::{Input, SEED, Toy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 /// Microseconds of one tick at 60 ticks a second.
 pub const TICK: u64 = 16_667;
@@ -93,58 +92,53 @@ impl Pads for Fighters {
     }
 }
 
-/// Arena, whose hero both players drive: the walks add up, and either one fires.
-pub struct Both {
-    arena: Arena,
+/// The test game, each player on its own walker, and either one presses.
+pub struct Walkers {
+    toy: Toy,
 }
 
-impl Both {
-    pub fn new(setup: &Arc<Setup>) -> Self {
-        Both {
-            arena: Arena::new(setup, 7),
+impl Walkers {
+    pub fn new() -> Self {
+        Walkers {
+            toy: Toy::new(SEED),
         }
     }
 }
 
-pub fn setup() -> Arc<Setup> {
-    Arc::new(Setup::from_texts(&DOCUMENTS).unwrap())
-}
+impl Game for Walkers {
+    const NAME: &'static str = "testgame-walkers";
+    type Input = Input;
+    type Error = <Toy as Game>::Error;
 
-impl Game for Both {
-    const NAME: &'static str = "arena-both";
-    type Input = Action;
-    type Error = <Arena as Game>::Error;
-
-    fn input(&mut self, input: &Action) -> Result<(), Self::Error> {
-        self.arena.input(input)
+    fn input(&mut self, input: &Input) -> Result<(), Self::Error> {
+        self.toy.input(input)
     }
 
     fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
-        self.arena.tick()
+        self.toy.tick()
     }
 
     fn world(&self) -> &World {
-        self.arena.world()
+        self.toy.world()
     }
 
     fn world_mut(&mut self) -> &mut World {
-        self.arena.world_mut()
+        self.toy.world_mut()
     }
 }
 
-impl Pads for Both {
+impl Pads for Walkers {
     type Pad = Pad;
 
     fn pads(&mut self, pads: &[Pad]) {
-        let sum = |axis: usize| {
-            let total: i32 = pads.iter().map(|p| i32::from(p.walk[axis])).sum();
-            total.clamp(-1, 1) as f32
-        };
-        // A walk out of range is refused, and that is all: the same on every peer.
-        let _ = self.arena.input(&Action::Move([sum(0), sum(1)]));
-        if pads.iter().any(|p| p.fire) {
-            let _ = self.arena.input(&Action::Press("Fire".into()));
-        }
+        let pads: Vec<_> = pads
+            .iter()
+            .map(|p| kepler_testgame::Pad {
+                walk: p.walk,
+                press: p.fire,
+            })
+            .collect();
+        self.toy.pads(&pads);
     }
 }
 
