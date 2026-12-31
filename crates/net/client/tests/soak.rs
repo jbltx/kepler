@@ -22,10 +22,9 @@ use std::{
     collections::BTreeMap,
 };
 
-/// Counts what each thread allocates. Arena's soak, `games/arena/tests/soak.rs`, includes this
-/// file by its path for the same counts, so the allocator stays in the one file that the rules
-/// allow it in. Counting per thread keeps a soak's numbers apart from the
-/// other tests that run beside it.
+/// Counts what each thread allocates. A sample's own soak may include this file by its path for
+/// the same counts, so the allocator stays in the one file that the rules allow it in. Counting
+/// per thread keeps a soak's numbers apart from the other tests that run beside it.
 pub struct Counting;
 
 /// What the calling thread has allocated so far.
