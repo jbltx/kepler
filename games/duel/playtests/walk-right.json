@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "expect": 0, "x_at_most": -800, "action": "Idle" },
+    { "hold": [["right"], []], "ticks": 10 },
+    { "expect": 0, "x_at_least": -400, "x_at_most": -400, "action": "Walk" },
+    { "hold": [[], []], "ticks": 1 },
+    { "expect": 0, "action": "Idle" }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "steps": [
+    { "hold": [["right"], []], "ticks": 18 },
+    { "hold": [["light"], []], "ticks": 1 },
+    { "expect": 0, "action": "Attack" },
+    { "hold": [[], []], "ticks": 10 },
+    { "expect": 1, "health": 94, "action": "Stunned" },
+    { "hold": [[], []], "ticks": 30 },
+    { "expect": 1, "health": 94, "action": "Idle" },
+    { "expect": 0, "action": "Idle" }
+  ]
+}

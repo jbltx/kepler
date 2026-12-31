@@ -1,0 +1,14 @@
+{
+  "health": 100,
+  "rounds_to_win": 2,
+  "round_pause": 90,
+  "half_width": 4000,
+  "start_gap": 1600,
+  "body": 400,
+  "walk_speed": 40,
+  "jump_speed": 240,
+  "gravity": 16,
+  "chip_divisor": 5,
+  "light": { "startup": 5, "active": 3, "recovery": 8, "reach": 900, "damage": 6, "stun": 14 },
+  "heavy": { "startup": 14, "active": 4, "recovery": 20, "reach": 1200, "damage": 15, "stun": 24 }
+}
