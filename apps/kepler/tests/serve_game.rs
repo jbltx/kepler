@@ -6,18 +6,21 @@ mod support;
 
 use std::{
     io::{BufRead, BufReader},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use kepler_arena::{Arena, DOCUMENTS, Input, Setup};
+use kepler_arena::{Arena, DEADLINE, DOCUMENTS, Decision, Input, Setup};
 use kepler_replay::{Game, Replay};
 use kepler_wire::{
     Client, ClientEvent, Refusal,
     socket::{self, Connection},
 };
+use serde_json::{Value, json};
+use support::{Agent, Project};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -29,9 +32,17 @@ struct Server {
 
 impl Server {
     fn start(args: &[&str]) -> Self {
+        Self::start_in(Path::new("."), args)
+    }
+
+    /// In the folder of a project, for its hub.
+    fn start_in(folder: &Path, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_kepler"))
             .arg("serve-game")
             .args(args)
+            .current_dir(folder)
+            .env_remove("KEPLER_AGENT")
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -445,4 +456,120 @@ fn the_replay_of_the_server_has_the_hashes_of_each_client() {
         said.ends_with("1 of the 2 clients differ from the server\n"),
         "{said}"
     );
+}
+
+fn call(claude: &Agent, request: &Value) -> Value {
+    let (code, answer) = claude.send("call", request);
+    assert_eq!(code, 0, "{request}: {answer}");
+    answer["reply"].clone()
+}
+
+#[test]
+fn a_hub_session_drives_a_goblin_that_a_lagged_client_sees() {
+    const TICKS: u64 = 420;
+    let project = Project::new(&[]);
+    let member = json!({ "agent": "claude", "roles": ["player"], "writes": [] });
+    project.write(".kepler/hub.json", &json!({ "members": [member] }));
+    let out = project.root.join("run.replay");
+    let ticks = TICKS.to_string();
+    let args = [
+        "--port", "0", "--hub", "--lag", "50", "--ticks", &ticks, "--out",
+    ];
+    let server = Server::start_in(
+        &project.root,
+        &[&args[..], &[out.to_str().unwrap()]].concat(),
+    );
+    let hub = server.line_with("the hub listens on");
+    assert!(
+        hub.ends_with("its player sessions drive the goblins"),
+        "{hub}"
+    );
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = parse_hash(said.rsplit(' ').next().unwrap());
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut player = Player::join(url, hash, &setup);
+    player.follow(1);
+
+    let claude = Agent {
+        project: &project,
+        name: "claude",
+    };
+    claude.ok(&["open", "--role", "player", "play goblin-1"]);
+    let drive = json!({ "type": "drive", "game": "arena", "character": "goblin-1" });
+    assert_eq!(call(&claude, &drive)["deadline"], DEADLINE);
+    let hero = json!({ "type": "drive", "game": "arena", "character": "player-1" });
+    let (code, _) = claude.send("call", &hero);
+    assert_ne!(code, 0, "a player drives the hero");
+    let sensed = call(&claude, &json!({ "type": "sense" }));
+    assert_eq!(sensed["sight"]["me"]["name"], "goblin-1", "{sensed}");
+
+    let walk = json!({ "type": "act", "action": { "walk": [1.0, 0.0] } });
+    let walked = call(&claude, &walk)["tick"].as_u64().unwrap();
+    let say = json!({ "type": "act", "action": { "say": "Who goes there?" } });
+    let said = call(&claude, &say)["tick"].as_u64().unwrap();
+    let bad = json!({ "type": "act", "action": { "say": "two\nlines" } });
+    assert_ne!(claude.send("call", &bad).0, 0, "words with a line break");
+
+    // The client sees the goblin follow the session, through the simulated network.
+    let goblin = |arena: &Arena| {
+        let found = arena.actors().find(|a| a.name == Some("goblin-1"));
+        let goblin = found.unwrap();
+        (goblin.position.unwrap(), goblin.says.clone())
+    };
+    let end = Instant::now() + WAIT;
+    while player.loaded.last().unwrap().0 <= said {
+        assert!(Instant::now() < end, "the client never saw the words");
+        player.follow(1);
+    }
+    let (at, says) = goblin(&player.arena);
+    assert_eq!(says.as_deref(), Some("Who goes there?"));
+    let sight = player.arena.sight("goblin-1").unwrap();
+    assert_eq!(sight.decision, Some(Decision::Walk([1.0, 0.0])));
+    let seen = player.loaded.last().unwrap().0;
+    while player.loaded.last().unwrap().0 < seen + 30 {
+        assert!(Instant::now() < end, "no more snapshots");
+        player.follow(1);
+    }
+    let (later, _) = goblin(&player.arena);
+    assert!(
+        later.x > at.x,
+        "the goblin walks along X: {at:?} to {later:?}"
+    );
+    claude.ok(&["close"]);
+
+    // The client ends with the server's hash.
+    while player.loaded.last().unwrap().0 < TICKS {
+        assert!(Instant::now() < end, "the last tick never came");
+        player.follow(1);
+    }
+    let stopped = server.line_with("stopped after");
+    let (tick, state) = *player.loaded.last().unwrap();
+    assert_eq!(tick, TICKS);
+    assert_eq!(
+        stopped,
+        format!("stopped after {TICKS} ticks, with the state hash {state:016x}")
+    );
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success());
+
+    // The replay has the decision and the words at their ticks, and plays without a session.
+    let replay: Replay<Input> = Replay::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
+    let inputs: Vec<(u64, &Input)> = replay.inputs.iter().map(|t| (t.tick, &t.input)).collect();
+    let decide = Input::Decide {
+        character: "goblin-1".into(),
+        decision: Decision::Walk([1.0, 0.0]),
+    };
+    let words = Input::Say {
+        character: "goblin-1".into(),
+        words: "Who goes there?".into(),
+    };
+    assert_eq!(inputs, [(walked, &decide), (said, &words)]);
+    let again = kepler_replay::play(&replay, Arena::new(&setup, 7), || Arena::new(&setup, 7));
+    assert_eq!(again.unwrap().world().hash().unwrap(), state);
 }
