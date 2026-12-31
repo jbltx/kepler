@@ -238,7 +238,9 @@ fn hold_pointer(window: &Window) -> bool {
         .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
     match held {
         Ok(()) => {
-            window.set_cursor_visible(false);
+            if HIDES_CURSOR {
+                window.set_cursor_visible(false);
+            }
             true
         }
         Err(e) => {
@@ -248,12 +250,20 @@ fn hold_pointer(window: &Window) -> bool {
     }
 }
 
+/// Whether the player hides the cursor while it holds the pointer. A browser hides it itself while
+/// the canvas holds the pointer, and shows it again when it lets go on Escape or says no to a
+/// request. A hidden cursor of our own would stay hidden over the canvas then, since the page hears
+/// of neither.
+const HIDES_CURSOR: bool = !cfg!(target_arch = "wasm32");
+
 /// Lets the pointer go, as Escape does.
 fn free_pointer(window: &Window, holds: &mut bool) {
     if std::mem::take(holds) {
         // It fails only where the pointer was never held.
         let _ = window.set_cursor_grab(CursorGrabMode::None);
-        window.set_cursor_visible(true);
+        if HIDES_CURSOR {
+            window.set_cursor_visible(true);
+        }
     }
 }
 

@@ -80,21 +80,23 @@
     const bodies = text === null ? undefined : Number(text);
     const live = query.has("live");
     const join = query.get("join");
+    // ?first looks with the mouse in arena, which has no distance to zoom: C looks ahead again.
+    const first = query.has("first") && text === null;
+    const camera = first
+        ? "click to look with the mouse · Escape frees the pointer · C look ahead again"
+        : text === null ? "scroll to zoom · C reset the zoom" : "scroll to zoom · C camera back";
     keys.textContent = join !== null
-        ? "WASD walk · left click cast a fireball · scroll to zoom · C reset the zoom · E post effects"
+        ? `WASD walk · left click cast a fireball · ${camera} · E post effects`
             + " · the first player to join drives the hero, and only the driver's Enter starts a new round"
             + " · V save the hashes, for `kepler replay check --hashes`"
         : live
-        ? "WASD walk · left click cast a fireball · scroll to zoom · C reset the zoom · E post effects"
+        ? `WASD walk · left click cast a fireball · ${camera} · E post effects`
             + " · Enter new round · the host keeps the replay"
         : (text === null ? "WASD walk · left click cast a fireball" : "B throw a ball · drag to turn")
-            + " · scroll to zoom · " + (text === null ? "C reset the zoom" : "C camera back")
+            + ` · ${camera}`
             + " · P pause · N one tick · Enter start again"
             + " · E post effects"
             + (text === null ? " · V save a replay · drop one here to check it" : "");
-    if (query.has("first") && text === null) {
-        keys.textContent += " · click to look with the mouse · Escape frees the pointer";
-    }
     try {
         if (!navigator.gpu) {
             throw "This browser has no WebGPU, and Kepler can't draw without it.\n"
@@ -160,7 +162,6 @@
             const post = query.get("post") !== "off";
             // ?first plays arena from the hero's eyes: a click holds the pointer for mouse look,
             // Escape lets it go.
-            const first = query.has("first");
             if (join !== null) {
                 joinServer(canvas, join, query.get("hash"), figures, post, first);
             } else if (live) {
