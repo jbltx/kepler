@@ -16,8 +16,10 @@ workspace = true
 wasm = ["dep:wasm-encoder", "dep:wasmparser", "dep:wasmtime", "dep:xxhash-rust"]
 
 [dependencies]
+kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }
 kepler-sdk = { workspace = true }
+serde = { workspace = true }
 # The versions that wasmtime uses.
 wasm-encoder = { version = "0.264.0", default-features = false, features = [
     "std",

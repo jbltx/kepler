@@ -2,6 +2,8 @@
 //!
 //! UGAS data covers most of a game. A script fills the gaps that the specification names: a damage
 //! formula is an [`ExecCalc`], and a step of an ability that waits for something is a [`Task`].
+//! Game logic that runs in each tick over the parts of the world it declares is a [`System`]: see
+//! decision 0013.
 //!
 //! ```
 //! #![no_std]
@@ -96,6 +98,7 @@ pub extern crate alloc;
 pub mod abi;
 mod calc;
 mod state;
+mod system;
 mod task;
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -118,6 +121,7 @@ pub mod prelude {
 /// Functions on `f64` with the same bits on every platform.
 pub use kepler_math::f64 as math;
 pub use state::{Reader, State, Writer};
+pub use system::{Access, Entity, System, Tick, component, resource};
 pub use task::{Run, Task, Wake};
 
 /// Says what a crate offers, under the names that the game's data uses. A crate has one.

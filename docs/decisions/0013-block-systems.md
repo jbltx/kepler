@@ -1,0 +1,32 @@
+# 13. Block systems: game logic that runs each tick over the parts it declares
+
+Date: 2026-12-31. Status: accepted.
+
+## Context
+
+[Decision 0012](0012-genre-free-engine.md) moves game logic out of the engine and into blocks. The owner chose that a block's code is Rust written against `kepler-sdk`, run natively or as sandboxed wasm. The SDK had two kinds of script, an `ExecCalc` and a `Task`. Neither runs each tick over the world, which most game logic does.
+
+## Decision
+
+The SDK has a third kind of script: a **system**.
+
+- **When it runs.** Once per tick, when the game calls `Script::run_system`. The game calls its systems in the order of its project. The engine adds no order of its own.
+- **What it may touch.** Only the parts of the world that it declares, by name: `READS` and `WRITES`, each a list of components and resources. A part that it writes, it may also read. It may add and remove the components that it writes, and spawn and despawn entities. It may read the action values of the tick for each player, and draw from the stream for systems that the game keeps in its world. Nothing else: no clock, file or other script.
+- **What a part holds.** A list of numbers per entity for a component, and one list for a resource. In the world, they are the ECS parts `Table` and `Values` of `kepler-script`, which a game adds under the names that its systems use. So snapshots and state hashes hold them like any other part.
+- **How access is checked.** Twice. The SDK finds each name among the declared parts before it calls the engine, and fails with `Undeclared` or `ReadOnly`. The engine checks again, by the number of the part, so that hand-written wasm can't get around the SDK. Before a call, the engine refuses a system whose parts the world lacks.
+- **A failure changes nothing.** The engine saves the world before each system and loads it again if the system panics, writes a NaN or an infinity, or breaks a rule. The random stream also goes back. The error names the system.
+- **One source, two builds.** The host functions join the others of `kepler_sdk::abi::Host`, as wasm imports of the module `kepler`. wasmtime and the browser get them from the same list, so the three runs share every check, every error and the cost of every byte that crosses: what a system reads costs its length and 64 more, as a text does. In wasm, the fuel and the depth of calls are limited as for the other scripts. The test `sdk/tests/web.rs` runs `sdk/examples/motion` natively, in wasmtime and in node for 3000 ticks, and compares every state hash.
+- **The host API is general.** Queries over components, values as numbers, entities as numbers. Nothing in it is about one game.
+
+The new imports and kinds of declaration are additions: an older script still loads, and a newer one in an older engine fails to load with a clear error. So the interface keeps version 1.
+
+## Why
+
+- Declared parts let the engine refuse what a block shouldn't touch, and later order systems or run them apart without a guess.
+- Lists of numbers cross the wasm boundary without a schema, and keep the bits equal on every platform. A typed layer can come on top in the SDK without a change to the interface.
+- A save before each system is the simplest way to undo everything, entities included. It costs a save of the world per system and tick.
+
+## Consequences
+
+- A game that runs systems adds a `Table` or `Values` to its world for each part that they name.
+- Follow-ups: save only the declared parts instead of the whole world; let the cook step build system crates and read the order from the project.

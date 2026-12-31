@@ -10,6 +10,7 @@ members = [
     "samples/*",
     "sdk",
     "sdk/examples/combat",
+    "sdk/examples/motion",
     "sdk/tests/engine",
     "sdk/tests/mischief",
     "xtask",

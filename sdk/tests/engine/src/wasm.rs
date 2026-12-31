@@ -2,7 +2,7 @@
 
 use kepler_script::{Engine, Error, Loading, Script};
 
-use crate::{DAMAGE, Game, Run, fight, loaded, play};
+use crate::{DAMAGE, Game, Run, fight, loaded, play, systems};
 
 /// Two scripts to play with, then others that are only loaded.
 #[derive(Default)]
@@ -58,12 +58,19 @@ fn first_two(player: &mut Player) -> [&mut Script; 2] {
     })
 }
 
-/// Plays, and returns the length of the text.
+/// Plays, and returns the length of the text. With `ticks`, the first two scripts are systems
+/// instead, which run for that many ticks.
 ///
 /// # Safety
 /// `player` is from [`player`].
 #[unsafe(no_mangle)]
-unsafe extern "C" fn run(player: &mut Player) -> usize {
+unsafe extern "C" fn run(player: &mut Player, ticks: u32) -> usize {
+    if ticks > 0 {
+        let [motion, mischief] = first_two(player);
+        player.text = systems(motion, mischief, ticks);
+        player.scripts.clear();
+        return player.text.len();
+    }
     let [combat, mischief] = first_two(player);
     let text = play(combat, mischief, Run::Wasm);
     player.text = text;

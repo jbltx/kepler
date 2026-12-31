@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use kepler_math::Pcg32;
 use kepler_sdk::abi::{Action, Declare, Operation, Reason};
 
-use crate::Error;
+use crate::{Error, system::Tick};
 
 /// How much a script can hand the engine in one call, in bytes. Each name, text and saved state
 /// costs its length and [`ITEM_COST`]. A text parameter that the script reads costs the same again,
@@ -77,6 +77,9 @@ pub struct Call {
     pub saved: Option<Vec<u8>>,
 
     pub budget: Budget,
+
+    /// What a system may touch. Only a system has a world.
+    pub tick: Tick,
 
     /// What wasm copies next into its own memory.
     #[cfg(feature = "wasm")]
@@ -194,5 +197,7 @@ pub fn failure(reason: Reason, text: String) -> Error {
         Reason::UnknownTag => Error::UnknownTag(text),
         Reason::BadState => Error::BadState,
         Reason::Panic => Error::Panicked(text),
+        Reason::Undeclared => Error::Undeclared(text),
+        Reason::ReadOnly => Error::ReadOnly(text),
     }
 }

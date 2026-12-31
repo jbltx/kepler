@@ -13,7 +13,7 @@ By the end of M3 part 1 that had slipped. Arena was compiled into the player and
 These rules hold for every change, and the gate checks what it can:
 
 1. **The engine core holds no genre or game specifics.** `crates/` gives general primitives: an ECS, physics, rendering, input actions, networking, a camera whose controls are actions that a game binds. Not a first-person view, rounds, a hero, a fireball or a hit rule for shooters.
-2. **Game features are blocks.** A block is a KB plus any resource good for the engine, code included: UGAS documents, playtests, systems written against `kepler-sdk` (run natively or as sandboxed wasm), models, sounds, textures, shaders, screens, render stages and input documents. A block is made to be reused by other projects.
+2. **Game features are blocks.** A block is a KB plus any resource good for the engine, code included: UGAS documents, playtests, systems written against `kepler-sdk` (run natively or as sandboxed wasm, see [decision 0013](0013-block-systems.md)), models, sounds, textures, shaders, screens, render stages and input documents. A block is made to be reused by other projects.
 3. **A sample is a project made of blocks.** It sits in `games/<name>`: its project file, documents, assets and playtests. Its rules come from blocks. No sample leaks into the engine, the player or the CLI.
 4. **The apps are generic.** `apps/player` and `apps/kepler` load any project. The CLI has no command, flag or shortcut for one game. A game feature is tested through blocks and sample projects.
 5. **Clean before building.** A leak found in `crates/` or `apps/` is fixed before new features build on it.

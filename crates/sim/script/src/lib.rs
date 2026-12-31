@@ -12,7 +12,8 @@
 //! tick, with [`Script::load`].
 //!
 //! A [`Script`] runs either build. The UGAS runtime implements [`ExecutionHost`] and [`TaskHost`]
-//! for it. The rules for script authors, and what native code can't promise, are in `kepler-sdk`.
+//! for it. A game implements [`SystemHost`] to run systems over its world (decision 0013).
+//! The rules for script authors, and what native code can't promise, are in `kepler-sdk`.
 //!
 //! [`Host`], [`Instance`] and what they use are the older and smaller interface of `gates/scripts`.
 
@@ -26,6 +27,7 @@ mod native;
 #[cfg(feature = "wasm")]
 mod prepare;
 mod script;
+mod system;
 #[cfg(feature = "wasm")]
 mod value;
 #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
@@ -48,8 +50,10 @@ pub use prepare::MAX_PAGES;
 #[cfg(feature = "wasm")]
 pub use script::Loading;
 pub use script::{
-    Calculation, Capture, Cause, ExecutionHost, Outcome, Script, Side, Step, Task, TaskHost, Wake,
+    Calculation, Capture, Cause, ExecutionHost, Outcome, Script, Side, Step, System, SystemHost,
+    Task, TaskHost, Wake,
 };
+pub use system::{Access, Table, Values};
 #[cfg(feature = "wasm")]
 pub use value::{Saved, Value};
 #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]

@@ -1927,6 +1927,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-example-motion"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-grader"
 version = "0.0.0"
 dependencies = [
@@ -2112,9 +2119,11 @@ dependencies = [
 name = "kepler-script"
 version = "0.0.0"
 dependencies = [
+ "kepler-ecs",
  "kepler-example-combat",
  "kepler-math",
  "kepler-sdk",
+ "serde",
  "wasm-encoder",
  "wasmparser",
  "wasmtime",
@@ -2126,6 +2135,7 @@ name = "kepler-sdk"
 version = "0.0.0"
 dependencies = [
  "kepler-example-combat",
+ "kepler-example-motion",
  "kepler-math",
  "kepler-script",
  "kepler-test-engine",

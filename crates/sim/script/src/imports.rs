@@ -7,6 +7,7 @@ use wasmparser::{FuncType, ValType};
 use crate::{
     Error,
     call::{Call, Effect, failure},
+    system::numbers,
 };
 
 /// The module that a script imports them from.
@@ -31,6 +32,15 @@ macro_rules! functions {
             act(action: u32, at: u32, length: u32) -> ();
             wake_after(seconds: f64) -> ();
             save(at: u32, length: u32) -> ();
+            entities(part: u32) -> u32;
+            contains(part: u32, entity: u64) -> u32;
+            get(part: u32, entity: u64) -> u32;
+            put(part: u32, entity: u64, at: u32, length: u32) -> ();
+            remove(part: u32, entity: u64) -> ();
+            spawn() -> u64;
+            despawn(entity: u64) -> u32;
+            players() -> u32;
+            action(player: u32, at: u32, length: u32) -> f64;
             fail(reason: u32, at: u32, length: u32) -> ();
         }
     };
@@ -156,6 +166,49 @@ pub fn save(g: &mut impl Guest, at: u32, length: u32) -> Result<(), Error> {
     Ok(())
 }
 
+pub fn entities(g: &mut impl Guest, part: u32) -> Result<u32, Error> {
+    let call = g.call();
+    let bytes = call.tick.entities(part, &mut call.budget)?;
+    offer(call, bytes)
+}
+
+pub fn contains(g: &mut impl Guest, part: u32, entity: u64) -> Result<u32, Error> {
+    g.call().tick.has(part, entity).map(u32::from)
+}
+
+pub fn get(g: &mut impl Guest, part: u32, entity: u64) -> Result<u32, Error> {
+    let call = g.call();
+    let bytes = call.tick.get(part, entity, &mut call.budget)?;
+    offer(call, bytes)
+}
+
+pub fn put(g: &mut impl Guest, part: u32, entity: u64, at: u32, length: u32) -> Result<(), Error> {
+    let value = numbers(&bytes(g, at, length)?)?;
+    g.call().tick.put(part, entity, value)
+}
+
+pub fn remove(g: &mut impl Guest, part: u32, entity: u64) -> Result<(), Error> {
+    g.call().tick.remove(part, entity)
+}
+
+pub fn spawn(g: &mut impl Guest) -> Result<u64, Error> {
+    let call = g.call();
+    call.tick.spawn(&mut call.budget)
+}
+
+pub fn despawn(g: &mut impl Guest, entity: u64) -> Result<u32, Error> {
+    g.call().tick.despawn(entity).map(u32::from)
+}
+
+pub fn players(g: &mut impl Guest) -> Result<u32, Error> {
+    g.call().tick.players()
+}
+
+pub fn action(g: &mut impl Guest, player: u32, at: u32, length: u32) -> Result<f64, Error> {
+    let name = string(g, at, length)?;
+    g.call().tick.action(player, &name)
+}
+
 pub fn fail(g: &mut impl Guest, reason: u32, at: u32, length: u32) -> Result<(), Error> {
     let text = string(g, at, length)?;
     let reason = known(Reason::from_number(reason))?;
@@ -175,6 +228,9 @@ impl Wasm for i32 {
 }
 impl Wasm for u32 {
     const TYPES: &'static [ValType] = &[ValType::I32];
+}
+impl Wasm for u64 {
+    const TYPES: &'static [ValType] = &[ValType::I64];
 }
 impl Wasm for i64 {
     const TYPES: &'static [ValType] = &[ValType::I64];

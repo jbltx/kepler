@@ -6,7 +6,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::{ExecCalc, Task, calc, task};
+use crate::{ExecCalc, System, Task, calc, system, task};
 
 /// Raise it here and in the export name in [`crate::script!`].
 pub const VERSION: u32 = 1;
@@ -49,6 +49,15 @@ impl Entry {
             run: task::run::<T>,
         }
     }
+
+    #[must_use]
+    pub const fn system<T: System>(name: &'static str) -> Self {
+        Self {
+            name,
+            describe: system::describe::<T>,
+            run: system::run::<T>,
+        }
+    }
 }
 
 /// An enum that crosses the interface as a number.
@@ -87,6 +96,13 @@ numbered! {
         WakeOnAttribute,
         WakeOnTag,
         WakeOnEvent,
+        /// The rest start or add to a system. Its parts are numbered in this order, those that it
+        /// reads first.
+        System,
+        ReadsComponent,
+        ReadsResource,
+        WritesComponent,
+        WritesResource,
     }
 }
 
@@ -102,7 +118,7 @@ numbered! {
 
 numbered! {
     /// Why a script gives up.
-    Reason { NotANumber, UnknownAttribute, UnknownTag, BadState, Panic }
+    Reason { NotANumber, UnknownAttribute, UnknownTag, BadState, Panic, Undeclared, ReadOnly }
 }
 
 /// What the engine does for a script. If one of these can't be done, it doesn't return: the script
@@ -130,6 +146,18 @@ pub trait Host {
     fn wake_after(&self, seconds: f64);
     /// Keeps a task alive. One that doesn't save has ended.
     fn save(&self, state: &[u8]);
+
+    /// For a system. `part` is a number of a declared part, and `entity` is 0 for a resource.
+    fn entities(&self, part: u32) -> Vec<u64>;
+    fn has(&self, part: u32, entity: u64) -> bool;
+    /// It's an error if there is no value.
+    fn get(&self, part: u32, entity: u64) -> Vec<f64>;
+    fn put(&self, part: u32, entity: u64, value: &[f64]);
+    fn remove(&self, part: u32, entity: u64);
+    fn spawn(&self) -> u64;
+    fn despawn(&self, entity: u64) -> bool;
+    fn players(&self) -> u32;
+    fn action(&self, player: u32, name: &str) -> f64;
 
     fn fail(&self, reason: Reason, text: &str) -> !;
 }

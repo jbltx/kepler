@@ -17,6 +17,7 @@ kepler-math = { path = "../crates/sim/math", default-features = false }
 
 [dev-dependencies]
 kepler-example-combat = { path = "examples/combat" }
+kepler-example-motion = { path = "examples/motion" }
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-test-engine = { path = "tests/engine" }
 kepler-test-mischief = { path = "tests/mischief" }
