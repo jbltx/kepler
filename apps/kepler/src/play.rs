@@ -24,6 +24,8 @@ const USAGE: &str =
        kepler play arena --hub [--bind <ip>] [--port <port>] [--page <folder>] [--ticks <n>]
                                [--out <file>] [--project <folder>]
                                [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]
+       kepler play --join <url> --cert-hash <hash> [--as <character>] [--hashes <file>]
+                   [--documents <folder>]
 
 Runs the steps of a script and records them. A script is JSON:
 
@@ -74,6 +76,23 @@ A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
   --listen, --cert, --key, --shared-address
                  let agents on other machines into the hub, as for `kepler hub serve`
 
+  --join <url>   plays a run of `kepler serve-game` for an agent, as a player on the wire, with
+                 lines of JSON: each line on stdin is a request, and gets one line on stdout.
+                 {\"type\": \"sense\"} gives what the character sees in the newest snapshot.
+                 {\"type\": \"act\", \"action\": …} sends an action for a tick soon and
+                 gives the tick. The hero's actions are {\"walk\": [x, z]}, {\"press\": \"Fire\"}
+                 and \"restart\". A goblin's are those of a hub session: {\"walk\": [x, z]},
+                 {\"chase\": <name>}, \"stand\" and {\"say\": <words>}. The end of stdin
+                 leaves the run. docs/characters.md says more
+  --cert-hash <hash>
+                 the certificate's SHA-256 that `kepler serve-game` prints
+  --as <character>
+                 the goblin it plays, such as goblin-1. Without it, the hero: the first player
+                 drives it, and the others watch
+  --hashes <file>
+                 writes the tick and state hash of each snapshot there when it leaves, for
+                 `kepler replay check --hashes`
+
 Exit codes:
   0  done
   1  a value wasn't the expected one. The replay is written
@@ -117,6 +136,7 @@ pub fn run(mut args: Parser) -> ExitCode {
             (games::find(&options.game).map_err(wrong)?.play)(&options)
         }
         Some(Command::Live(options)) => live::run(*options),
+        Some(Command::Join(options)) => crate::join::run(&options),
         None => {
             println!("{USAGE}");
             Ok(DONE)
@@ -133,6 +153,7 @@ pub struct Options {
 }
 
 enum Command {
+    Join(crate::join::Options),
     Script(Options),
     Live(Box<live::Options>),
 }
@@ -142,6 +163,7 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     let (mut script, mut documents, mut out) = (None, None, None);
     let mut live = live::Options::default();
     let (mut hub, mut only_live) = (false, None);
+    let (mut join, mut cert_hash, mut character, mut hashes) = (None, None, None, None);
     let (mut listen, mut cert, mut key) = (None, None, None);
     while let Some(arg) = args.next()? {
         if let Arg::Long(
@@ -168,8 +190,40 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
             Arg::Long("cert") => cert = Some(PathBuf::from(args.value()?)),
             Arg::Long("key") => key = Some(PathBuf::from(args.value()?)),
             Arg::Long("shared-address") => live.shared_address = true,
+            Arg::Long("join") => join = Some(args.value()?.string()?),
+            Arg::Long("cert-hash") => cert_hash = Some(args.value()?.string()?),
+            Arg::Long("as") => character = Some(args.value()?.string()?),
+            Arg::Long("hashes") => hashes = Some(PathBuf::from(args.value()?)),
             other => return Err(other.unexpected().into()),
         }
+    }
+    if let Some(url) = join {
+        let alone = hub || script.is_some() || out.is_some() || only_live.is_some();
+        if alone
+            || game
+                .as_deref()
+                .is_some_and(|game| game != kepler_arena::Arena::NAME)
+        {
+            return Err(wrong(
+                "--join plays a run of `kepler serve-game`: it takes only --cert-hash, --as, \
+                 --hashes and --documents",
+            ));
+        }
+        let hash = cert_hash.ok_or_else(|| wrong("--join needs the server's --cert-hash"))?;
+        return Ok(Some(Command::Join(crate::join::Options {
+            url,
+            hash: crate::join::parse_hash(&hash)?,
+            character,
+            hashes,
+            documents,
+        })));
+    }
+    if let Some(name) = [("cert-hash", &cert_hash), ("as", &character)]
+        .iter()
+        .find_map(|(name, set)| set.is_some().then_some(name))
+        .or(hashes.is_some().then_some(&"hashes"))
+    {
+        return Err(wrong(format!("--{name} belongs to --join")));
     }
     let game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
     if hub {
@@ -503,6 +557,40 @@ mod tests {
             Err(Failure(_, why)) => panic!("{why}"),
             Ok(_) => panic!("{args:?} ran"),
         }
+    }
+
+    #[test]
+    fn join_takes_its_own_options() {
+        let hash = "ab".repeat(32);
+        let Ok(Some(Command::Join(join))) = command(&[
+            "--join",
+            "https://127.0.0.1:4433",
+            "--cert-hash",
+            &hash,
+            "--as",
+            "goblin-1",
+            "--hashes",
+            "a.hashes",
+        ]) else {
+            panic!("--join is refused");
+        };
+        assert_eq!(
+            join,
+            crate::join::Options {
+                url: "https://127.0.0.1:4433".into(),
+                hash: [0xab; 32],
+                character: Some("goblin-1".into()),
+                hashes: Some(PathBuf::from("a.hashes")),
+                documents: None,
+            }
+        );
+        let url = "https://127.0.0.1:4433";
+        assert!(refused(&["--join", url]).contains("--cert-hash"));
+        assert!(refused(&["--join", url, "--cert-hash", "ab"]).contains("64 hex digits"));
+        let with_hub = refused(&["arena", "--hub", "--join", url, "--cert-hash", &hash]);
+        assert!(with_hub.contains("takes only"), "{with_hub}");
+        assert!(refused(&["--script", "x", "--as", "goblin-1"]).contains("belongs to --join"));
+        assert!(refused(&["--script", "x", "--hashes", "a"]).contains("belongs to --join"));
     }
 
     #[test]
