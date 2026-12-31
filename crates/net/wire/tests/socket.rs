@@ -406,6 +406,26 @@ fn the_server_sees_a_client_leave() {
     }
 }
 
+/// The ordered stream sends nothing once the other side left, even while the game sends nothing.
+#[test]
+fn the_ordered_stream_is_sent_once_the_other_side_left() {
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    client.send(Channel::Ordered, b"hello".to_vec()).unwrap();
+    until("the client's hello", || {
+        server.wait(LOOK);
+        server.receive().is_some()
+    });
+    assert!(!server.ordered_sent(), "the stream is open");
+
+    drop(client);
+    until("the close", || {
+        server.wait(LOOK);
+        server.is_closed()
+    });
+    assert!(server.ordered_sent());
+}
+
 /// A server that drops a connection right after a large message on the ordered stream loses
 /// it. Once the stream is finished and sent, the whole message is the client's, also when it reads
 /// only after the close.

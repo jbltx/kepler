@@ -359,19 +359,22 @@ impl Connection {
         // Dropped once the ordered stream is read to its end, or can't be.
         let (reading, read) = oneshot::channel::<()>();
 
+        let ordered_sent = Arc::new(AtomicBool::new(false));
+        let sent = Arc::clone(&ordered_sent);
+
         let closed = Arc::new(AtomicBool::new(false));
         let watched = connection.clone();
         let closing = Arc::clone(&closed);
+        let cut = Arc::clone(&ordered_sent);
         runtime.spawn(async move {
             watched.closed().await;
+            // The writer may wait for the game's next message, and would never see the close.
+            cut.store(true, Ordering::Release);
             // What arrived before the close goes to the game first, so that a game that sees the
             // close has seen it all. Bounded, as a full queue holds the reader back.
             let _ = tokio::time::timeout(CLOSING, read).await;
             closing.store(true, Ordering::Release);
         });
-
-        let ordered_sent = Arc::new(AtomicBool::new(false));
-        let sent = Arc::clone(&ordered_sent);
 
         let stream = connection.clone();
         let ordered_room = Arc::clone(&room);
