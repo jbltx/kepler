@@ -109,6 +109,10 @@ impl Rules {
         if rules.chip_divisor <= 0 || rules.health <= 0 || rules.rounds_to_win == 0 {
             return Err("health, rounds_to_win and chip_divisor must be above 0".into());
         }
+        // Both bodies must fit on the stage, or movement has no place to put them.
+        if rules.body <= 0 || rules.half_width < rules.body {
+            return Err("body must be above 0, and half_width at least body".into());
+        }
         Ok(rules)
     }
 }
@@ -278,16 +282,16 @@ fn act(rules: &Rules, f: &mut Fighter, pad: Pad) {
             landed,
         } => {
             let frame = frame + 1;
-            f.action = if frame < attack_of(rules, strike).total() {
-                Action::Attack {
+            if frame < attack_of(rules, strike).total() {
+                f.action = Action::Attack {
                     strike,
                     frame,
                     landed,
-                }
-            } else {
-                Action::Idle
-            };
-            return;
+                };
+                return;
+            }
+            // The attack is over: this tick the pad acts again.
+            f.action = Action::Idle;
         }
         Action::Idle | Action::Walk | Action::Block => {}
     }
@@ -419,6 +423,10 @@ fn knock_outs(rules: &Rules, state: &mut State) {
         }
     }
     state.pause = rules.round_pause;
+    if state.pause == 0 {
+        // No pause: the next round starts now, or the same knock-out would score again.
+        start_round(rules, state);
+    }
 }
 
 /// One tick of the rules, on its own so that a test can run it on a state.
