@@ -177,6 +177,23 @@ impl Settings {
         hit.is_some()
     }
 
+    /// Chooses preset `name`, as Enter on its row does.
+    ///
+    /// # Errors
+    /// If it isn't a preset that runs here.
+    pub fn pick(&mut self, name: &str) -> crate::Result {
+        let row = self.names.iter().position(|n| n == name).ok_or_else(|| {
+            let platform = self.platform;
+            format!(
+                "{name} isn't a preset of arena on {platform}. There are: {}",
+                self.names.join(", ")
+            )
+        })?;
+        self.at = row;
+        self.choose(row);
+        Ok(())
+    }
+
     fn choose(&mut self, row: usize) {
         self.on = row;
         let Some(store) = &self.store else { return };
@@ -323,6 +340,8 @@ mod tests {
         assert_eq!(web.preset(), "low");
         web.open = true;
         assert!(web.key("Key.DownArrow") && web.key("Key.UpArrow") && web.key("Key.Enter"));
+        let why = web.pick("high").unwrap_err().to_string();
+        assert_eq!(why, "high isn't a preset of arena on web. There are: low");
         assert_eq!(web.preset(), "low");
         // No preset applies without post effects: the stages go, the rest stays.
         let gpu = Gpu::noop();
