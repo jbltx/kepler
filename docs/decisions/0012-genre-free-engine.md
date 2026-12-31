@@ -29,7 +29,7 @@ When unsure, it's a block. Moving a block into the engine later is easy; taking 
 
 ## What the gate checks
 
-`cargo xtask rules` refuses:
+The gate comes with [#909](https://github.com/jbltx/kepler/issues/909). Until it lands, only the review checks the rules. Then `cargo xtask rules` refuses:
 - A dependency, normal or dev, from anything under `crates/` or `apps/` on `games/*` or `blocks/*`, and any read of their files from there.
 - Words that name one game or genre in `crates/` and `apps/`, in code and docs, beyond `gates/rules/exceptions.txt`. Adding an exception loosens a gate, so it needs `gate-review`.
 

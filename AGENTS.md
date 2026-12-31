@@ -27,7 +27,7 @@ Read [decision 0012](docs/decisions/0012-genre-free-engine.md). These rules come
 - **The player and the CLI are generic.** No command, flag or shortcut for one game.
 - **Unsure? It's a block.** Your issue asks for a game feature in the engine? Say so on the issue and stop.
 
-`cargo xtask rules` refuses a dependency from `crates/` or `apps/` on `games/*` or `blocks/*`, and words that name one game or genre there. A review counts a leak as a P1.
+Once [#909](https://github.com/jbltx/kepler/issues/909) lands, `cargo xtask rules` refuses a dependency from `crates/` or `apps/` on `games/*` or `blocks/*`, and words that name one game or genre there. Until then, and after, a review counts a leak as a P1.
 
 ## Rules for `crates/sim`
 
