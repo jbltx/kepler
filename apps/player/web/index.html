@@ -50,6 +50,13 @@
             // The browser may still read it now.
             setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
         },
+        saveHashes(text) {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+            link.download = "arena.hashes";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+        },
         // A live run ended. A script that plays the page reads `kepler.end`.
         ended(tick, hash, why) {
             kepler.end = { tick, hash, why };
@@ -73,6 +80,7 @@
     keys.textContent = join !== null
         ? "WASD walk · left click cast a fireball · scroll to zoom · C reset the zoom · E post effects"
             + " · the first player to join drives the hero, and only the driver's Enter starts a new round"
+            + " · V save the hashes, for `kepler replay check --hashes`"
         : live
         ? "WASD walk · left click cast a fireball · scroll to zoom · C reset the zoom · E post effects"
             + " · Enter new round · the host keeps the replay"

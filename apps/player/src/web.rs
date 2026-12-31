@@ -23,6 +23,9 @@ extern "C" {
     pub fn failed(why: &str);
     /// Gives the person a replay file.
     pub fn save(replay: &[u8]);
+    /// Gives the person the hashes restored from a server, for `kepler replay check --hashes`.
+    #[wasm_bindgen(js_name = saveHashes)]
+    pub fn save_hashes(text: &str);
     /// The host ended the live run, or went away, at this tick with this state hash.
     pub fn ended(tick: f64, hash: &str, why: &str);
 }
