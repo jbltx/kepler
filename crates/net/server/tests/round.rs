@@ -1,23 +1,17 @@
-//! Arena's won round on a host with 8 clients, each on its own simulated network. One plays the
+//! The test game's won round on a host with 8 clients, each on its own simulated network. One plays the
 //! round over 150 ms of lag with 2% loss. Five others try what a client must not do: bytes that
 //! aren't an input, an input the rules don't allow, one the game refuses, one far too early. One
 //! watches over a LAN, and the last joins in the middle of the round. The host must play the round
 //! exactly as it plays alone, every client must end with the server's state, and the server's
 //! replay must give its hashes again.
 
-use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
 use kepler_netsim::{Chance, Impairments, Network, Side};
 use kepler_replay::{Game, Header, play};
 use kepler_server::{Config, Host, Note, Player, Refused, Time};
+use kepler_testgame::{Input as Action, SEED, Script, Step, Toy, round as steps};
 use kepler_wire::{Client, ClientEvent};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-#[allow(dead_code)]
-#[path = "../../../../games/arena/examples/arena_digest.rs"]
-mod arena_digest;
-use arena_digest::{ROUND_WON, Step, steps};
 
 const TICK: Time = 16_667;
 /// Ticks before the round starts, so that every client but the late one has joined.
@@ -51,14 +45,14 @@ struct Seat {
     network: Network,
     player: Player,
     client: Client,
-    arena: Arena,
+    toy: Toy,
     loaded: usize,
     mismatches: usize,
     sent: u64,
 }
 
 impl Seat {
-    fn new(setup: &Arc<Setup>, host: &mut Host<Arena, Only>, role: Role, seed: u64) -> Self {
+    fn new(host: &mut Host<Toy, Only>, role: Role, seed: u64) -> Self {
         let link = if role == Role::Watches {
             Impairments {
                 delay: 300,
@@ -86,7 +80,7 @@ impl Seat {
             network,
             player,
             client,
-            arena: Arena::new(setup, 7),
+            toy: Toy::new(SEED),
             loaded: 0,
             mismatches: 0,
             sent: 0,
@@ -101,11 +95,11 @@ impl Seat {
             match event {
                 ClientEvent::Welcome(_) => {}
                 ClientEvent::Snapshot(rebuilt) => {
-                    self.arena
+                    self.toy
                         .world_mut()
                         .load(rebuilt.snapshot())
                         .expect("the server's bytes");
-                    let hash = self.arena.world().hash().unwrap();
+                    let hash = self.toy.world().hash().unwrap();
                     if hashes.get(&rebuilt.tick()) != Some(&hash) {
                         self.mismatches += 1;
                     }
@@ -139,10 +133,7 @@ impl Seat {
             Role::Garbage => input(b"{\"Teleport\":[0,0]}".to_vec(), ahead),
             Role::Forbidden => input(serde_json::to_vec(&Action::Restart).unwrap(), ahead),
             Role::Unknown => {
-                input(
-                    serde_json::to_vec(&Action::Press("Dance".into())).unwrap(),
-                    ahead,
-                );
+                input(serde_json::to_vec(&Action::Move([5, 0])).unwrap(), ahead);
             }
             Role::Early => input(serde_json::to_vec(&Action::Restart).unwrap(), ahead + 500),
         }
@@ -150,18 +141,18 @@ impl Seat {
     }
 }
 
-/// Only player 0 drives the hero. The others may press, which the game then checks.
+/// Only player 0 plays. The others may walk, which the game then checks.
 type Only = fn(Player, &Action) -> bool;
 
 fn only(player: Player, input: &Action) -> bool {
-    player == Player(0) || matches!(input, Action::Press(_))
+    player == Player(0) || matches!(input, Action::Move(_))
 }
 
 /// The round's inputs, by the number of ticks that ran before them.
-fn script(setup: &Setup) -> BTreeMap<u64, Vec<Action>> {
+fn script() -> BTreeMap<u64, Vec<Action>> {
     let mut script: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
     let mut tick = 0;
-    for step in steps(setup, ROUND_WON).unwrap() {
+    for step in steps(Script::Won) {
         match step {
             Step::Inputs(inputs) => script.entry(tick).or_default().extend(inputs),
             Step::Ticks(ticks) => tick += ticks,
@@ -173,11 +164,10 @@ fn script(setup: &Setup) -> BTreeMap<u64, Vec<Action>> {
 
 #[test]
 fn eight_clients_end_the_round_with_the_servers_state() {
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
     // The round alone, after `WAIT` ticks with no input.
-    let mut alone = Arena::new(&setup, 7);
+    let mut alone = Toy::new(SEED);
     let mut expected = vec![];
-    let mut script = script(&setup);
+    let mut script = script();
     let round = script.keys().last().copied().unwrap() + 120;
     {
         let mut script = script.clone();
@@ -196,7 +186,7 @@ fn eight_clients_end_the_round_with_the_servers_state() {
         tick_micros: TICK as u32,
         ..Config::DEFAULT
     };
-    let mut host = Host::with_rules(Arena::new(&setup, 7), HEADER, config, only as Only).unwrap();
+    let mut host = Host::with_rules(Toy::new(SEED), HEADER, config, only as Only).unwrap();
     let roles = [
         Role::Plays,
         Role::Garbage,
@@ -208,7 +198,7 @@ fn eight_clients_end_the_round_with_the_servers_state() {
     ];
     let mut seats: Vec<Seat> = (0..)
         .zip(roles)
-        .map(|(seed, role)| Seat::new(&setup, &mut host, role, seed))
+        .map(|(seed, role)| Seat::new(&mut host, role, seed))
         .collect();
     let mut hashes = BTreeMap::from([(0, host.game().world().hash().unwrap())]);
     let mut refused: BTreeMap<Role, Vec<Refused>> = BTreeMap::new();
@@ -224,7 +214,7 @@ fn eight_clients_end_the_round_with_the_servers_state() {
         let started = Instant::now();
         if step == LATE {
             let seed = seats.len() as u64;
-            seats.push(Seat::new(&setup, &mut host, Role::Watches, seed));
+            seats.push(Seat::new(&mut host, Role::Watches, seed));
         }
         for seat in &mut seats {
             seat.network.advance_to(time);
@@ -279,7 +269,7 @@ fn eight_clients_end_the_round_with_the_servers_state() {
     let last = host.game().world().hash().unwrap();
     for seat in &seats {
         assert_eq!(seat.mismatches, 0, "{:?}", seat.role);
-        assert_eq!(seat.arena.world().hash().unwrap(), last, "{:?}", seat.role);
+        assert_eq!(seat.toy.world().hash().unwrap(), last, "{:?}", seat.role);
         assert_eq!(seat.client.pending(), 0, "{:?}", seat.role);
     }
     // The late client caught up from a whole snapshot, and the LAN lost nothing.
@@ -300,7 +290,7 @@ fn eight_clients_end_the_round_with_the_servers_state() {
         ),
         (
             Role::Unknown,
-            matches!(&refused[&Role::Unknown][0], Refused::Game(why) if why.contains("Dance")),
+            matches!(&refused[&Role::Unknown][0], Refused::Game(why) if why.contains("[5, 0]")),
         ),
         (
             Role::Early,
@@ -324,5 +314,5 @@ fn eight_clients_end_the_round_with_the_servers_state() {
     );
     assert_eq!(replay.hashes.len(), expected.len() + 1);
     assert_eq!(replay.inputs.len(), inputs);
-    play(&replay, Arena::new(&setup, 7), || Arena::new(&setup, 7)).unwrap();
+    play(&replay, Toy::new(SEED), || Toy::new(SEED)).unwrap();
 }

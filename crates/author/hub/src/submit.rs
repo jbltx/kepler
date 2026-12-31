@@ -506,7 +506,7 @@ mod tests {
         let game = Playtests {
             documents: Pattern::parse("game/**").unwrap(),
             scripts: Pattern::parse("playtests/**").unwrap(),
-            scene: "Arena".into(),
+            scene: "Field".into(),
             program: Arc::new(|| Err(io::Error::other("nothing plays here"))),
             scenes: Arc::new(|_, _| vec![]),
             longest: PATIENCE,

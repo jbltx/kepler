@@ -6,9 +6,9 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
 use kepler_delta::Encoder;
 use kepler_replay::Game;
+use kepler_testgame::{Input as Action, SEED, Script, Step, Toy, round as steps, run};
 use kepler_wire::socket::{Connection, Listener, connect};
 use kepler_wire::{
     Channel, Client, ClientEvent, Event, Message, Player, SendError, Server, Time, Transport,
@@ -17,11 +17,6 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-#[allow(dead_code)]
-#[path = "../../../../games/arena/examples/arena_digest.rs"]
-mod arena_digest;
-use arena_digest::{ROUND_WON, Step, run, steps};
 
 /// 60 ticks a second.
 const TICK: u32 = 16_667;
@@ -63,7 +58,7 @@ struct Seat {
     server_link: Connection,
     player: Player,
     client: Client,
-    arena: Arena,
+    toy: Toy,
     loaded: usize,
     mismatches: usize,
 }
@@ -75,11 +70,11 @@ impl Seat {
         for event in self.client.receive(&mut self.link, now) {
             match event {
                 ClientEvent::Snapshot(rebuilt) => {
-                    self.arena
+                    self.toy
                         .world_mut()
                         .load(rebuilt.snapshot())
                         .expect("the server's bytes");
-                    let hash = self.arena.world().hash().unwrap();
+                    let hash = self.toy.world().hash().unwrap();
                     if hashes.get(&rebuilt.tick()) != Some(&hash) {
                         self.mismatches += 1;
                     }
@@ -97,10 +92,10 @@ impl Seat {
 }
 
 /// The round's inputs, by the number of ticks that ran before them.
-fn script(setup: &Setup) -> BTreeMap<u64, Vec<Action>> {
+fn script() -> BTreeMap<u64, Vec<Action>> {
     let mut script: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
     let mut tick = 0;
-    for step in steps(setup, ROUND_WON).unwrap() {
+    for step in steps(Script::Won) {
         match step {
             Step::Inputs(inputs) => script.entry(tick).or_default().extend(inputs),
             Step::Ticks(ticks) => tick += ticks,
@@ -110,19 +105,18 @@ fn script(setup: &Setup) -> BTreeMap<u64, Vec<Action>> {
     script
 }
 
-/// One client plays arena's won round and the other watches. The player sends all of the round's
+/// One client plays toy's won round and the other watches. The player sends all of the round's
 /// inputs first, so that the server plays them at their ticks whatever the network does. Then
 /// every snapshot that reaches a client must give the server's state hash.
 #[test]
 fn the_round_reaches_two_clients_over_real_sockets_with_the_servers_hashes() {
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
     let mut alone = vec![];
-    run(&setup, ROUND_WON, |label, arena| {
+    run(Script::Won, |label, toy| {
         if label.is_none() {
-            alone.push(arena.world().hash().unwrap());
+            alone.push(toy.world().hash().unwrap());
         }
     });
-    let mut script = script(&setup);
+    let mut script = script();
     script.retain(|_, actions| !actions.is_empty());
     let inputs = script.values().map(Vec::len).sum::<usize>();
     assert!(inputs > 3, "a round with inputs");
@@ -140,7 +134,7 @@ fn the_round_reaches_two_clients_over_real_sockets_with_the_servers_hashes() {
                 server_link,
                 player: server.connect(),
                 client,
-                arena: Arena::new(&setup, 7),
+                toy: Toy::new(SEED),
                 loaded: 0,
                 mismatches: 0,
             }
@@ -200,24 +194,24 @@ fn the_round_reaches_two_clients_over_real_sockets_with_the_servers_hashes() {
     assert_eq!(received, script, "each input once, at its tick");
 
     // The round, a snapshot to each client after each tick.
-    let mut arena = Arena::new(&setup, 7);
+    let mut toy = Toy::new(SEED);
     let mut encoder: Option<Encoder> = None;
     let mut hashes = BTreeMap::new();
     let mut played = vec![];
     for step in 0..alone.len() as u64 {
         for action in received.remove(&step).unwrap_or_default() {
-            arena.input(&action).unwrap();
+            toy.input(&action).unwrap();
         }
-        arena.tick().unwrap();
-        played.push(arena.world().hash().unwrap());
-        let snapshot = arena.world().save().unwrap();
+        toy.tick().unwrap();
+        played.push(toy.world().hash().unwrap());
+        let snapshot = toy.world().save().unwrap();
         match &mut encoder {
             Some(encoder) => {
                 encoder.push(snapshot).unwrap();
             }
             None => encoder = Some(Encoder::new(snapshot).unwrap()),
         }
-        hashes.insert(arena.world().tick(), arena.world().hash().unwrap());
+        hashes.insert(toy.world().tick(), toy.world().hash().unwrap());
         server.ticked(step, now());
         let encoder = encoder.as_ref().unwrap();
         for seat in &mut seats {
@@ -236,7 +230,7 @@ fn the_round_reaches_two_clients_over_real_sockets_with_the_servers_hashes() {
     assert_eq!(played, alone, "the server plays the round as it does alone");
 
     // The last snapshot reaches both, however many datagrams were lost.
-    let last = arena.world().tick();
+    let last = toy.world().tick();
     let encoder = encoder.unwrap();
     until("the last snapshot", || {
         for seat in &mut seats {

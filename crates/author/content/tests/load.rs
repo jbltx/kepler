@@ -1,7 +1,8 @@
-//! From documents to a running game: the arena sample of UGAS, and what `load` refuses.
+//! From documents to a running game: the example of the UGAS specification, and what `load`
+//! refuses.
 
 use kepler_content::{
-    Format, Game, Kind, Load, Problem, Scene, Shape, Value, check, check_folder, load, load_folder,
+    Format, Game, Kind, Load, Problem, Report, Scene, Shape, check, check_folder, load, load_folder,
 };
 use kepler_ecs::{Entity, Schedule, World};
 use kepler_ugas::content::{
@@ -9,19 +10,31 @@ use kepler_ugas::content::{
     Magnitude, Modifier, Operation, OverflowPolicy, Period, Tag, Task,
 };
 use kepler_ugas::{
-    AbilityId, Anchor, AttributeId, CurveId, EffectId, InputId, NotActivated, TagId,
-    add_controller, install, trigger, view,
+    AbilityId, Anchor, AttributeId, CurveId, EffectId, InputId, TagId, add_controller, install,
+    view,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn arena() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../games/arena")
+fn schemas() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas/schemas")
 }
 
-fn arena_game() -> Game {
-    let loaded = load_folder(&arena().join("entities")).unwrap();
+/// The example of the specification, without its asynchronous abilities, which the engine doesn't
+/// run yet.
+fn example() -> Vec<Report> {
+    let mut reports = check_folder(&schemas().join("examples")).unwrap();
+    reports.retain(|r| {
+        r.documents
+            .iter()
+            .all(|d| d.source != "async_abilities.yaml")
+    });
+    reports
+}
+
+fn example_game() -> Game {
+    let loaded = load(example());
     assert_eq!(loaded.problems, []);
     loaded.game.unwrap()
 }
@@ -46,19 +59,19 @@ fn messages(problems: &[Problem]) -> Vec<&str> {
     problems.iter().map(|p| p.message.as_str()).collect()
 }
 
-/// The arena with one more text, or with another one in the place of its own.
-fn arena_with(name: &str, text: &str) -> Load {
-    let mut reports = check_folder(&arena().join("entities")).unwrap();
+/// The example with one more text, or with another one in the place of its own.
+fn example_with(name: &str, text: &str) -> Load {
+    let mut reports = example();
     reports.retain(|r| r.documents.iter().all(|d| d.source != name));
     reports.push(check(name, text, Format::Yaml));
     load(reports)
 }
 
-/// A document of the arena, with a part of its text changed.
-fn arena_changed(name: &str, from: &str, to: &str) -> Load {
-    let text = std::fs::read_to_string(arena().join("entities").join(name)).unwrap();
+/// A document of the example, with a part of its text changed.
+fn example_changed(name: &str, from: &str, to: &str) -> Load {
+    let text = std::fs::read_to_string(schemas().join("examples").join(name)).unwrap();
     assert!(text.contains(from), "{name} has no {from:?}");
-    arena_with(name, &text.replacen(from, to, 1))
+    example_with(name, &text.replacen(from, to, 1))
 }
 
 struct Play {
@@ -66,8 +79,6 @@ struct Play {
     schedule: Schedule,
     entities: BTreeMap<String, Entity>,
     player: Entity,
-    /// The action of each device input.
-    actions: BTreeMap<String, String>,
 }
 
 impl Play {
@@ -96,7 +107,6 @@ impl Play {
             schedule,
             entities,
             player: player.unwrap(),
-            actions: actions(game),
         }
     }
 
@@ -111,78 +121,9 @@ impl Play {
     }
 }
 
-/// A small stand-in for the input step, which comes later: which key triggers which action.
-fn actions(game: &Game) -> BTreeMap<String, String> {
-    let mut actions = BTreeMap::new();
-    let mappings = game
-        .documents
-        .iter()
-        .filter(|d| d.kind == Kind::InputMapping);
-    for mapping in mappings {
-        let get = |value: &Value, key: &str| value.as_map().and_then(|m| m.get(key)).cloned();
-        let list = |value: &Value, key| match get(value, key) {
-            Some(Value::List(items)) => items,
-            _ => vec![],
-        };
-        let text = |value: &Value, key| get(value, key).unwrap().as_text().unwrap().to_owned();
-        for binding in list(&mapping.value, "bindings") {
-            for input in list(&binding, "inputs") {
-                actions.insert(text(&input, "input"), text(&binding, "action"));
-            }
-        }
-    }
-    actions
-}
-
-/// What `docs/playtest.md` of UGAS expects of the fireball, at each `observe`.
-#[test]
-fn the_arena_plays_cast_fireball_from_its_documents() {
-    let mut play = Play::new(&arena_game());
-    let script = std::fs::read_to_string(arena().join("playtests/cast-fireball.json")).unwrap();
-    let script: serde_json::Value = serde_json::from_str(&script).unwrap();
-
-    let mut seen = vec![];
-    let mut casts = vec![];
-    for step in script["steps"].as_array().unwrap() {
-        if let Some(inputs) = step["set"].as_object() {
-            for (input, value) in inputs {
-                if value.as_f64() != Some(0.0) {
-                    let action = InputId::of(&play.actions[input]);
-                    let results = trigger(&mut play.world, play.player, action, None);
-                    casts.extend(results.into_iter().map(|(_, result)| result));
-                }
-            }
-        } else if let Some(seconds) = step["advance"].as_f64() {
-            for _ in 0..(seconds * 60.0).round() as u32 {
-                play.schedule.tick(&mut play.world).unwrap();
-            }
-        } else if let Some(label) = step["observe"].as_str() {
-            let healths = ["player-1", "goblin-1", "goblin-2"];
-            seen.push((
-                label,
-                play.value("player-1", "Mana").unwrap(),
-                healths.map(|entity| play.value(entity, "Health").unwrap()),
-                play.has("player-1", "Cooldown.Ability.Fireball"),
-                play.has("player-1", "State.Casting"),
-            ));
-        }
-    }
-    assert_eq!(
-        seen,
-        [
-            ("start", 100.0, [100.0, 60.0, 100.0], false, false),
-            ("casting", 75.0, [100.0, 60.0, 100.0], true, true),
-            ("hit", 75.0, [100.0, 35.0, 100.0], true, false),
-            ("during-cooldown", 75.0, [100.0, 35.0, 100.0], true, false),
-            ("after-cooldown", 75.0, [100.0, 35.0, 100.0], false, false),
-        ]
-    );
-    assert_eq!(casts, [Ok(()), Err(NotActivated::OnCooldown)]);
-}
-
 #[test]
 fn the_scene_of_the_arena_is_data() {
-    let game = arena_game();
+    let game = example_game();
     let [scene]: [Scene; 1] = game.scenes.clone().try_into().unwrap();
     assert_eq!(scene.name, "Arena");
 
@@ -222,7 +163,7 @@ fn the_scene_of_the_arena_is_data() {
 
 #[test]
 fn a_placement_has_the_rotation_of_its_document() {
-    let loaded = arena_changed(
+    let loaded = example_changed(
         "arena_scene.yaml",
         "    instanceId: goblin-2\n",
         "    instanceId: goblin-2\n    rotation: [0, 0.5, 0, -0.5]\n",
@@ -236,7 +177,7 @@ fn a_placement_has_the_rotation_of_its_document() {
 /// The configuration and the placement both give tags and Base Values.
 #[test]
 fn a_placement_changes_only_its_own_entity() {
-    let play = Play::new(&arena_game());
+    let play = Play::new(&example_game());
     assert!(play.has("goblin-1", "Rank.Runt") && play.has("goblin-1", "State.Alive"));
     assert!(!play.has("goblin-2", "Rank.Runt") && play.has("goblin-2", "State.Alive"));
     assert_eq!(play.value("player-1", "AttackPower"), Some(15.0));
@@ -249,7 +190,7 @@ fn a_placement_changes_only_its_own_entity() {
 /// `walk-into-lava.json` gets from walking.
 #[test]
 fn the_effects_of_the_lava_burn_and_mark_who_is_inside() {
-    let game = arena_game();
+    let game = example_game();
     let mut play = Play::new(&game);
     let lava = &game.scenes[0].regions[0];
     let effects = lava.effects.iter().copied().chain(lava.tags);
@@ -275,7 +216,7 @@ fn the_effects_of_the_lava_burn_and_mark_who_is_inside() {
 
 #[test]
 fn the_order_of_the_files_changes_nothing() {
-    let reports = check_folder(&arena().join("entities")).unwrap();
+    let reports = example();
     let first = load(reports.clone());
     let expected = format!("{first:?}");
     let mut other = reports;
@@ -293,9 +234,8 @@ fn the_order_of_the_files_changes_nothing() {
     };
     let effects = game.definitions.effects.iter().map(|e| &*e.name);
     let mut expected = names(Kind::GameplayEffect);
-    // Four of UGAS's arena, three of arena's own files `rounds_*`, the awareness of
-    // `goblin_perceiving.yaml`, and the cooldown and the damage of `goblin_claw.yaml`.
-    assert!(expected.is_sorted() && expected.len() == 10);
+    // The four of the specification's example.
+    assert!(expected.is_sorted() && expected.len() == 4, "{expected:?}");
     expected.push("Arena#/regions/0/grantedTags");
     assert_eq!(effects.collect::<Vec<_>>(), expected);
 }
@@ -303,7 +243,7 @@ fn the_order_of_the_files_changes_nothing() {
 /// What the engine doesn't do yet in the arena is told, and the game still loads.
 #[test]
 fn the_arena_has_notes_for_what_changes_nothing_yet() {
-    let loaded = load_folder(&arena().join("entities")).unwrap();
+    let loaded = load(example());
     assert!(loaded.game.is_some() && !loaded.more);
     let notes: Vec<_> = loaded
         .notes
@@ -428,7 +368,7 @@ fn a_wrong_name_is_told_with_a_suggestion() {
             "`MouseSensitivty` isn't an input modifier in any document: did you mean `MouseSensitivity`?",
         ),
     ] {
-        let loaded = arena_changed(file, from, to);
+        let loaded = example_changed(file, from, to);
         assert!(loaded.game.is_none(), "{to}");
         assert_eq!(found(&loaded.problems), [(file, "reference", path)], "{to}");
         assert_eq!(messages(&loaded.problems), [message]);
@@ -485,7 +425,7 @@ modifiers:
 #[test]
 fn a_name_belongs_to_one_document() {
     let text = "kind: Effect\nname: LavaBurnEffect\n---\nkind: AttributeSet\nname: Other\nattributes: [{name: Mana, defaultBaseValue: 1}]\n---\nkind: TagRegistry\ntags: [State.Dead]\n";
-    let loaded = arena_with("z.yaml", text);
+    let loaded = example_with("z.yaml", text);
     assert_eq!(
         found(&loaded.problems),
         [
@@ -504,7 +444,7 @@ fn a_name_belongs_to_one_document() {
 #[test]
 fn a_broken_document_gives_only_its_own_problems() {
     let file = "vital_stats_attribute_set.yaml";
-    let loaded = arena_changed(file, "category: Resource", "category: 7\n    colour: red");
+    let loaded = example_changed(file, "category: Resource", "category: 7\n    colour: red");
     let problems = [
         (file, "type", "/attributes/1/category"),
         (file, "additionalProperties", "/attributes/1"),
@@ -517,7 +457,7 @@ fn a_broken_document_gives_only_its_own_problems() {
     assert!(loaded.game.is_none());
 
     // Nobody knows what this one defines.
-    let loaded = arena_changed(file, "name: VitalStatsSet", "name: [");
+    let loaded = example_changed(file, "name: VitalStatsSet", "name: [");
     assert_eq!(loaded.problems.len(), 1, "{:?}", loaded.problems);
     assert_eq!(loaded.problems[0].rule, "syntax");
     assert!(loaded.game.is_none());
@@ -603,7 +543,7 @@ fn what_the_engine_cannot_do_is_an_error() {
             "/regions/0/filter",
         ),
     ] {
-        let loaded = arena_with("x.yaml", &text);
+        let loaded = example_with("x.yaml", &text);
         assert!(loaded.game.is_none(), "{text}");
         let problems: Vec<_> = loaded
             .problems
@@ -671,7 +611,7 @@ fn rules_between_documents() {
             "/cost",
         ),
     ] {
-        let loaded = arena_with("x.yaml", &text);
+        let loaded = example_with("x.yaml", &text);
         assert_eq!(found(&loaded.problems), [("x.yaml", rule, path)], "{text}");
         assert!(loaded.game.is_none());
     }
@@ -680,7 +620,7 @@ fn rules_between_documents() {
 /// Everything that is wrong comes at once, also from the engine's own checks.
 #[test]
 fn one_load_tells_all_problems() {
-    let loaded = arena_with(
+    let loaded = example_with(
         "x.yaml",
         "kind: Effect
 name: GE_A
@@ -720,7 +660,7 @@ fn the_number_of_problems_between_documents_is_bounded() {
     for i in 0..5000 {
         text += &format!("  - Nothing.T{i}\n");
     }
-    let loaded = arena_with("x.yaml", &text);
+    let loaded = example_with("x.yaml", &text);
     assert_eq!(loaded.problems.len(), kepler_content::MAX_PROBLEMS);
     assert!(loaded.more && loaded.game.is_none());
 }
@@ -854,7 +794,7 @@ placements: [{{controller: {long}, attributeOverrides: {{A: 1}}}}]
 #[test]
 fn a_tag_has_a_longest_length() {
     let tag = vec!["A"; 1_000_000].join(".");
-    let loaded = arena_with(
+    let loaded = example_with(
         "x.yaml",
         &format!("kind: Effect\nname: GE_X\neffectTags: [{tag}]\n"),
     );
@@ -866,7 +806,7 @@ fn a_tag_has_a_longest_length() {
 
 #[test]
 fn a_save_is_left_out_with_a_note() {
-    let loaded = arena_with(
+    let loaded = example_with(
         "save.json",
         "{kind: WorldSave, version: 1, scene: Arena, time: 0, instances: []}",
     );
@@ -891,49 +831,10 @@ fn the_names_of_the_genre_packs_are_right() {
     assert_eq!(packs, 10);
 }
 
-/// What the arena adds to a copy of the specification: the lava's cue (#371). The specification's
-/// example has none, and the arena would otherwise have to make it up.
-const ADDED: &[(&str, &str)] = &[
-    (
-        "lava_burn_effect.yaml",
-        "gameplayCues:\n  - GameplayCue.Lava.Burn\n",
-    ),
-    (
-        "tag_registry.yaml",
-        "  - tag: GameplayCue.Lava.Burn\n    description: Plays the sound of lava while somebody burns in it\n    allowMultiple: false\n\n",
-    ),
-];
-
-/// The copy has to stay the one that the gates vendor, but for the version in the URLs and the
-/// lines of `ADDED`. Only the files of rounds and goblins are arena's own.
-#[test]
-fn the_arena_is_that_of_the_specification() {
-    let gates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas");
-    let mut files = 0;
-    for file in std::fs::read_dir(arena().join("entities")).unwrap() {
-        let file = file.unwrap();
-        let name = file.file_name().to_string_lossy().into_owned();
-        if name.starts_with("rounds_") || name.starts_with("goblin_") {
-            continue;
-        }
-        let example = gates.join("schemas/examples").join(file.file_name());
-        let example = std::fs::read_to_string(example).unwrap();
-        let example = example.replace("%%UGAS_VERSION%%", "v1.0.0-draft.37");
-        let mut copy = std::fs::read_to_string(file.path()).unwrap();
-        for (_, added) in ADDED.iter().filter(|(of, _)| *of == name) {
-            assert_eq!(copy.matches(added).count(), 1, "{name} adds {added:?}");
-            copy = copy.replacen(added, "", 1);
-        }
-        assert_eq!(copy, example);
-        files += 1;
-    }
-    assert_eq!(files, 17);
-}
-
 /// The fields that the arena doesn't use. A mistake here would be silent: both sides are valid.
 #[test]
 fn every_field_reaches_the_engine() {
-    let loaded = arena_with(
+    let loaded = example_with(
         "x.yaml",
         "kind: Effect
 name: GE_X
@@ -1039,7 +940,7 @@ tasks:
 fn a_region_can_be_a_box() {
     let region = "{name: Block, shape: Box, origin: [1, 2, 3], halfExtents: [4, 5, 6], appliedEffects: [LavaBurnEffect]}";
     let text = format!("kind: Scene\nname: X\nplacements: []\nregions: [{region}]\n");
-    let game = arena_with("x.yaml", &text).game.unwrap();
+    let game = example_with("x.yaml", &text).game.unwrap();
     let scene = game.scenes.iter().find(|scene| scene.name == "X").unwrap();
     let half_extents = [4.0, 5.0, 6.0];
     assert_eq!(scene.regions[0].shape, Shape::Box { half_extents });
@@ -1052,7 +953,7 @@ fn tasks_inside_a_task_are_checked_too() {
     let inner = "{type: WaitTagAdded, params: {tag: State.Ded}}";
     let any = format!("{{type: WaitAny, params: {{tasks: [{inner}]}}}}");
     let text = format!("kind: Ability\nname: GA_X\ntasks: [{any}]\n");
-    let loaded = arena_with("x.yaml", &text);
+    let loaded = example_with("x.yaml", &text);
     let path = "/tasks/0/params/tasks/0/params/tag";
     assert!(found(&loaded.problems).contains(&("x.yaml", "reference", path)));
 }
@@ -1068,7 +969,7 @@ fn every_choice_reaches_the_engine() {
         ("ExcludeSelf", Affiliation::ExcludeSelf),
     ] {
         let text = format!("kind: Ability\nname: GA_X\ntarget: {written}\n");
-        let game = arena_with("x.yaml", &text).game.unwrap();
+        let game = example_with("x.yaml", &text).game.unwrap();
         let mut abilities = game.definitions.abilities.iter();
         let ability = abilities.find(|a| a.name == "GA_X").unwrap();
         assert_eq!(ability.target, Some(expected));
@@ -1080,7 +981,7 @@ fn every_choice_reaches_the_engine() {
     ] {
         let text =
             format!("kind: Effect\nname: GE_X\nmaxInstances: 1\noverflowPolicy: {written}\n");
-        let game = arena_with("x.yaml", &text).game.unwrap();
+        let game = example_with("x.yaml", &text).game.unwrap();
         let mut effects = game.definitions.effects.iter();
         let effect = effects.find(|e| e.name == "GE_X").unwrap();
         assert_eq!(effect.overflow_policy, expected);
@@ -1091,7 +992,7 @@ fn every_choice_reaches_the_engine() {
         ("RunInMerge", ExecutionPolicy::RunInMerge),
     ] {
         let text = format!("kind: Effect\nname: GE_X\nexecutionPolicy: {written}\n");
-        let game = arena_with("x.yaml", &text).game.unwrap();
+        let game = example_with("x.yaml", &text).game.unwrap();
         let mut effects = game.definitions.effects.iter();
         let effect = effects.find(|e| e.name == "GE_X").unwrap();
         assert_eq!(effect.execution_policy, expected);
@@ -1101,7 +1002,7 @@ fn every_choice_reaches_the_engine() {
 /// Only the engine sees this one: a document has the name that the tags of a region get.
 #[test]
 fn the_engine_has_the_last_word() {
-    let loaded = arena_with(
+    let loaded = example_with(
         "x.yaml",
         "kind: Effect\nname: 'Arena#/regions/0/grantedTags'\n",
     );
