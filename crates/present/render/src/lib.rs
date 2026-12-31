@@ -24,6 +24,7 @@ mod overlay;
 pub mod post;
 mod renderer;
 pub mod shadow;
+mod skin;
 mod stats;
 mod texture;
 mod view;
@@ -34,6 +35,7 @@ pub use light::{LIGHTS, temperature};
 pub use overlay::{Overlay, Quad};
 pub use renderer::{Culling, Renderer};
 pub use shadow::ShadowBudget;
+pub use skin::Skin;
 pub use stats::{Culled, Heard, Stats, Times};
 pub use view::View;
 
@@ -291,6 +293,9 @@ pub struct Figure {
     pub double_sided: bool,
     /// How each of its pictures is read.
     pub sampling: Samplings,
+    /// Joints that move its vertices on the graphics card, as the frame poses them. `None` draws
+    /// the positions and normals as they are.
+    pub skin: Option<Skin>,
 }
 
 impl Default for Figure {
@@ -320,6 +325,7 @@ impl Default for Figure {
             alpha: Alpha::Opaque,
             double_sided: false,
             sampling: Samplings::default(),
+            skin: None,
         }
     }
 }
@@ -414,7 +420,7 @@ impl Figure {
     /// The middle and radius of a sphere around it, as it stands.
     #[must_use]
     pub fn bounds(&self) -> (Vec3, f32) {
-        self.placed(sphere(&self.positions))
+        self.placed(self.own_sphere())
     }
 
     /// A sphere around its own positions, as [`sphere`] finds it, where the figure stands.
