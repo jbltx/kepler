@@ -176,16 +176,21 @@ impl Presets {
     /// Reads `presets` against the stages of `post`, the game's `post.toml`.
     ///
     /// # Errors
-    /// If either file isn't such a list, or a platform starts with a preset that doesn't exist.
+    /// If either file isn't such a list, or a platform starts with a preset that doesn't exist or
+    /// doesn't run there.
     pub fn new(presets: &str, post: &str) -> Result<Self, Error> {
         let file: File =
             toml::from_str(presets).map_err(|e| Error::new(format!("presets.toml: {e}")))?;
         for (platform, p) in &file.platform {
-            if let Some(name) = &p.preset
-                && !file.preset.contains_key(name)
-            {
+            let Some(name) = &p.preset else { continue };
+            let Some(preset) = file.preset.get(name) else {
                 return Err(Error::new(format!(
                     "presets.toml: {platform} starts with `{name}`, which isn't a preset"
+                )));
+            };
+            if !preset.platforms.is_empty() && !preset.platforms.contains(platform) {
+                return Err(Error::new(format!(
+                    "presets.toml: {platform} starts with `{name}`, which doesn't run on {platform}"
                 )));
             }
         }
@@ -309,8 +314,8 @@ impl Presets {
         Ok(preset)
     }
 
-    /// Loads each preset on each platform it names, makes its passes from `stages`, and checks
-    /// the frame budget: the budgets of the stages that are on, from their `stage.toml`, add up to
+    /// Loads each preset on each platform it names, makes its passes from `stages`, checks them as
+    /// [`Chain::new`](super::Chain::new) does, and checks the frame budget: the budgets of the stages that are on, from their `stage.toml`, add up to
     /// no more than the preset's. Gives each preset there is.
     ///
     /// # Errors
@@ -322,7 +327,12 @@ impl Presets {
                 let preset = self.get(name, platform)?;
                 let fail =
                     |why: String| Error::new(format!("preset `{name}` on {platform}: {why}"));
-                preset.passes(stages).map_err(|e| fail(e.to_string()))?;
+                // As the renderer does when it switches to it: a stage set that adds well can still
+                // fail the plan, and then the game couldn't switch.
+                let passes = preset.passes(stages).map_err(|e| fail(e.to_string()))?;
+                if !passes.passes.is_empty() {
+                    super::check::plan(&passes).map_err(|e| fail(e.to_string()))?;
+                }
                 if let Some(budget) = preset.budget {
                     let spent = preset.spent(stages).map_err(|e| fail(e.to_string()))?;
                     if spent > budget {
@@ -518,6 +528,10 @@ mod tests {
                 "web starts with `z`, which isn't a preset",
             ),
             (
+                "[preset.a]\nplatforms = [\"desktop\"]\n[preset.b]\n[platform.web]\npreset = \"a\"",
+                "web starts with `a`, which doesn't run on web",
+            ),
+            (
                 "[platform.web]\nset = { stage = 1 }",
                 "unknown field `stage`",
             ),
@@ -527,6 +541,39 @@ mod tests {
         }
         let e = Presets::new("", "[[stage]]").unwrap_err().to_string();
         assert!(e.contains("post.toml: stage 1 says no `use"), "{e}");
+    }
+
+    /// A stage whose passes add well but fail the plan that the renderer makes when it switches.
+    #[test]
+    fn the_check_plans_the_passes_as_the_renderer_does() {
+        let stages = Stages::built_in().with_files([
+            (
+                "stages/stale/stage.toml",
+                "budget = 0.1\n[[targets]]\nname = \"never\"\n[[steps]]\nuse = \"pass\"\n\
+                 shader = \"stale.wgsl\"\nentry = \"stale\"\nreads = { source = \"never\" }\n\
+                 writes = \"color\"\n",
+            ),
+            (
+                "stages/stale/stale.wgsl",
+                "@fragment\nfn stale(in: Varying) -> @location(0) vec4f {\n\
+                 return nearest(source, in.uv, vec2i(0));\n}\n",
+            ),
+        ]);
+        let post = "[[stage]]\nuse = \"tone_map\"\n[[stage]]\nuse = \"stale\"\n";
+        let presets = Presets::new(
+            "[preset.off]\nstage.stale = { on = false }\n[preset.on]\nplatforms = [\"web\"]",
+            post,
+        )
+        .unwrap();
+        let on = presets.get("on", Platform::Web).unwrap();
+        assert!(on.passes(&stages).is_ok());
+        let e = presets.check(&stages).unwrap_err().to_string();
+        assert!(
+            e.contains("preset `on` on web:") && e.contains("reads `stale_never` before"),
+            "{e}"
+        );
+        let off = Presets::new("[preset.off]\nstage.stale = { on = false }", post).unwrap();
+        assert_eq!(off.check(&stages).unwrap().len(), 5);
     }
 
     #[test]

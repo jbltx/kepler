@@ -981,6 +981,11 @@ impl Renderer {
         } else {
             Some(Scene::new(gpu, &passes, self.format)?)
         };
+        if post.is_some() {
+            // The scene draws into the layers of the post effects now, and `set_samples` keeps
+            // these when the samples stay the same.
+            self.layers = None;
+        }
         self.post = post;
         self.set_shadow_budget(gpu, preset.shadows);
         Ok(self.set_samples(gpu, preset.samples))
@@ -4409,6 +4414,61 @@ mod tests {
                 seen["high"] > seen["low"] && seen["low"] > seen["none"],
                 "{seen:?}"
             );
+        }
+
+        /// Presets that differ only in their stages: each stage turned off frees its own
+        /// targets, with the samples and the shadows the same.
+        #[test]
+        fn turning_one_stage_off_frees_its_targets() {
+            const SAME: &str = "
+                [preset.all]
+                [preset.no_gtao]
+                stage.gtao = { on = false }
+                [preset.no_bloom]
+                stage.bloom = { on = false }
+            ";
+            let gpu = Gpu::noop();
+            let stages = Stages::built_in();
+            let presets = Presets::new(SAME, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let canvas = crate::Canvas::new(&gpu, [64, 32]);
+            let things = [thing(BOX, 0.0, true)];
+            let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+            for round in 0..5 {
+                for name in ["all", "no_gtao", "all", "no_bloom"] {
+                    let preset = presets.get(name, Platform::Desktop).unwrap();
+                    renderer.set_preset(&gpu, &preset, &stages).unwrap();
+                    renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+                    let bytes = renderer.stats().target_bytes;
+                    let first = *seen.entry(name.into()).or_insert(bytes);
+                    assert_eq!(bytes, first, "{name} in round {round}");
+                }
+            }
+            assert!(
+                seen["all"] > seen["no_gtao"] && seen["all"] > seen["no_bloom"],
+                "{seen:?}"
+            );
+        }
+
+        /// From no post effects to some with the same samples: the scene's own layers go.
+        #[test]
+        fn post_effects_free_the_layers_of_the_scene_without_them() {
+            let gpu = Gpu::noop();
+            let stages = Stages::built_in();
+            let presets = Presets::new(PRESETS, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let canvas = crate::Canvas::new(&gpu, [64, 32]);
+            let things = [thing(BOX, 0.0, true)];
+            let none = presets.get("none", Platform::Desktop).unwrap();
+            let low = presets.get("low", Platform::Desktop).unwrap();
+            assert_eq!(none.samples, low.samples);
+            renderer.set_preset(&gpu, &none, &stages).unwrap();
+            renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+            assert!(renderer.layers.is_some());
+            renderer.set_preset(&gpu, &low, &stages).unwrap();
+            assert!(renderer.layers.is_none());
+            renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+            assert!(renderer.layers.is_none());
         }
 
         /// A preset whose stages are wrong changes nothing.
