@@ -37,6 +37,8 @@ const SEED: u64 = crate::live::SEED;
 const LOOK: Duration = Duration::from_millis(5);
 /// Ticks that an action goes ahead on top of the round trip.
 const MARGIN: u64 = 2;
+/// The most inputs that the server takes from one player for one tick. A later one goes a tick on.
+const PER_TICK: usize = kepler_server::Config::DEFAULT.inputs_per_tick;
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
@@ -107,6 +109,27 @@ impl Role {
     fn known(&self) -> bool {
         !matches!(self, Role::Joining | Role::Asked(_))
     }
+
+    /// The role after the server said `bytes`. The server says `watch` only when the player
+    /// joins, and `drive` then or later. Each comes on a stream of its own, so `drive` may come
+    /// first: a `watch` after it is old, and the player keeps driving.
+    fn hears(self, bytes: &[u8]) -> Result<Role, String> {
+        if let Role::Asked(name) | Role::Goblin(name) = &self {
+            let text = String::from_utf8_lossy(bytes);
+            if let Some(why) = text.strip_prefix(NOT) {
+                return Err(format!("can't play {name}: {why}"));
+            }
+            if text.strip_prefix(PLAY) == Some(name.as_str()) {
+                return Ok(Role::Goblin(name.clone()));
+            }
+            return Ok(self);
+        }
+        match self {
+            Role::Joining | Role::Watches if bytes == WATCH => Ok(Role::Watches),
+            Role::Joining | Role::Hero | Role::Watches if bytes == DRIVE => Ok(Role::Hero),
+            role => Ok(role),
+        }
+    }
 }
 
 struct Player {
@@ -119,6 +142,8 @@ struct Player {
     loaded: Vec<(u64, u64)>,
     /// The tick of the last action: the next never goes earlier.
     last_tick: u64,
+    /// How many actions it sent for `last_tick`.
+    at_last_tick: usize,
 }
 
 pub fn run(options: &Options) -> Result<u8, Failure> {
@@ -159,6 +184,7 @@ pub fn run(options: &Options) -> Result<u8, Failure> {
         role,
         loaded: vec![],
         last_tick: 0,
+        at_last_tick: 0,
     };
 
     let requests = read_lines();
@@ -229,6 +255,22 @@ fn settled(pending: usize, newest: Option<u64>, last_tick: u64) -> bool {
     pending == 0 && (last_tick == 0 || newest.is_some_and(|tick| tick > last_tick))
 }
 
+/// The tick of the next action, and how many go to it then: the tick it wants, but never before
+/// the last one, and a tick on once the last one has as many as the server takes from one player.
+fn schedule(wanted: u64, last_tick: u64, at_last_tick: usize) -> (u64, usize) {
+    match wanted.max(last_tick) {
+        tick if tick > last_tick => (tick, 1),
+        tick if at_last_tick < PER_TICK => (tick, at_last_tick + 1),
+        tick => (tick + 1, 1),
+    }
+}
+
+/// Whether a snapshot of `tick` is newer than the newest one that the player loaded. A batch of
+/// datagrams may bring them out of order, and the client filters only against the ones it kept.
+fn newer(tick: u64, loaded: &[(u64, u64)]) -> bool {
+    loaded.last().is_none_or(|(newest, _)| tick > *newest)
+}
+
 /// The lines of stdin, on a thread of their own. The channel closes at the end of stdin.
 fn read_lines() -> mpsc::Receiver<String> {
     let (to, from) = mpsc::channel();
@@ -278,6 +320,7 @@ impl Player {
                 ClientEvent::Refused(why) => {
                     return Err(failed(format!("the server refused the player: {why:?}")));
                 }
+                ClientEvent::Snapshot(rebuilt) if !newer(rebuilt.tick(), &self.loaded) => {}
                 ClientEvent::Snapshot(rebuilt) => {
                     let world = self.arena.world_mut();
                     world
@@ -297,24 +340,8 @@ impl Player {
     }
 
     fn told(&mut self, bytes: &[u8]) -> Result<(), Failure> {
-        let text = String::from_utf8_lossy(bytes);
-        match &self.role {
-            Role::Asked(name) | Role::Goblin(name) => {
-                if let Some(why) = text.strip_prefix(NOT) {
-                    return Err(Failure(FAILED, format!("can't play {name}: {why}")));
-                }
-                if text.strip_prefix(PLAY) == Some(name.as_str()) {
-                    self.role = Role::Goblin(name.clone());
-                }
-            }
-            Role::Joining | Role::Hero | Role::Watches => {
-                if bytes == WATCH {
-                    self.role = Role::Watches;
-                } else if bytes == DRIVE {
-                    self.role = Role::Hero;
-                }
-            }
-        }
+        let role = std::mem::replace(&mut self.role, Role::Joining);
+        self.role = role.hears(bytes).map_err(|why| Failure(FAILED, why))?;
         Ok(())
     }
 
@@ -399,10 +426,14 @@ impl Player {
             .clock()
             .ok_or("the server hasn't welcomed it yet")?;
         let lead = clock.round_trip() / u64::from(clock.tick_micros().max(1)) + 1 + MARGIN;
-        let tick = (clock.server_tick(now) + lead).max(self.last_tick);
-        self.last_tick = tick;
+        let (tick, at_tick) = schedule(
+            clock.server_tick(now) + lead,
+            self.last_tick,
+            self.at_last_tick,
+        );
         let bytes = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
         self.client.input(tick, bytes).map_err(|e| e.to_string())?;
+        (self.last_tick, self.at_last_tick) = (tick, at_tick);
         Ok(tick)
     }
 }
@@ -426,6 +457,49 @@ mod tests {
         assert!(Role::Hero.known());
         assert!(Role::Watches.known());
         assert!(Role::Goblin("goblin-1".into()).known());
+    }
+
+    #[test]
+    fn a_watch_that_comes_after_drive_is_old() {
+        let heard = |words: &[&[u8]]| {
+            words
+                .iter()
+                .try_fold(Role::Joining, |role, word| role.hears(word))
+                .unwrap()
+        };
+        assert_eq!(heard(&[WATCH, DRIVE]), Role::Hero, "the hero left");
+        assert_eq!(heard(&[DRIVE, WATCH]), Role::Hero, "the streams overtook");
+        assert_eq!(heard(&[WATCH]), Role::Watches);
+        let goblin = Role::Asked("goblin-1".into());
+        assert_eq!(
+            goblin.hears(b"play goblin-1"),
+            Ok(Role::Goblin("goblin-1".into()))
+        );
+        let goblin = Role::Goblin("goblin-1".into());
+        assert_eq!(goblin.hears(DRIVE), Ok(Role::Goblin("goblin-1".into())));
+        assert!(Role::Asked("goblin-1".into()).hears(b"not taken").is_err());
+    }
+
+    #[test]
+    fn no_tick_gets_more_actions_than_the_server_takes() {
+        let (mut tick, mut at) = (0, 0);
+        let mut ticks = vec![];
+        for _ in 0..PER_TICK + 2 {
+            (tick, at) = schedule(10, tick, at);
+            ticks.push(tick);
+        }
+        assert_eq!(ticks.iter().filter(|t| **t == 10).count(), PER_TICK);
+        assert_eq!(ticks[PER_TICK..], [11, 11]);
+        assert_eq!(schedule(20, 11, 2), (20, 1), "a later tick starts again");
+        assert_eq!(schedule(5, 11, 2), (11, 3), "never earlier than the last");
+    }
+
+    #[test]
+    fn an_older_snapshot_in_the_same_batch_is_skipped() {
+        assert!(newer(101, &[]));
+        assert!(newer(102, &[(101, 0)]));
+        assert!(!newer(101, &[(102, 0)]), "102 came first in the batch");
+        assert!(!newer(102, &[(102, 0)]));
     }
 
     #[test]
