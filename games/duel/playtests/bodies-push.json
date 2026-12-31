@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "hold": [["right"], ["left"]], "ticks": 60 },
+    { "expect": 0, "x_at_least": -200, "x_at_most": -200 },
+    { "expect": 1, "x_at_least": 200, "x_at_most": 200 }
+  ]
+}

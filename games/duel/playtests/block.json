@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "hold": [["right"], ["block"]], "ticks": 18 },
+    { "hold": [["heavy"], ["block"]], "ticks": 1 },
+    { "hold": [[], ["block"]], "ticks": 20 },
+    { "expect": 1, "health": 97, "action": "Block" }
+  ]
+}
