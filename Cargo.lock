@@ -1863,6 +1863,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-duel"
+version = "0.0.0"
+dependencies = [
+ "kepler-ecs",
+ "kepler-netsim",
+ "kepler-replay",
+ "kepler-rollback",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kepler-ecs"
 version = "0.0.0"
 dependencies = [
