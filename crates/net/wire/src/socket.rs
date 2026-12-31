@@ -67,7 +67,8 @@ const LOST_FRAME_NAMES: [&str; 4] = [
     "SettingsError",
     "MissingSettingsError",
 ];
-/// How long a client's drop waits for its close to go.
+/// How long a client's drop waits for its close to go, and how long a close waits for the
+/// ordered reader to queue what came before it.
 const CLOSING: Duration = Duration::from_millis(250);
 /// How much of a stream one read takes.
 const PIECE: usize = 16 * 1024;
@@ -515,6 +516,11 @@ impl Connection {
     /// says so, what the ordered stream brought before the close is queued. So ask it before
     /// [`receive`](Transport::receive), not after: a close between the two would hide a message
     /// that the next receive would still give.
+    ///
+    /// Only within 250 ms of the close, though: a full queue holds the reader back, and it says
+    /// closed after that time even if the reader still waits for room. A message may then come
+    /// later, once a receive makes room, or never, if the connection is dropped first. A game
+    /// that receives each tick drains the queue well within that time.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
