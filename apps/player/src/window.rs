@@ -7,11 +7,12 @@ use crate::{
     figure::Characters,
     follow::Follow,
     hud::{self, Hud},
-    keys, look,
+    keys,
     orbit::Orbit,
     player::{Owner, Player},
     remap::Remaps,
     scene::Pile,
+    settings::{PLATFORM, Settings},
     show::{Controls, Show},
 };
 use kepler_arena::{DOCUMENTS, Input, SCREENS, Setup};
@@ -29,6 +30,7 @@ use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
+    event::MouseButton,
     event::{KeyEvent, MouseScrollDelta, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, NamedKey, PhysicalKey},
@@ -253,7 +255,7 @@ struct App<S: Show, C> {
     attributes: Option<WindowAttributes>,
     /// Of the game, until the window is open.
     screens: Vec<Shown>,
-    /// Whether the picture has post effects. `E` changes it.
+    /// Whether the picture has post effects. `E` changes it, and the preset says which.
     post: bool,
     proxy: EventLoopProxy<Opened>,
     /// Nothing before the graphics card is ready.
@@ -278,6 +280,8 @@ struct Open {
     screen: Screen<Arc<Window>>,
     renderer: Renderer,
     hud: Hud,
+    /// The quality presets, and their menu. `G` opens it.
+    settings: Settings,
     /// How long the frames took since the status changed, and how many there were.
     took: Duration,
     frames: u32,
@@ -317,12 +321,13 @@ impl Title {
 }
 
 impl Open {
-    async fn new(window: Arc<Window>, screens: Vec<Shown>, post: bool) -> Opened {
+    async fn new(window: Arc<Window>, screens: Vec<Shown>) -> Opened {
         let (gpu, screen) = Screen::new(window.clone(), window.inner_size().into()).await?;
-        let mut renderer = Renderer::new(&gpu, screen.format());
-        look::set(&mut renderer, &gpu, post);
+        let renderer = Renderer::new(&gpu, screen.format());
         Ok(Self {
             renderer,
+            // The first frame runs the kept preset.
+            settings: Settings::kept(PLATFORM)?,
             hud: Hud::new(&gpu, screen.format(), screens),
             window,
             gpu,
@@ -340,6 +345,7 @@ impl Open {
         &mut self,
         player: &mut Player<S>,
         controls: &mut impl Controls<S::Game>,
+        post: bool,
     ) -> Result<bool> {
         // This waits for the screen, so look at the time after it.
         let Some(frame) = self.screen.frame(&self.gpu)? else {
@@ -356,6 +362,7 @@ impl Open {
             controls.follow(focus, elapsed.unwrap_or_default());
         }
         let (things, signs) = (&picture.things, &picture.signs);
+        self.settings.apply(&mut self.renderer, &self.gpu, post);
         self.renderer.draw_with_figures(
             &self.gpu,
             &frame,
@@ -398,8 +405,9 @@ impl Open {
             view: &controls.view(),
             occluders: things,
         };
-        self.hud
-            .draw(&self.gpu, &frame, &world, &player.values(), scale);
+        let mut values = player.values();
+        self.settings.show(&mut values);
+        self.hud.draw(&self.gpu, &frame, &world, &values, scale);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
         Ok(true)
@@ -471,10 +479,9 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         let window = Arc::new(events.create_window(attributes)?);
         let proxy = self.proxy.clone();
         let screens = std::mem::take(&mut self.screens);
-        let post = self.post;
         run(async move {
             // It fails if somebody closed the window meanwhile.
-            let _ = proxy.send_event(Open::new(window, screens, post).await);
+            let _ = proxy.send_event(Open::new(window, screens).await);
         });
         Ok(())
     }
@@ -492,7 +499,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
             WindowEvent::Occluded(true) => self.player.rest(),
             WindowEvent::RedrawRequested => {
-                let drawn = open.draw(&mut self.player, &mut self.controls)?;
+                let drawn = open.draw(&mut self.player, &mut self.controls, self.post)?;
                 let window = open.window.clone();
                 self.listen();
                 if !drawn {
@@ -527,6 +534,13 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                 if down && self.is_command {
                     return Ok(());
                 }
+                if let (PhysicalKey::Code(code), true) = (physical_key, down)
+                    && open.settings.key(&keys::key(code))
+                {
+                    // The open menu takes its keys from the game and the shortcuts.
+                    open.window.request_redraw();
+                    return Ok(());
+                }
                 if let (PhysicalKey::Code(code), false) = (physical_key, repeat) {
                     let inputs = self.controls.key(&keys::key(code), down);
                     self.player.input(inputs);
@@ -539,9 +553,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     // Arena's documents have other plans for Space and R.
                     Key::Character("p" | "P") => self.player.pause_or_go_on(),
                     Key::Character("k" | "K") => open.hud.keys = !open.hud.keys,
+                    Key::Character("g" | "G") => open.settings.open = !open.settings.open,
                     Key::Character("e" | "E") => {
-                        self.post = !open.renderer.has_post();
-                        self.post = look::set(&mut open.renderer, &open.gpu, self.post);
+                        // The next frame runs the preset with them or without.
+                        self.post = !self.post;
                         note(if self.post {
                             "post effects on"
                         } else {
@@ -569,7 +584,17 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some(button) = keys::button(button) {
+                let scale = open.window.scale_factor() as f32;
+                let size = open.window.inner_size().into();
+                let on_menu = |settings: &mut Settings, at: PhysicalPosition<f64>| {
+                    settings.click([at.x as f32, at.y as f32], size, scale)
+                };
+                if let (true, MouseButton::Left, Some(at)) =
+                    (state.is_pressed(), button, self.cursor)
+                    && on_menu(&mut open.settings, at)
+                {
+                    // A click on the menu is no fireball.
+                } else if let Some(button) = keys::button(button) {
                     let inputs = self.controls.key(button, state.is_pressed());
                     self.player.input(inputs);
                 }

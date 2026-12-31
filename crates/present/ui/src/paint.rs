@@ -285,6 +285,23 @@ impl Painter {
         }
     }
 
+    /// Each text of `shown` on a frame of `size` pixels, with the left, top, right and bottom of
+    /// its box, in the order of the document. As for [`paint`](Self::paint), and it draws
+    /// nothing: a game asks it which text a click is on.
+    pub fn texts(&mut self, shown: &Shown, size: [u32; 2], scale: f32) -> Vec<(String, [f32; 4])> {
+        #[allow(clippy::cast_precision_loss)] // A frame is never 2^24 pixels wide.
+        let frame = [size[0] as f32, size[1] as f32];
+        let available = Size {
+            width: AvailableSpace::Definite(frame[0]),
+            height: AvailableSpace::Definite(frame[1]),
+        };
+        let mut found = vec![];
+        if let Some((tree, root)) = lay_out(&mut self.brush, shown, scale, Some(frame), available) {
+            boxes_of_texts(&tree, root, shown, [0.0; 2], &mut found);
+        }
+        found
+    }
+
     #[must_use]
     pub fn atlas_size(&self) -> [u32; 2] {
         let (width, height) = self.brush.texture_dimensions();
@@ -492,6 +509,31 @@ fn walk<'a>(
     }
 }
 
+/// Adds the box of each text under `id` to `found`, as [`Painter::texts`] gives them.
+fn boxes_of_texts(
+    tree: &TaffyTree<(&str, f32)>,
+    id: NodeId,
+    shown: &Shown,
+    origin: [f32; 2],
+    found: &mut Vec<(String, [f32; 4])>,
+) {
+    let Ok(layout) = tree.layout(id) else { return };
+    let [x, y] = [origin[0] + layout.location.x, origin[1] + layout.location.y];
+    match &shown.content {
+        ShownContent::Boxes { children, .. } => {
+            let ids = tree.children(id).unwrap_or_default();
+            for (child, shown) in ids.into_iter().zip(children) {
+                boxes_of_texts(tree, child, shown, [x, y], found);
+            }
+        }
+        ShownContent::Text { text, .. } => {
+            let rect = [x, y, x + layout.size.width, y + layout.size.height];
+            found.push((text.clone(), rect));
+        }
+        ShownContent::Bar { .. } => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +620,51 @@ mod tests {
         let [l, t, r, b] = bounds(&glyphs(&large));
         assert!(((r - l) / (right - left) - 2.0).abs() < 0.1);
         assert!(((b - t) / (bottom - top) - 2.0).abs() < 0.1);
+    }
+
+    /// A click finds its text: each box is where the glyphs of its text are drawn, also on a
+    /// screen with twice the pixels.
+    #[test]
+    fn each_text_has_the_box_where_it_is_drawn() {
+        let menu = screen(
+            r#"{ "align": "center", "justify": "center", "children": [ { "padding": 10, "gap": 4,
+                "children": [
+                    { "bar": "health", "max": 1, "width": 50 },
+                    { "text": "Low", "size": 20, "padding": 2 },
+                    { "text": "Victory!", "size": 20, "when": "won" },
+                    { "text": "High", "size": 20 }
+                ] } ] }"#,
+        );
+        let values = Values::default();
+        let shown = menu.show(&values).unwrap();
+        for scale in [1.0, 2.0] {
+            let size = [400, 300].map(|side| (side as f32 * scale) as u32);
+            let mut painter = Painter::new();
+            let texts = painter.texts(&shown, size, scale);
+            let words: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+            assert_eq!(words, ["Low", "High"]);
+            let (low, high) = (texts[0].1, texts[1].1);
+            assert!(low[3] <= high[1], "Low above High: {low:?} {high:?}");
+            // Each glyph of the screen is in the box of its own text.
+            let quads = painter.paint(Some(&shown), size, scale, |_| {});
+            let inside = |rect: [f32; 4]| {
+                glyphs(&quads)
+                    .iter()
+                    .filter(|g| {
+                        g.rect[0] >= rect[0]
+                            && g.rect[1] >= rect[1]
+                            && g.rect[2] <= rect[2]
+                            && g.rect[3] <= rect[3]
+                    })
+                    .count()
+            };
+            assert_eq!(inside(low), 3, "{low:?}");
+            assert_eq!(inside(high), 4, "{high:?}");
+            assert_eq!(glyphs(&quads).len(), 7);
+        }
+        // Nothing shown, nothing found.
+        let empty = screen(r#"{ "children": [] }"#).show(&values).unwrap();
+        assert!(Painter::new().texts(&empty, [400, 300], 1.0).is_empty());
     }
 
     #[test]

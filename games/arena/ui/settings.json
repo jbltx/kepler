@@ -1,0 +1,116 @@
+{
+  "$comment": "The quality presets of render/presets.toml, one row each. Up and Down choose a row, Enter or a click switches to its preset while the game runs, and the next start keeps it. A preset that doesn't run on this platform isn't listed.",
+  "kind": "Screen",
+  "name": "Settings",
+  "root": {
+    "when": "settings",
+    "align": "center",
+    "justify": "center",
+    "children": [
+      {
+        "background": "#181a22e0",
+        "padding": 24,
+        "gap": 8,
+        "width": 320,
+        "children": [
+          {
+            "text": "Graphics",
+            "size": 32
+          },
+          {
+            "children": [
+              {
+                "direction": "row",
+                "justify": "stretch",
+                "padding": 6,
+                "when": "atHigh",
+                "background": "#ffffff30",
+                "children": [
+                  {
+                    "text": "High",
+                    "size": 20
+                  },
+                  {
+                    "text": "on",
+                    "size": 16,
+                    "color": "#ffbe28",
+                    "when": "highOn"
+                  }
+                ]
+              },
+              {
+                "direction": "row",
+                "justify": "stretch",
+                "padding": 6,
+                "unless": "atHigh",
+                "children": [
+                  {
+                    "text": "High",
+                    "size": 20
+                  },
+                  {
+                    "text": "on",
+                    "size": 16,
+                    "color": "#ffbe28",
+                    "when": "highOn"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "children": [
+              {
+                "direction": "row",
+                "justify": "stretch",
+                "padding": 6,
+                "when": "atLow",
+                "background": "#ffffff30",
+                "children": [
+                  {
+                    "text": "Low",
+                    "size": 20
+                  },
+                  {
+                    "text": "on",
+                    "size": 16,
+                    "color": "#ffbe28",
+                    "when": "lowOn"
+                  }
+                ]
+              },
+              {
+                "direction": "row",
+                "justify": "stretch",
+                "padding": 6,
+                "unless": "atLow",
+                "children": [
+                  {
+                    "text": "Low",
+                    "size": 20
+                  },
+                  {
+                    "text": "on",
+                    "size": 16,
+                    "color": "#ffbe28",
+                    "when": "lowOn"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "text": "Up, Down, Enter or a click: switch",
+            "size": 16,
+            "color": "#ffffffa0"
+          },
+          {
+            "text": "G: close",
+            "size": 16,
+            "color": "#ffffffa0"
+          }
+        ]
+      }
+    ]
+  }
+}
