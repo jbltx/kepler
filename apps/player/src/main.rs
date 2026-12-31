@@ -30,6 +30,7 @@ mod remap;
 mod scene;
 #[cfg(not(target_arch = "wasm32"))]
 mod script;
+mod settings;
 mod show;
 mod trace;
 #[cfg(target_arch = "wasm32")]

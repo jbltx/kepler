@@ -5,6 +5,7 @@ use crate::{
     hud::{self, Hud},
     player::Player,
     script::Press,
+    settings::{PLATFORM, Settings},
     show::{Controls, Show},
     window,
 };
@@ -28,6 +29,8 @@ pub struct Out<'a> {
     pub replay: Option<&'a Path>,
     /// Whether the frames have post effects.
     pub post: bool,
+    /// A preset of arena to draw with, and its settings menu open.
+    pub preset: Option<&'a str>,
 }
 
 /// Draws one frame per tick, as fast as it can. `presses` are in the order of their ticks.
@@ -42,7 +45,19 @@ pub fn play<S: Show>(
 ) -> Result {
     let canvas = Canvas::new(gpu, SIZE);
     let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
-    crate::look::set(&mut renderer, gpu, out.post);
+    let mut settings = match out.preset {
+        Some(name) => {
+            let mut settings = Settings::new(PLATFORM)?;
+            settings.pick(name)?;
+            settings.open = true;
+            settings.apply(&mut renderer, gpu, out.post);
+            Some(settings)
+        }
+        None => {
+            crate::look::set(&mut renderer, gpu, out.post);
+            None
+        }
+    };
     let mut hud = Hud::new(gpu, Canvas::FORMAT, screens);
     let mut player = Player::new(show);
     window::arrive(&player, &mut controls);
@@ -75,7 +90,11 @@ pub fn play<S: Show>(
             view: &controls.view(),
             occluders: things,
         };
-        hud.draw(gpu, &frame, &world, &player.values(), SCALE);
+        let mut values = player.values();
+        if let Some(settings) = &mut settings {
+            settings.show(&mut values);
+        }
+        hud.draw(gpu, &frame, &world, &values, SCALE);
         gpu.wait()?;
         draws.push(start.elapsed());
     }
@@ -128,21 +147,35 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("kepler-picture-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (screenshot, replay) = (folder.join("a.png"), folder.join("a.replay"));
-        let out = Out {
-            screenshot: Some(&screenshot),
-            replay: Some(&replay),
-            post: true,
-        };
         let presses = [Press {
             tick: 1,
             key: "Mouse.LeftButton".into(),
             down: true,
         }];
-        let screens = hud::read(&SCREENS, "ui/").unwrap();
+        // As the window has it, and with a preset and its menu.
+        for preset in [None, Some("low")] {
+            let out = Out {
+                screenshot: Some(&screenshot),
+                replay: Some(&replay),
+                post: true,
+                preset,
+            };
+            let screens = hud::read(&SCREENS, "ui/").unwrap();
+            let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
+            play(&Gpu::noop(), show, follow, &presses, 3, out, screens).unwrap();
+            assert!(std::fs::metadata(&screenshot).unwrap().len() > 0);
+            assert!(std::fs::metadata(&replay).unwrap().len() > 0);
+        }
+        let wrong = Out {
+            preset: Some("ultra"),
+            ..Out::default()
+        };
         let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
-        play(&Gpu::noop(), show, follow, &presses, 3, out, screens).unwrap();
-        assert!(std::fs::metadata(&screenshot).unwrap().len() > 0);
-        assert!(std::fs::metadata(&replay).unwrap().len() > 0);
+        let why = play(&Gpu::noop(), show, follow, &[], 1, wrong, vec![]).unwrap_err();
+        assert!(
+            why.to_string().starts_with("ultra isn't a preset of arena"),
+            "{why}"
+        );
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
