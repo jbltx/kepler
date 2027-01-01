@@ -1,0 +1,20 @@
+name = "perception"
+version = "1.0.0"
+about = "Each observer sees those of another side within its range and cone, and in sight, and holds one effect for each."
+license = "MIT"
+adds = [
+    "entities/perception_attribute_set.yaml",
+    "entities/perception_effect.yaml",
+    "systems/perception/Cargo.toml",
+    "systems/perception/src/lib.rs",
+    "systems/perception/src/perception.rs",
+]
+
+[needs]
+tags = ["State.Dead"]
+
+[[system]]
+name = "Perception"
+crate = "perception"
+reads = { components = ["perception_side", "perception_facing", "chase_facing"] }
+writes = { components = ["perception_seen", "perception_handles", "chase_targets"], resources = ["perception_clock"] }
