@@ -7,7 +7,7 @@ use wasmparser::{FuncType, ValType};
 use crate::{
     Error,
     call::{Call, Effect, failure},
-    system::numbers,
+    system::{numbers, tick},
 };
 
 /// The module that a script imports them from.
@@ -170,45 +170,45 @@ pub fn save(g: &mut impl Guest, at: u32, length: u32) -> Result<(), Error> {
 
 pub fn entities(g: &mut impl Guest, part: u32) -> Result<u32, Error> {
     let call = g.call();
-    let bytes = call.tick.entities(part, &mut call.budget)?;
+    let bytes = tick(&mut call.tick)?.entities(part, &mut call.budget)?;
     offer(call, bytes)
 }
 
 pub fn contains(g: &mut impl Guest, part: u32, entity: u64) -> Result<u32, Error> {
-    g.call().tick.has(part, entity).map(u32::from)
+    tick(&mut g.call().tick)?.has(part, entity).map(u32::from)
 }
 
 pub fn get(g: &mut impl Guest, part: u32, entity: u64) -> Result<u32, Error> {
     let call = g.call();
-    let bytes = call.tick.get(part, entity, &mut call.budget)?;
+    let bytes = tick(&mut call.tick)?.get(part, entity, &mut call.budget)?;
     offer(call, bytes)
 }
 
 pub fn put(g: &mut impl Guest, part: u32, entity: u64, at: u32, length: u32) -> Result<(), Error> {
     let value = numbers(&bytes(g, at, length)?)?;
-    g.call().tick.put(part, entity, value)
+    tick(&mut g.call().tick)?.put(part, entity, value)
 }
 
 pub fn remove(g: &mut impl Guest, part: u32, entity: u64) -> Result<(), Error> {
-    g.call().tick.remove(part, entity)
+    tick(&mut g.call().tick)?.remove(part, entity)
 }
 
 pub fn spawn(g: &mut impl Guest) -> Result<u64, Error> {
     let call = g.call();
-    call.tick.spawn(&mut call.budget)
+    tick(&mut call.tick)?.spawn(&mut call.budget)
 }
 
 pub fn despawn(g: &mut impl Guest, entity: u64) -> Result<u32, Error> {
-    g.call().tick.despawn(entity).map(u32::from)
+    tick(&mut g.call().tick)?.despawn(entity).map(u32::from)
 }
 
 pub fn players(g: &mut impl Guest) -> Result<u32, Error> {
-    g.call().tick.players()
+    tick(&mut g.call().tick)?.players()
 }
 
 pub fn action(g: &mut impl Guest, player: u32, at: u32, length: u32) -> Result<f64, Error> {
     let name = string(g, at, length)?;
-    g.call().tick.action(player, &name)
+    tick(&mut g.call().tick)?.action(player, &name)
 }
 
 pub fn ask(
@@ -222,9 +222,7 @@ pub fn ask(
     let numbers = numbers(&bytes(g, at, length)?)?;
     let what = known(Ask::from_number(what))?;
     let call = g.call();
-    let answer = call
-        .tick
-        .ask(what, entity, other, &numbers, &mut call.budget)?;
+    let answer = tick(&mut call.tick)?.ask(what, entity, other, &numbers, &mut call.budget)?;
     offer(call, answer)
 }
 
@@ -238,7 +236,7 @@ pub fn gameplay(
     let name = string(g, at, length)?;
     let what = known(Gameplay::from_number(what))?;
     let call = g.call();
-    let answer = call.tick.gameplay(what, entity, &name, &mut call.budget)?;
+    let answer = tick(&mut call.tick)?.gameplay(what, entity, &name, &mut call.budget)?;
     offer(call, answer)
 }
 
