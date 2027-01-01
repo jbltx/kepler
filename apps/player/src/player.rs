@@ -844,6 +844,10 @@ impl<S: Show> Player<S> {
             };
             list.push(thing);
         }
+        // A cue of one that nothing draws still plays from where it is.
+        for (entity, at) in self.show.emitters(&self.game) {
+            (picture.emitters.entry(entity.to_bits())).or_insert_with(|| array(at));
+        }
         if self.is_owned()
             && let (Some(focus), Some((result, next))) = (picture.focus, self.end())
         {

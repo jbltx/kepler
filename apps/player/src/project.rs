@@ -646,6 +646,23 @@ impl Show for ProjectShow {
         places
     }
 
+    fn emitters(&self, played: &Played) -> BTreeMap<Entity, Vec3> {
+        let mut emitters = self.places(played);
+        let runtime = played.runtime();
+        let placements = (self.project.game.scenes.iter()).flat_map(|scene| &scene.placements);
+        for (placement, entity) in placements.zip(self.entities(runtime)) {
+            let Some(entity) = entity else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = emitters.entry(entity)
+                && let Some(at) = place(runtime, entity, placement.position, placement.rotation)
+            {
+                slot.insert(at.position);
+            }
+        }
+        emitters
+    }
+
     fn status(&self, runtime: &Played) -> String {
         let runtime = runtime.runtime();
         let session = runtime.session();
@@ -1202,6 +1219,32 @@ mod tests {
         let text = std::fs::read_to_string(&figures).unwrap();
         std::fs::write(&figures, format!("{text}\n{extra}")).unwrap();
         folder
+    }
+
+    /// A cue of a placement that nothing draws, and that the camera doesn't follow, plays from
+    /// where it is placed, not from the listener.
+    #[test]
+    fn a_placement_that_nothing_draws_is_heard_where_it_is() {
+        let folder = figured_with("unfigured", "");
+        let mut player = crate::player::Player::new(show_of(&folder));
+        player.step().unwrap();
+        let marker = (player.game().runtime().entity("marker")).unwrap();
+        let picture = player.picture();
+        assert!(
+            picture
+                .things
+                .iter()
+                .chain(&picture.signs)
+                .all(|t| { t.at.position != Vec3::new(6.0, 1.0, 0.0) })
+        );
+        assert_eq!(
+            picture.emitters.get(&marker.to_bits()),
+            Some(&[6.0, 1.0, 0.0])
+        );
+        // A body plays from where it is drawn.
+        let thing = (player.game().runtime().entity("thing-2")).unwrap();
+        assert!(picture.emitters.contains_key(&thing.to_bits()));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A figure that names a tag draws a body that holds it, though nothing else picks it.

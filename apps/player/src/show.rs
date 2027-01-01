@@ -61,6 +61,12 @@ pub trait Show {
         BTreeMap::new()
     }
 
+    /// Where each entity that a cue may play from is, by the entity that [`Seen::key`] begins
+    /// with, also one that nothing draws. A drawn one plays from where it is drawn instead.
+    fn emitters(&self, _game: &Self::Game) -> BTreeMap<Entity, Vec3> {
+        BTreeMap::new()
+    }
+
     /// For the title of the window, where there is text.
     fn status(&self, game: &Self::Game) -> String;
 
