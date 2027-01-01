@@ -7,11 +7,18 @@ documents = [
     "blocks/minds/entities",
     "blocks/perception/entities",
     "blocks/rounds/entities",
+    "blocks/walk/entities",
 ]
 # Perception first, then minds: each writes `chase_targets`, and a decision that holds wins. The
 # chase reads it last.
 # The rounds last: a unit that goes down in this tick is out of the next one's perception.
-tick = ["perception/Perception", "minds/Mind", "chase/Chase", "rounds/Rounds"]
+tick = [
+    "perception/Perception",
+    "minds/Mind",
+    "chase/Chase",
+    "walk/Walk",
+    "rounds/Rounds",
+]
 
 [[blocks]]
 name = "chase"
@@ -37,10 +44,16 @@ path = "blocks/rounds"
 code = "blocks/rounds/systems/rounds/Cargo.toml"
 systems = ["Rounds"]
 
-# Whoever joins may drive a walker, and start the next round.
+[[blocks]]
+name = "walk"
+path = "blocks/walk"
+code = "blocks/walk/systems/walk/Cargo.toml"
+systems = ["Walk"]
+
+# Whoever joins may drive a walker, walk a strider, and start the next round.
 [[roles]]
 name = "driver"
-sets = ["Minding", "Rounding"]
+sets = ["Minding", "Rounding", "Walking"]
 
 [[bodies]]
 placement = "floor"
@@ -130,4 +143,11 @@ motion = "dynamic"
 placement = "foe-2"
 shape = "sphere"
 radius = 0.4
+motion = "dynamic"
+
+# A box: a sphere keeps its spin when it stops, and rolls on (#996).
+[[bodies]]
+placement = "strider"
+shape = "box"
+half = [0.4, 0.4, 0.4]
 motion = "dynamic"
