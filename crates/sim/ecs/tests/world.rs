@@ -587,7 +587,7 @@ fn a_refused_part_leaves_the_whole_world_as_it_was() {
     for name in names.into_iter().filter(|n| *n != "world") {
         for damage in damages {
             world.load(&before).unwrap();
-            match world.load(&with_part(&other, name, damage)) {
+            match world.load(&with_part(&other, &name, damage)) {
                 Err(Error::Codec { part, .. }) => assert_eq!(part, name),
                 result => panic!("{name}: {result:?}"),
             }
@@ -640,8 +640,8 @@ fn part_hashes_point_at_the_difference() {
     let after = world.part_hashes().unwrap();
     let changed: Vec<_> = before
         .iter()
-        .filter(|(k, v)| after[**k] != **v)
-        .map(|(k, _)| *k)
+        .filter(|(k, v)| after[*k] != **v)
+        .map(|(k, _)| k.as_str())
         .collect();
     assert_eq!(changed, ["test.random"]);
 }
@@ -657,10 +657,10 @@ fn part_hashes_see_the_free_list_and_the_tick() {
         }
         w
     };
-    let changed = |a: &World, b: &World| -> Vec<&str> {
+    let changed = |a: &World, b: &World| -> Vec<String> {
         assert_ne!(a.hash(), b.hash());
         let (a, b) = (a.part_hashes().unwrap(), b.part_hashes().unwrap());
-        a.keys().filter(|k| a[*k] != b[*k]).copied().collect()
+        a.keys().filter(|k| a[*k] != b[*k]).cloned().collect()
     };
     let (a, mut b) = (build(false), build(true));
     assert_eq!(changed(&a, &b), ["world"]);
@@ -1196,4 +1196,79 @@ fn what_saves_also_loads() {
             }
         }
     }
+}
+
+/// What a project file names, so the name is only known at run time.
+fn runtime_name(stem: &str, n: usize) -> String {
+    format!("test.{stem}_{n}")
+}
+
+/// A process that makes a world per match or per playtest makes it again and again. The world owns
+/// a name that came as a `String` and drops it with itself, so nothing has to leak the name.
+#[test]
+fn a_part_named_at_run_time_belongs_to_the_world() {
+    let mut fixed = World::new();
+    fixed.add_part("test.engine_0", Opaque { values: vec![7] });
+    let (bytes, hash) = (fixed.save().unwrap(), fixed.hash().unwrap());
+
+    for _ in 0..1000 {
+        let mut world = World::new();
+        world.add_part(runtime_name("engine", 0), Opaque { values: vec![] });
+        world.load(&bytes).unwrap();
+        assert_eq!(world.hash(), Ok(hash));
+        assert_eq!(world.part::<Opaque>("test.engine_0").values, [7]);
+        assert_eq!(world.save().unwrap(), bytes);
+    }
+}
+
+/// Snapshot bytes and the hash follow the order of the parts, so a world must not keep owned and
+/// static names in two groups: the same names give the same bytes however they came.
+#[test]
+fn owned_and_static_names_share_one_order() {
+    let mut mixed = World::new();
+    mixed.add_part(runtime_name("c", 1), Opaque { values: vec![3] });
+    mixed.add_part("test.b_1", Opaque { values: vec![2] });
+    mixed.add_part(runtime_name("a", 1), Opaque { values: vec![1] });
+    let mut fixed = World::new();
+    fixed.add_part("test.b_1", Opaque { values: vec![2] });
+    fixed.add_part("test.a_1", Opaque { values: vec![1] });
+    fixed.add_part("test.c_1", Opaque { values: vec![3] });
+
+    assert_eq!(mixed.save().unwrap(), fixed.save().unwrap());
+    assert_eq!(mixed.hash().unwrap(), fixed.hash().unwrap());
+    let names: Vec<_> = mixed.part_hashes().unwrap().into_keys().collect();
+    assert_eq!(names, ["test.a_1", "test.b_1", "test.c_1", "world"]);
+}
+
+#[test]
+fn an_owned_name_can_not_take_a_static_one() {
+    let twice = catch_unwind(|| {
+        let mut world = World::new();
+        world.add_part("test.engine_0", Opaque::default());
+        world.add_part(runtime_name("engine", 0), Opaque::default());
+    });
+    assert!(twice.is_err());
+    let own = catch_unwind(|| World::new().add_part(String::from("world"), Opaque::default()));
+    assert!(own.is_err());
+}
+
+/// The name of a lost part, which the world has to keep after the load that lost it.
+#[test]
+fn a_lost_part_named_at_run_time_is_named_in_the_error() {
+    let mut world = World::new();
+    let entity = world.spawn();
+    let [first, last] = [runtime_name("a_engine", 0), runtime_name("z_engine", 0)];
+    world.add_part(first.clone(), Engine::default());
+    world.add_part(last.clone(), Engine::default());
+    let good = world.save().unwrap();
+    world.part_mut::<Engine>(&first).0.push((entity, f32::NAN));
+
+    let bad = with_part(&good, &last, |bytes| bytes.push(0));
+    assert!(world.load(&bad).is_err());
+    let Err(Error::Codec { part, .. }) = world.save() else {
+        panic!("a lost part must stop a save");
+    };
+    assert_eq!(part, first);
+    world.load(&good).unwrap();
+    assert_eq!(world.save().unwrap(), good);
 }

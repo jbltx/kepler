@@ -118,7 +118,7 @@ pub struct Difference {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Differences {
     /// All components and resources that differ. `world` stands for the tick and the entity table.
-    pub parts: Vec<&'static str>,
+    pub parts: Vec<String>,
     /// The [`values`](Game::values) that differ. A part can differ in something that isn't among them.
     pub values: Vec<Difference>,
 }

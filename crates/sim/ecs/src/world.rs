@@ -4,6 +4,7 @@ use crate::{Column, Entity, Error};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::any::{Any, type_name};
+use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::BTreeMap;
 use xxhash_rust::xxh3::xxh3_64;
@@ -131,13 +132,14 @@ impl<R: Resource> Part for Single<R> {
 pub struct World {
     tick: u64,
     entities: Entities,
-    /// By name, so that registration order never shows.
-    parts: BTreeMap<&'static str, RefCell<Box<dyn Part>>>,
+    /// By name, so that registration order never shows. The world owns a name that a program
+    /// chose at run time, so a process that makes many worlds keeps no name after a world drops.
+    parts: BTreeMap<Cow<'static, str>, RefCell<Box<dyn Part>>>,
     /// Whether the last check failed. The marks it took are gone, so the next one looks at every
     /// part. Not state: it only decides where to look for an error.
     suspect: bool,
     /// A part that a refused snapshot left half loaded. Nothing may take it for a good state.
-    lost: Option<&'static str>,
+    lost: Option<Cow<'static, str>>,
 }
 
 fn cast<P: Part>(part: &dyn Part, name: &str) -> bool {
@@ -189,15 +191,17 @@ impl World {
         }
     }
 
-    /// Adds state that keeps its own storage.
+    /// Adds state that keeps its own storage. The name can be a `&'static str` or, for a name only
+    /// known at run time such as one from a project file, a `String` that the world then owns.
     ///
     /// # Panics
     /// If the name is taken, or is `world`.
-    pub fn add_part<P: Part>(&mut self, name: &'static str, part: P) {
+    pub fn add_part<P: Part>(&mut self, name: impl Into<Cow<'static, str>>, part: P) {
+        let name = name.into();
         assert!(name != WORLD, "`{WORLD}` names the world's own state");
         // Checked first: `insert` would already have dropped the other part.
         assert!(
-            !self.parts.contains_key(name),
+            !self.parts.contains_key(&*name),
             "`{name}` was registered twice"
         );
         self.parts.insert(name, RefCell::new(Box::new(part)));
@@ -336,10 +340,10 @@ impl World {
     }
 
     fn check_lost(&self, system: &str) -> Result<(), Error> {
-        match self.lost {
+        match &self.lost {
             Some(part) => Err(Error::Codec {
                 system: system.into(),
-                part: part.into(),
+                part: part.to_string(),
                 error: CodecError::Invalid("a refused snapshot left it half loaded".into()),
             }),
             None => Ok(()),
@@ -384,13 +388,13 @@ impl World {
     ///
     /// # Errors
     /// If the state can't be saved, see [`save`](Self::save).
-    pub fn part_hashes(&self) -> Result<BTreeMap<&'static str, u64>, Error> {
+    pub fn part_hashes(&self) -> Result<BTreeMap<String, u64>, Error> {
         let head = self.head()?;
-        let mut hashes = BTreeMap::from([(WORLD, xxh3_64(head.as_bytes()))]);
+        let mut hashes = BTreeMap::from([(WORLD.to_owned(), xxh3_64(head.as_bytes()))]);
         for (name, part) in &self.parts {
             let bytes = part_bytes(part.borrow().as_ref(), &self.entities)
                 .map_err(|e| at(name, e, NO_SYSTEM))?;
-            hashes.insert(name, xxh3_64(bytes.as_bytes()));
+            hashes.insert(name.to_string(), xxh3_64(bytes.as_bytes()));
         }
         Ok(hashes)
     }
@@ -458,8 +462,8 @@ impl World {
         let missing: Vec<String> = self
             .parts
             .keys()
-            .filter(|n| !saved.contains_key(**n))
-            .map(|n| (*n).to_owned())
+            .filter(|n| !saved.contains_key(n.as_ref()))
+            .map(|n| n.to_string())
             .collect();
         let unknown: Vec<String> = saved
             .keys()
@@ -473,14 +477,14 @@ impl World {
         // These change nothing yet, so they go first.
         let (mut apart, mut in_place) = (vec![], vec![]);
         for (name, part) in &mut self.parts {
-            let bytes = saved[*name];
+            let bytes = saved[&**name];
             let mut input = part_reader(bytes, &entities);
             let new = part.get_mut().load_apart(&mut input).map_err(codec(name))?;
             if let Some(new) = new {
                 check_loaded(new.as_ref(), &input, bytes, &entities).map_err(codec(name))?;
-                apart.push((*name, new));
+                apart.push((name.clone(), new));
             } else {
-                in_place.push((*name, bytes));
+                in_place.push((name.clone(), bytes));
             }
         }
         self.load_in_place(&in_place, &entities)?;
@@ -498,18 +502,18 @@ impl World {
     /// Loads all these parts, or puts them back as they were.
     fn load_in_place(
         &mut self,
-        saved: &[(&'static str, &[u8])],
+        saved: &[(Cow<'static, str>, &[u8])],
         entities: &Entities,
     ) -> Result<(), Error> {
         let mut before = vec![];
         for (name, bytes) in saved {
             let part = self.parts.get_mut(name).expect("a known part").get_mut();
-            before.push((*name, part_bytes(part.as_ref(), &self.entities)));
+            before.push((name.clone(), part_bytes(part.as_ref(), &self.entities)));
             if let Err(error) = load_part(part.as_mut(), bytes, entities) {
                 self.put_back(before);
                 return Err(Error::Codec {
                     system: NO_SYSTEM.into(),
-                    part: (*name).into(),
+                    part: name.to_string(),
                     error,
                 });
             }
@@ -517,9 +521,9 @@ impl World {
         Ok(())
     }
 
-    fn put_back(&mut self, before: Vec<(&'static str, Result<Writer, CodecError>)>) {
+    fn put_back(&mut self, before: Vec<(Cow<'static, str>, Result<Writer, CodecError>)>) {
         for (name, old) in before {
-            let part = self.parts.get_mut(name).expect("a known part").get_mut();
+            let part = self.parts.get_mut(&*name).expect("a known part").get_mut();
             let back = old.and_then(|old| load_part(part.as_mut(), old.as_bytes(), &self.entities));
             if back.is_err() {
                 self.lost = Some(name);
