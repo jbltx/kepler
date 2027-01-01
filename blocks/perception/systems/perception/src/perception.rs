@@ -36,6 +36,9 @@ const DEAD: &str = "State.Dead";
 pub const PERIOD: u64 = 5;
 /// The longest sight, in metres.
 const LONGEST: f64 = 1000.0;
+/// The shortest sight, in metres: the physics refuses a smaller sphere, which the cone starts from.
+/// A shorter one sees nobody.
+const SHORTEST: f64 = 0.001;
 
 pub struct Perception;
 
@@ -131,7 +134,7 @@ fn sees(tick: &Tick, observer: Entity) -> Vec<Entity> {
         return Vec::new();
     };
     let faces = x * x + z * z;
-    if !(range > 0.0 && faces > 0.0 && faces.is_finite()) {
+    if !(range >= SHORTEST && faces > 0.0 && faces.is_finite()) {
         return Vec::new();
     }
     let side = tick.get(SIDE, observer);

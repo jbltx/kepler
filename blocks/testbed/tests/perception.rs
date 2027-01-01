@@ -8,7 +8,7 @@ use kepler_ecs::Part;
 use kepler_replay::Game;
 use kepler_runtime::Runtime;
 use kepler_script::Table;
-use kepler_ugas::TagId;
+use kepler_ugas::{EffectId, EffectSpec, TagId, apply_from_world};
 use support::{component, cooked, down, entity, native, number, start_with};
 
 /// Ticks between two looks of one observer.
@@ -205,4 +205,17 @@ fn wasm_and_native_agree() {
     let native = play(native("perception-agree-native"));
     let wasm = play(start_with("perception", wasm, "perception-agree-wasm"));
     assert_eq!(native, wasm);
+}
+
+/// A sight shorter than the smallest sphere the physics takes sees nobody, and fails no tick.
+#[test]
+fn a_sight_below_a_millimetre_sees_nobody() {
+    let mut runtime = native("perception-short");
+    watch(&mut runtime, [0.0, 1.0]);
+    let watcher = entity(&runtime, "watcher");
+    let spec = EffectSpec::new(EffectId::of("HalfMillimetreSight"));
+    apply_from_world(runtime.world_mut(), watcher, spec).unwrap();
+    ticks(&mut runtime, PERIOD);
+    assert_eq!(seen(&runtime), Some(vec![]));
+    assert_eq!(perceiving(&runtime), 0);
 }

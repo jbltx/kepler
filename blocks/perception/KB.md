@@ -24,13 +24,13 @@ It writes whom each observer sees into `chase_targets` too, so the chase block w
 | `chase_targets` | the block too | each look writes `perception_seen` there, also `[]` |
 | `perception_clock` | the block | a resource: `[n]`, the ticks since the start, modulo 5 |
 
-Observers don't all look at the same tick: each at its entity's number, modulo 5. Between two looks, what the block wrote stays.
+Observers don't all look at the same tick: each when the clock plus its entity's number is a multiple of 5. Between two looks, what the block wrote stays.
 
 ## Change it
 
 | What | Where |
 |---|---|
-| How far an observer sees, in metres, up to 1000 | `SightRange` in `entities/perception_attribute_set.yaml`, or an effect on that attribute. 0 sees nobody |
+| How far an observer sees, in metres, up to 1000 | `SightRange` in `entities/perception_attribute_set.yaml`, or an effect on that attribute. Below 0.001 sees nobody |
 | How wide, in degrees from where it faces | `SightHalfAngle`, in the same place. 180 sees all around |
 | What seeing somebody does | `PerceivingEffect` in `entities/perception_effect.yaml`: add modifiers, or more tags |
 

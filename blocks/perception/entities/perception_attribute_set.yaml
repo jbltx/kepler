@@ -8,7 +8,7 @@ attributes:
     category: Statistic
     metadata:
       displayName: Sight range
-      description: How far the observer sees, in metres, up to 1000. 0 sees nobody
+      description: How far the observer sees, in metres, up to 1000. Below 0.001 sees nobody
   - name: SightHalfAngle
     defaultBaseValue: 45.0
     category: Statistic

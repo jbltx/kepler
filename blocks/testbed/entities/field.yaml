@@ -27,6 +27,16 @@ durationPolicy: Infinite
 grantedTags:
   - State.Dead
 ---
+kind: GameplayEffect
+name: HalfMillimetreSight
+durationPolicy: Infinite
+modifiers:
+  - attribute: SightRange
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 0.0005
+---
 kind: Scene
 name: Field
 placements:
