@@ -146,8 +146,9 @@ numbered! {
         BaseAttribute,
         /// How often `entity` has a tag or one below it: one number of 8 bytes.
         Tag,
-        /// Applies an effect to `entity` at level 1, with nobody as the instigator: 1 if UGAS took
-        /// it, 0 if a rule of the effect refused it, as one byte.
+        /// Applies an effect to `entity` at level 1, with nobody as the instigator: the handle of
+        /// the instance, as a number of 8 bytes, or 0 if a rule of the effect refused it. An
+        /// effect that stacks, merges or refreshes gives the handle of the instance that it joined.
         Apply,
         /// Removes every instance of an effect from `entity`: how many went, as a number of 8
         /// bytes.
@@ -157,6 +158,10 @@ numbered! {
         Grant,
         /// Takes back the earliest grant of a tag by `Grant`: 1 if there was one, else 0.
         Revoke,
+        /// Removes the one instance of an effect whose handle `Apply` gave, written in `name` as
+        /// decimal digits, such as `12`. No bytes. A handle that names no instance of `entity`,
+        /// such as one that ended or went, is an error.
+        RemoveHandle,
     }
 }
 

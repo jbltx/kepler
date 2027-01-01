@@ -263,7 +263,7 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cook = Cook::new(folder("build"), Store::new(folder("store")));
     let manifest = source().join("blocks/drift/systems/drift/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
-    assert_eq!(cooked.names, ["Drift", "Score", "Warm"]);
+    assert_eq!(cooked.names, ["Drift", "Score", "Twice", "Warm"]);
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
     let wasm = |project: &Project| {
@@ -286,20 +286,26 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert_eq!(hashes, run(&mut start(&scoring())));
 
     // The example of #943, with real UGAS: `Warm` applies an effect by a threshold.
-    let mut warmed = wasm(&warming());
-    let hashes = run(&mut warmed);
-    assert!(warmed.take_failures().is_empty());
-    assert_eq!(speed(&warmed, "thing-1"), 2.0);
-    assert_eq!(hashes, run(&mut start(&warming())));
+    // The example of #975: `Twice` applies it twice and removes the first by its handle.
+    for system in ["Warm", "Twice"] {
+        let mut warmed = wasm(&warming(system));
+        let hashes = run(&mut warmed);
+        assert!(warmed.take_failures().is_empty());
+        assert_eq!(speed(&warmed, "thing-1"), 2.0, "{system}");
+        let entity = warmed.entity("thing-1").unwrap();
+        let view = kepler_ugas::view(warmed.world(), entity).unwrap();
+        assert_eq!(view.effects().count(), 1, "{system}");
+        assert_eq!(hashes, run(&mut start(&warming(system))), "{system}");
+    }
 }
 
-/// The project with `Warm` after `Drift`.
-fn warming() -> Project {
+/// The project with `system` of the drift block after `Drift`.
+fn warming(system: &str) -> Project {
     let mut project = loaded();
-    project.blocks[0].systems.push("Warm".into());
+    project.blocks[0].systems.push(system.into());
     project.tick.push(kepler_project::SystemRef {
         block: "drift".into(),
-        system: "Warm".into(),
+        system: system.into(),
     });
     project.order.push(Step::System(1));
     project
@@ -603,7 +609,7 @@ mod systems {
             let bodies = tick.overlap_sphere([0.0; 3], 30.0);
             for body in &bodies {
                 if tick.attribute(*body, "Speed") < 1.5 {
-                    assert!(tick.apply_effect(*body, "Warmth"));
+                    assert!(tick.apply_effect(*body, "Warmth").is_some());
                 }
                 seen.push(tick.attribute(*body, "Speed"));
                 seen.push(tick.base_attribute(*body, "Speed"));
@@ -647,10 +653,49 @@ mod systems {
         const WRITES: &'static [Access] = &[resource("t.tend")];
         fn run(tick: &mut Tick) {
             let first = tick.overlap_sphere([0.0; 3], 30.0)[0];
-            assert!(tick.apply_effect(first, "Line"));
-            assert!(tick.apply_effect(first, "Line"));
+            assert!(tick.apply_effect(first, "Line").is_some());
+            assert!(tick.apply_effect(first, "Line").is_some());
             let gone = tick.remove_effect(first, "Line");
             tick.set_resource("t.tend", &[f64::from(u32::try_from(gone).unwrap())]);
+        }
+    }
+
+    /// Applies `Warmth` twice to the first body, and `Line`, which waits in a queue, twice to the
+    /// second. Removes the first warmth and the second line by handle, and writes the handles,
+    /// then the speed of the first body.
+    pub struct ByHandle;
+    impl System for ByHandle {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.tend")];
+        fn run(tick: &mut Tick) {
+            let bodies = tick.overlap_sphere([0.0; 3], 30.0);
+            let [first, second] = [bodies[0], bodies[1]];
+            let handles = [
+                tick.apply_effect(first, "Warmth"),
+                tick.apply_effect(first, "Warmth"),
+                tick.apply_effect(second, "Line"),
+                tick.apply_effect(second, "Line"),
+            ]
+            .map(Option::unwrap);
+            tick.remove_effect_by_handle(first, handles[0]);
+            tick.remove_effect_by_handle(second, handles[3]);
+            let mut seen: Vec<f64> = handles.iter().map(|h| *h as f64).collect();
+            seen.push(tick.attribute(first, "Speed"));
+            tick.set_resource("t.tend", &seen);
+        }
+    }
+
+    /// Removes an effect by its handle twice, after a first write.
+    pub struct Stale;
+    impl System for Stale {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.tend")];
+        fn run(tick: &mut Tick) {
+            tick.set_resource("t.tend", &[1.0]);
+            let body = tick.overlap_sphere([0.0; 3], 30.0)[0];
+            let handle = tick.apply_effect(body, "Warmth").unwrap();
+            tick.remove_effect_by_handle(body, handle);
+            tick.remove_effect_by_handle(body, handle);
         }
     }
 
@@ -739,6 +784,8 @@ mod systems {
         system "NoTag" = NoTag;
         system "NoTagToRead" = NoTagToRead;
         system "Queue" = Queue;
+        system "ByHandle" = ByHandle;
+        system "Stale" = Stale;
         system "NoController" = NoController;
         system "Move" = Move;
         system "Still" = Still;
@@ -1141,6 +1188,40 @@ fn a_removed_effect_leaves_no_instance_waiting_in_its_queue() {
     let entity = runtime.entity("thing-1").unwrap();
     let view = kepler_ugas::view(runtime.world(), entity).unwrap();
     assert_eq!(view.handles().count(), 0);
+}
+
+#[test]
+fn a_system_removes_one_effect_by_its_handle_and_leaves_the_others() {
+    let mut runtime = with_a_tag(&["ByHandle"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    // Each entity counts its own handles. Of two warmths one stays, so `Speed` is 1 + 1.
+    assert_eq!(runtime.values("t.tend").unwrap(), [1.0, 2.0, 1.0, 2.0, 2.0]);
+    let effects = |instance: &str| {
+        let entity = runtime.entity(instance).unwrap();
+        let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+        let handles: Vec<_> = view.handles().map(kepler_ugas::Handle::to_bits).collect();
+        handles
+    };
+    // The second warmth stays, and the first line, which the second waited for.
+    assert_eq!(effects("thing-1"), [2]);
+    assert_eq!(effects("thing-2"), [1]);
+}
+
+#[test]
+fn a_stale_handle_fails_clearly() {
+    let mut runtime = with_a_tag(&["Stale"]).unwrap();
+    runtime.tick().unwrap();
+    let failures = runtime.take_failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("Stale: "), "{failures:?}");
+    assert!(
+        failures[0].ends_with("has no effect with the handle `1`: it ended or went"),
+        "{failures:?}"
+    );
+    // The failed system changed nothing: the body has no warmth.
+    assert_eq!(speed(&runtime, "thing-1"), 1.0);
+    assert_eq!(runtime.values("t.tend"), Some(vec![]));
 }
 
 #[test]

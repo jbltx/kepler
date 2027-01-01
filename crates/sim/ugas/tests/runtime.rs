@@ -287,6 +287,17 @@ fn a_merge_takes_the_latest_level() {
 }
 
 #[test]
+fn a_handle_is_a_number_from_one_that_each_entity_counts() {
+    let mut world = world(vec![lasting("Buff", 2.0)]);
+    let [first, second] = [spawn(&mut world), spawn(&mut world)];
+    let mut bits = |entity| {
+        let handle = apply(&mut world, entity, spec("Buff")).unwrap().handle;
+        handle.to_bits()
+    };
+    assert_eq!([bits(first), bits(first), bits(second)], [1, 2, 1]);
+}
+
+#[test]
 fn a_view_lists_attributes_and_active_effects() {
     let queued = EffectDef {
         execution_policy: ExecutionPolicy::RunInSequence,

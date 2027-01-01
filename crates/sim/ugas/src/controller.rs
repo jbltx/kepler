@@ -17,6 +17,14 @@ use std::num::NonZeroU32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Handle(pub(crate) u64);
 
+impl Handle {
+    /// The handle as a number, such as for a script to keep. It is never 0: the first is 1.
+    #[must_use]
+    pub const fn to_bits(self) -> u64 {
+        self.0
+    }
+}
+
 /// Names one grant of an ability on one entity. Later grants have higher ones, and an entity never
 /// gives the same one twice, except after a save document as for [`Handle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

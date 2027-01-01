@@ -58,6 +58,15 @@ pub struct Tick<'a> {
 /// An entity of the world, as one number.
 pub type Entity = u64;
 
+/// One instance of an effect on one entity, as one number: what [`Tick::apply_effect`] gives. It is
+/// never 0.
+///
+/// Within the entity's history, a new instance never gets the number of an earlier one. Two
+/// applications that stack, merge or refresh into one instance share its handle. A restored save
+/// takes the entity back to the handles of the save, so a number kept from before the restore can
+/// name another instance later: keep handles in the world, where a save keeps them too.
+pub type EffectHandle = u64;
+
 impl Tick<'_> {
     /// The number of the part, as the engine counts them: those of `READS` first.
     fn find(&self, access: Access, write: bool) -> u32 {
@@ -322,15 +331,26 @@ impl Tick<'_> {
         self.tag_count(entity, tag) > 0
     }
 
-    /// Applies an effect of the game by its name, at level 1. `false` if a rule of the effect
-    /// refused it, such as a tag that blocks it.
-    pub fn apply_effect(&mut self, entity: Entity, effect: &str) -> bool {
-        self.host.gameplay(Gameplay::Apply, entity, effect) == [1]
+    /// Applies an effect of the game by its name, at level 1, and gives the handle of its instance,
+    /// for [`Tick::remove_effect_by_handle`]. `None` if a rule of the effect refused it, such as a
+    /// tag that blocks it. An effect that stacks, merges or refreshes gives the handle of the
+    /// instance that it joined.
+    pub fn apply_effect(&mut self, entity: Entity, effect: &str) -> Option<EffectHandle> {
+        let handle = self.count_of(Gameplay::Apply, entity, effect);
+        (handle != 0).then_some(handle)
     }
 
     /// Removes every instance of an effect from an entity, and says how many went.
     pub fn remove_effect(&mut self, entity: Entity, effect: &str) -> u64 {
         self.count_of(Gameplay::Remove, entity, effect)
+    }
+
+    /// Removes the one instance of an effect that [`Tick::apply_effect`] gave this handle, and
+    /// leaves the others. A handle that the entity has no longer, because its instance ended or
+    /// went, is an error.
+    pub fn remove_effect_by_handle(&mut self, entity: Entity, handle: EffectHandle) {
+        let digits = alloc::format!("{handle}");
+        self.host.gameplay(Gameplay::RemoveHandle, entity, &digits);
     }
 
     /// Grants a tag until [`Tick::revoke_tag`]. The tag is one that an effect of the game grants.
