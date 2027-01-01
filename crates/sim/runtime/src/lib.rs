@@ -30,6 +30,7 @@
 //! The runtime reads no file: the caller makes each block's [`Script`] from its `code`, as wasm in
 //! the sandbox or as native code. All state is in the world, as the rules of `crates/sim` ask.
 
+mod crossing;
 mod play;
 mod roles;
 mod scene;
@@ -177,7 +178,7 @@ fn gameplay(
 ) -> Result<Vec<u8>, kepler_script::Error> {
     use kepler_script::Gameplay::{KeepOut, LeaveRegions, LetIn};
     match what {
-        LeaveRegions | KeepOut | LetIn => scene::answer(world, what, entity),
+        LeaveRegions | KeepOut | LetIn => crossing::answer::<scene::Scenes>(world, what, entity),
         _ => play::answer(world, what, entity, name),
     }
 }
@@ -542,7 +543,7 @@ impl Pads for Runtime {
 fn culprit(part: &str) -> &'static str {
     if part == kepler_physics::Physics::NAME {
         "physics"
-    } else if part == kepler_spatial::Regions::NAME || part == scene::Applied::NAME {
+    } else if part == kepler_spatial::Regions::NAME || part == crossing::Applied::NAME {
         "regions"
     } else if part.starts_with("ugas.") {
         "ugas"

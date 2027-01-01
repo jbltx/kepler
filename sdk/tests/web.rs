@@ -20,7 +20,7 @@ use std::{
 
 use build::build;
 use kepler_script::{Engine, FUEL, Script};
-use kepler_test_engine::{Run, loaded, play, systems, warm};
+use kepler_test_engine::{Run, loaded, play, shun, systems, warm};
 
 /// Runs `play.mjs` and returns what it prints.
 fn javascript(what: &str, files: &[PathBuf]) -> String {
@@ -397,29 +397,34 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
 const WARM_TICKS: u32 = 40;
 
 /// The example of #943 with real UGAS: `Warm` of the runtime's drift block warms each slow body
-/// near the origin.
+/// near the origin. Then the example of #976 with the runtime's regions too: `Shun` takes a body that
+/// a region warmed out of the regions, and keeps it out.
 #[test]
-fn warm_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
+fn warm_and_shun_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let drift = build("kepler-runtime-test-drift");
     let browser = javascript("warm", &files("warm", std::slice::from_ref(&drift)));
 
     let mut script = Script::wasm(&Engine::new(), &drift).unwrap();
-    let wasmtime = warm(&mut script, WARM_TICKS);
+    let wasmtime = warm(&mut script, WARM_TICKS) + &shun(&mut script, WARM_TICKS);
     same(&browser, &wasmtime);
 
     let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
-    let native = warm(&mut script, WARM_TICKS);
+    let native = warm(&mut script, WARM_TICKS) + &shun(&mut script, WARM_TICKS);
     same(&native, &wasmtime);
 
     let ticks = native.lines().filter(|l| l.starts_with("tick"));
     assert_eq!(
         ticks.count(),
-        WARM_TICKS as usize,
+        2 * WARM_TICKS as usize,
         "no system failed: {native}"
     );
     // Warmed once, not at the threshold, too far away.
     let speeds = "speeds: [Some(2.0), Some(1.5), Some(1.0)]";
     assert!(native.lines().any(|l| l == speeds), "{native}");
+    // Shunned, in a region too far away for `Shun`, in no region.
+    let speeds = "speeds: [Some(1.0), Some(2.0), Some(1.0)]";
+    assert!(native.lines().any(|l| l == speeds), "{native}");
+    assert!(native.lines().any(|l| l == "inside: [[], [1]]"), "{native}");
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`

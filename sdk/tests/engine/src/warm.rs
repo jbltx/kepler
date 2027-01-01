@@ -18,7 +18,7 @@ use kepler_ugas::{AttributeId, ControllerId, view};
 use serde::{Deserialize, Serialize};
 
 #[path = "../../../../crates/sim/runtime/src/play.rs"]
-mod play;
+pub(crate) mod play;
 
 /// Where a body is.
 #[derive(Serialize, Deserialize)]
