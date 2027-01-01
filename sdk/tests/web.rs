@@ -370,7 +370,11 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         7.0, 3.0, 1.0, 2.0, 3.0, 0.0, 0.0, 1.0, // one hit
         1.0, 0.0, // 1 sees 2, 2 doesn't see 1
     ];
-    let line = format!("SystemAsks: Ok(()), answers: {answers:?}");
+    let sets = [
+        3.0, 1.5, -2.0, 0.25, 0.0, 0.6, 0.0, 0.8, // pose of 3
+        4.0, -1.0, 0.0, 9.5, // velocity of 4
+    ];
+    let line = format!("SystemAsks: Ok(()), answers: {answers:?}, sets: {sets:?}");
     assert!(native.lines().any(|l| l == line), "{native}");
     // Each answer from UGAS came back whole. The fake UGAS of the test engine gives them.
     let played = [

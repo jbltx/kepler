@@ -12,7 +12,8 @@
 //!   the order of its `tick`. A `tick` that names `ugas`, `physics` or `regions` puts that step
 //!   there instead.
 //! - A block system may ask where a body is, how fast it moves, what touches a sphere, a box or a
-//!   cone, what a ray meets and whether one body sees another, with no part to declare.
+//!   cone, what a ray meets and whether one body sees another, with no part to declare. It may set
+//!   where a body is and how fast it moves, in the same way.
 //! - A block system may read an entity's attributes and tags, apply and remove an effect by name,
 //!   and grant and revoke a tag that an effect of the game grants, through the UGAS runtime.
 //! - Its input is general: for one player, the values of the project's input actions for the next

@@ -107,8 +107,9 @@ numbered! {
 }
 
 numbered! {
-    /// What a system asks about the bodies that physics moves, and about what is where. The engine
-    /// answers from the body of an entity, not from a part that the system declares.
+    /// What a system asks about the bodies that physics moves, and about what is where, and how it
+    /// moves them. The engine answers from the body of an entity, not from a part that the system
+    /// declares.
     Ask {
         /// Of `entity`: `[x, y, z, qx, qy, qz, qw]`.
         Transform,
@@ -126,6 +127,11 @@ numbered! {
         Ray,
         /// Whether a ray from the centre of `entity` meets `other` first: 1 or 0, as one byte.
         Sight,
+        /// Moves the body of `entity` to `[x, y, z, qx, qy, qz, qw]` and keeps its velocity. No
+        /// answer.
+        SetTransform,
+        /// Sets how fast the dynamic body of `entity` moves: `[x, y, z]`, per second. No answer.
+        SetVelocity,
     }
 }
 

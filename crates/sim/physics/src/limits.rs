@@ -29,6 +29,9 @@ pub const LARGEST_LEVERAGE: f32 = 10_000.0;
 /// Each part of a velocity, in metres or radians per second. Jolt slows bodies to 500 m/s and 47
 /// rad/s by itself. Characters fall no faster than this.
 pub const FASTEST: f32 = 10_000.0;
+/// The speed of a body, in metres per second: Jolt's own limit. Jolt slows a faster body to it,
+/// so [`Physics::set_velocity`](crate::Physics::set_velocity) refuses one.
+pub const FASTEST_BODY: f32 = 500.0;
 /// Gravity up or down, in metres per second squared.
 pub const STRONGEST_GRAVITY: f32 = 1000.0;
 /// Friction and restitution, from zero.

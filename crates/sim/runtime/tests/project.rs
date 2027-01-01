@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kepler_cook::{Cook, Store};
+use kepler_ecs::Part;
 use kepler_physics::Physics;
 use kepler_project::{Project, Step};
 use kepler_replay::{Game, Recorder, play};
@@ -396,7 +397,7 @@ fn the_replay_holds_the_session() {
 
 /// Systems for the tests below, as native code. Each test gives the drift block other systems.
 mod systems {
-    use kepler_sdk::{Access, System, Tick, component, resource};
+    use kepler_sdk::{Access, Pose, System, Tick, component, resource};
 
     /// `x = 2 * x`.
     pub struct Double;
@@ -678,6 +679,57 @@ mod systems {
         tick.attribute(new, "Speed")
     });
 
+    /// Moves the ball up and turns it, sends the box the other way, and writes what it reads back.
+    pub struct Move;
+    impl System for Move {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.look")];
+        fn run(tick: &mut Tick) {
+            let all = tick.overlap_sphere([0.0; 3], 30.0);
+            let [ball, pushed, _floor] = all[..] else {
+                panic!("{all:?}");
+            };
+            let up = Pose {
+                position: [0.0, 10.0, 0.0],
+                rotation: [0.0, 0.6, 0.0, 0.8],
+            };
+            tick.set_pose(ball, up);
+            tick.set_velocity(pushed, [0.0, 0.0, -2.0]);
+            let pose = tick.pose(ball);
+            let mut look = pose.position.to_vec();
+            look.extend(pose.rotation);
+            look.extend(tick.velocity(pushed));
+            tick.set_resource("t.look", &look);
+        }
+    }
+
+    /// Moves the ball, then tries to move the floor, which is static.
+    pub struct Still;
+    impl System for Still {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[];
+        fn run(tick: &mut Tick) {
+            let all = tick.overlap_sphere([0.0; 3], 30.0);
+            let up = Pose {
+                position: [0.0, 10.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            tick.set_pose(all[0], up);
+            tick.set_velocity(all[2], [0.0, 1.0, 0.0]);
+        }
+    }
+
+    /// Moves an entity without a body.
+    pub struct Ghost;
+    impl System for Ghost {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[];
+        fn run(tick: &mut Tick) {
+            let new = tick.spawn();
+            tick.set_velocity(new, [1.0, 0.0, 0.0]);
+        }
+    }
+
     kepler_sdk::script! {
         system "Tend" = Tend;
         system "Cool" = Cool;
@@ -688,6 +740,9 @@ mod systems {
         system "NoTagToRead" = NoTagToRead;
         system "Queue" = Queue;
         system "NoController" = NoController;
+        system "Move" = Move;
+        system "Still" = Still;
+        system "Ghost" = Ghost;
         system "Look" = Look;
         system "Lost" = Lost;
         system "Odd" = Odd;
@@ -1129,4 +1184,49 @@ fn a_tag_that_no_effect_grants_needs_a_document() {
         failures[0].ends_with("grants the tag `State.Cold`"),
         "{failures:?}"
     );
+}
+
+#[test]
+fn a_system_moves_bodies() {
+    let mut runtime = with_systems(&["Move"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    let look = runtime.values("t.look").unwrap();
+    assert_eq!(
+        look,
+        [0.0, 10.0, 0.0, 0.0, 0.6, 0.0, 0.8, 0.0, 0.0, -2.0].map(|v| f64::from(v as f32))
+    );
+    // The physics of the world holds them, awake, for the next step.
+    let physics = runtime.world().part::<Physics>(Physics::NAME);
+    let mut bodies = physics.entities();
+    bodies.sort_unstable();
+    let ball = physics.transform(bodies[0]).unwrap().position;
+    assert_eq!(ball.y, 10.0);
+    assert_eq!(physics.velocity(bodies[1]).unwrap().z, -2.0);
+    assert_eq!(physics.is_asleep(bodies[1]), Some(false));
+}
+
+#[test]
+fn a_body_that_cant_move_fails_clearly_and_changes_nothing() {
+    let mut runtime = with_systems(&["Still", "Ghost"]).unwrap();
+    let pose = |runtime: &Runtime| {
+        let physics = runtime.world().part::<Physics>(Physics::NAME);
+        let mut bodies = physics.entities();
+        bodies.sort_unstable();
+        physics.transform(bodies[0]).unwrap().position
+    };
+    let before = runtime.world().entity_count();
+    runtime.tick().unwrap();
+    let failures = runtime.take_failures();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(
+        failures[0].contains("Still: ") && failures[0].ends_with("a static body doesn't move"),
+        "{failures:?}"
+    );
+    assert!(
+        failures[1].contains("Ghost: ") && failures[1].ends_with("has no body"),
+        "{failures:?}"
+    );
+    assert!(pose(&runtime).y < 1.0, "the ball wasn't moved up");
+    assert_eq!(runtime.world().entity_count(), before);
 }
