@@ -83,7 +83,7 @@ Every path is relative to the project, with `/` in between, and without `.`, `..
 
 Each block has a unique `name`, a folder with a `block.toml`, and the systems that its code holds. The `block.toml` must be one that `kepler-blocks` reads, and declare the same `name`. A block with systems needs its `code`. The loader checks that the file is there; `kepler-script` reads it when the game runs.
 
-`code` is a wasm module, or the `Cargo.toml` of the block's script crate. `kepler play` and `kepler serve-game` cook such a crate with `kepler-cook` each time they read the project, with its build folder and store in the project's `.kepler/cooked`. Cargo rebuilds only what changed, so a second cook is quick, and what runs is always the crate as it is now. So a project keeps no built wasm in git.
+`code` is a wasm module, or the `Cargo.toml` of the block's script crate. `kepler play` and `kepler serve-game` cook such a crate with `kepler-cook` each time they read the project, in a folder of the user's cache, one per project: `$XDG_CACHE_HOME/kepler/cooked`, else `~/.cache/kepler/cooked`, or `%LOCALAPPDATA%\kepler\cooked` on Windows. `KEPLER_CACHE` names another cache folder. The engine owns that folder, never the project, as cook empties part of it. Cargo rebuilds only what changed, so a second cook is quick, and what runs is always the crate as it is now. So a project keeps no built wasm in git.
 
 `tick` is the order in which the systems run in each tick, as `<block>/<system>`. Each system of each block is there exactly once.
 

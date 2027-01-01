@@ -23,8 +23,36 @@ use crate::play::{self, Failure, Line, Played, read_json, wrong};
 /// Of a script that names no seed.
 const SEED: u64 = 7;
 
-/// Where a project keeps the modules that it cooked from its blocks' script crates. Git ignores it.
-const COOKED: &str = ".kepler/cooked";
+/// Names the folder where the CLI cooks, instead of the user's cache folder.
+const CACHE: &str = "KEPLER_CACHE";
+
+/// The folder where the CLI cooks the script crates of the project at `project`. The engine owns
+/// it, never the project: cook empties part of its build folder, so a project that brought its own,
+/// or a link in its place, could have a folder outside it deleted. It is in the user's cache, one
+/// per project, named by the hash of the project's full path.
+fn cook_folder(project: &Path) -> Result<PathBuf, Failure> {
+    let cache = match std::env::var_os(CACHE).filter(|v| !v.is_empty()) {
+        Some(folder) => PathBuf::from(folder),
+        None => user_cache()
+            .ok_or_else(|| wrong(format!("no cache folder to cook in: set `{CACHE}`")))?
+            .join("kepler"),
+    };
+    let project =
+        fs::canonicalize(project).map_err(|e| wrong(format!("{}: {e}", project.display())))?;
+    let name = xxh3_64(project.as_os_str().as_encoded_bytes());
+    Ok(cache.join("cooked").join(format!("{name:016x}")))
+}
+
+/// The user's cache folder, as each system names it. None in a shared folder such as the temporary
+/// one, where another user could have put a link.
+fn user_cache() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else {
+        var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|home| home.join(".cache")))
+    }
+}
 
 /// The module of the script crate of `manifest`, built by `kepler-cook` in `folder`. It cooks on
 /// each read and keeps no module of its own: what the wasm depends on, such as `kepler-sdk`, the
@@ -117,7 +145,7 @@ impl Start for Folder {
                 }
             };
             let bytes = if file.file_name().is_some_and(|name| name == "Cargo.toml") {
-                cooked(&file, &path.join(COOKED), &block.name)?
+                cooked(&file, &cook_folder(path)?, &block.name)?
             } else {
                 fs::read(&file).map_err(|e| wrong(format!("{}: {e}", file.display())))?
             };
