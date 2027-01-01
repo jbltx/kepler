@@ -19,15 +19,23 @@ use crate::{
     live,
 };
 
-const USAGE: &str =
-    "usage: kepler play --script <file> [--game arena [--documents <folder>]] [--out <file>]
+const USAGE: &str = "usage: kepler play <project> --script <file> [--out <file>]
+       kepler play --script <file> [--game arena [--documents <folder>]] [--out <file>]
        kepler play arena --hub [--bind <ip>] [--port <port>] [--page <folder>] [--ticks <n>]
                                [--out <file>] [--project <folder>]
                                [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]
        kepler play --join <url> --cert-hash <hash> [--as <character>] [--hashes <file>]
                    [--documents <folder>]
 
-Runs the steps of a script and records them. A script is JSON:
+Runs the steps of a script and records them.
+
+  <project>      a project folder, with its project.toml: the runtime runs its documents and
+                 the systems of its blocks. The script is a playtest: `set` gives input actions
+                 of a player their values until a later `set`, such as
+                 {\"set\": {\"Push\": 1}, \"player\": 0}; `advance` takes seconds; `observe`
+                 prints the tick. `kepler replay check <replay> --project <project>` checks it
+
+Without a project, a script is JSON:
 
   {\"seed\": 7,
    \"scene\": {\"effects\": [...], \"controllers\": [...],
@@ -160,6 +168,8 @@ enum Command {
 
 fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     let mut game = None;
+    // Whether the game came as a bare argument, which may name a project folder.
+    let mut positional = false;
     let (mut script, mut documents, mut out) = (None, None, None);
     let mut live = live::Options::default();
     let (mut hub, mut only_live) = (false, None);
@@ -176,8 +186,14 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
             Arg::Long("script") => script = Some(PathBuf::from(args.value()?)),
-            Arg::Long("game") => game = Some(args.value()?.string()?),
-            Arg::Value(name) if game.is_none() => game = Some(name.string()?),
+            Arg::Long("game") => {
+                game = Some(args.value()?.string()?);
+                positional = false;
+            }
+            Arg::Value(name) if game.is_none() => {
+                game = Some(name.string()?);
+                positional = true;
+            }
             Arg::Long("documents") => documents = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") => out = Some(PathBuf::from(args.value()?)),
             Arg::Long("hub") => hub = true,
@@ -225,7 +241,23 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     {
         return Err(wrong(format!("--{name} belongs to --join")));
     }
-    let game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
+    let mut game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
+    // A folder with a project.toml is any project: the runtime runs it. Only a folder named in
+    // place of a game, and never one with a game's name, so that a folder in the working
+    // directory never hides a game.
+    if positional
+        && !hub
+        && games::find(&game).is_err()
+        && crate::project::is_project(Path::new(&game))
+    {
+        if documents.is_some() {
+            return Err(wrong(
+                "a project brings its own documents: leave out --documents",
+            ));
+        }
+        documents = Some(PathBuf::from(&game));
+        game = crate::project::Run::NAME.to_owned();
+    }
     if hub {
         if game != kepler_arena::Arena::NAME {
             return Err(wrong("only arena runs live with --hub"));

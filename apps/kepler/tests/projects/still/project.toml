@@ -1,0 +1,14 @@
+# A neutral project for the commands' tests: two things in a field, and actions that players send.
+# It has no block systems, so no wasm module needs a build.
+name = "still-field"
+documents = ["entities"]
+input = ["input"]
+
+[[roles]]
+name = "pilot"
+seats = 1
+sets = ["Moving"]
+controls = ["thing-1"]
+
+[[roles]]
+name = "watcher"

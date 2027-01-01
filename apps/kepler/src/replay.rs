@@ -145,6 +145,9 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
             Arg::Long("documents") if content.len() < if diffs { 2 } else { 1 } => {
                 content.push(("--documents", args.value()?.into()));
             }
+            Arg::Long("project") if content.len() < if diffs { 2 } else { 1 } => {
+                content.push(("--project", args.value()?.into()));
+            }
             Arg::Long("scene") if branches => scene = Some(PathBuf::from(args.value()?)),
             Arg::Long("steps") if branches => steps = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") if branches => out = Some(PathBuf::from(args.value()?)),
@@ -303,7 +306,16 @@ fn contents<S: Start>(given: &Given) -> Result<Vec<S>, Failure> {
 /// is another build.
 fn open<S: Start>(path: &Path, given: &Given) -> Result<(S, Replay<InputOf<S>>), Failure> {
     let content = contents::<S>(given)?.pop();
-    let content = content.ok_or_else(|| wrong("say which script has the scene, with --script"))?;
+    let content = content.ok_or_else(|| {
+        let option = S::OPTION;
+        if option == "--script" {
+            wrong("say which script has the scene, with --script")
+        } else {
+            wrong(format!(
+                "say what the replay was recorded with, with {option}"
+            ))
+        }
+    })?;
     let replay = read::<S>(path)?;
     fits(path, &replay, &content).map_err(|Failure(code, why)| {
         Failure(
