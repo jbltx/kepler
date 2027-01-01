@@ -1,0 +1,14 @@
+# What the systems of the block read. Give this set to the controller of each body that they move,
+# and set the values of a placement with `attributeOverrides`.
+kind: AttributeSet
+name: SeekSet
+attributes:
+  # 0: nobody drives it. n: the player who joined n-th drives it with MoveX and MoveZ.
+  - name: Seat
+    defaultBaseValue: 0
+  # 1: it rolls toward the nearest driven body. 0: it doesn't.
+  - name: Seeks
+    defaultBaseValue: 0
+  # Metres per second, when driven or seeking.
+  - name: Speed
+    defaultBaseValue: 2
