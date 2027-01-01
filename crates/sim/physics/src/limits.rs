@@ -11,6 +11,9 @@ use crate::TICK;
 use kepler_math::{Quat, Vec3};
 use std::ops::RangeInclusive;
 
+/// The most bodies and characters of one [`Physics`](crate::Physics).
+pub const MOST_BODIES: usize = 16384;
+
 /// Radius or half size of any shape, and the spacing of terrain, in metres.
 pub const SMALLEST: f32 = 0.001;
 /// Coordinates, terrain heights, and half the size of anything static, in metres.

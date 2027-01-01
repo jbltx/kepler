@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 
-const MAX_BODIES: usize = 16384;
+const MAX_BODIES: usize = limits::MOST_BODIES;
 const MAX_PAIRS: u32 = 65536;
 const MAX_CONTACTS: u32 = 16384;
 const WORK_MEMORY: u32 = 32 << 20;

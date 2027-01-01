@@ -12,11 +12,20 @@ workspace = true
 
 [dependencies]
 kepler-arena = { workspace = true }
+kepler-content = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
+kepler-project = { workspace = true }
 kepler-replay = { workspace = true }
+kepler-runtime = { path = "../../crates/sim/runtime" }
+kepler-script = { workspace = true }
+kepler-sdk = { workspace = true }
 kepler-spatial = { workspace = true }
 kepler-ugas = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# The drift block as `kepler-runtime`'s tests build it, to compare with the scene's.
+kepler-runtime-test-drift = { path = "../../crates/sim/runtime/tests/project/blocks/drift/systems/drift" }

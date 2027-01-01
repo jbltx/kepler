@@ -1,5 +1,6 @@
-# A neutral project for the runtime's tests: one thing in a field, and a block whose system moves an
-# offset each tick, by one and by what the players push.
+# A neutral project for the runtime's tests: a ball that falls onto a floor, a box pushed sideways
+# through a region that raises its speed while it is inside, and a block whose system moves an offset
+# each tick, by one and by what the players push.
 name = "drift-field"
 documents = ["entities"]
 input = ["input"]
@@ -24,3 +25,22 @@ actions = ["Pull"]
 
 [[roles]]
 name = "watcher"
+
+[[bodies]]
+placement = "thing-1"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+[[bodies]]
+placement = "thing-2"
+shape = "box"
+half = [0.5, 0.5, 0.5]
+motion = "dynamic"
+velocity = [3, 0, 0]
+
+[[bodies]]
+placement = "floor"
+shape = "box"
+half = [20, 1, 20]
+motion = "static"
