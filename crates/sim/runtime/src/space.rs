@@ -3,6 +3,7 @@
 
 use kepler_ecs::{Entity, World};
 use kepler_math::{Quat, Transform, Vec3};
+use kepler_physics::limits::SMALLEST;
 use kepler_physics::{Physics, QueryError, Shape};
 use kepler_script::{Ask, Error};
 
@@ -123,7 +124,8 @@ pub(crate) fn answer(
             count(n, 0)?;
             let from = pose(&physics, entity)?.position;
             let to = pose(&physics, other)?.position;
-            if entity == other {
+            // Centres too close for a ray: each body holds the other's centre, so it sees it.
+            if entity == other || (to - from).length() < SMALLEST {
                 return Ok(vec![1]);
             }
             let hits = physics.cast_ray(from, to - from).map_err(refused)?;
@@ -137,7 +139,7 @@ pub(crate) fn answer(
 /// The entities whose centres are in the cone: those of a sphere around the apex, as far as the
 /// cone is long, whose centres are at most the half angle off its direction.
 fn cone(physics: &Physics, n: &[f64]) -> Result<Vec<Entity>, Error> {
-    use kepler_math::f64::{cos, sqrt};
+    use kepler_math::f64::{atan2, sqrt};
     let (apex, direction, length, half_angle) =
         ([n[0], n[1], n[2]], [n[3], n[4], n[5]], n[6], n[7]);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -158,15 +160,61 @@ fn cone(physics: &Physics, n: &[f64]) -> Result<Vec<Entity>, Error> {
         rotation: Quat::IDENTITY,
     };
     let near = physics.overlap(&shape, at).map_err(refused)?;
-    let opening = cos(half_angle);
     let mut found = Vec::new();
     for entity in near {
         let centre = wide(pose(physics, entity)?.position);
         let to = [0, 1, 2].map(|i| centre[i] - apex[i]);
         let far = sqrt(dot(to, to));
-        if far <= length && dot(to, direction) >= far * along * opening {
+        // The angle itself, not its cosine against a product of lengths: a centre on the axis
+        // has no cross product at all, so it stays in a cone of half angle 0.
+        let cross = [
+            to[1] * direction[2] - to[2] * direction[1],
+            to[2] * direction[0] - to[0] * direction[2],
+            to[0] * direction[1] - to[1] * direction[0],
+        ];
+        let off = atan2(sqrt(dot(cross, cross)), dot(to, direction));
+        if far <= length && off <= half_angle {
             found.push(entity);
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kepler_physics::{Body, Motion};
+
+    fn world(at: &[[f32; 3]]) -> (World, Vec<Entity>) {
+        let mut world = World::new();
+        let mut physics = Physics::default();
+        let mut found = Vec::new();
+        for &[x, y, z] in at {
+            let entity = world.spawn();
+            let shape = Shape::Sphere { radius: 0.25 };
+            physics.add_body(entity, Body::new(shape, Motion::Static, Vec3::new(x, y, z)));
+            found.push(entity);
+        }
+        world.add_part(Physics::NAME, physics);
+        (world, found)
+    }
+
+    #[test]
+    fn two_bodies_at_one_place_see_each_other() {
+        let (world, e) = world(&[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]);
+        assert_eq!(answer(&world, Ask::Sight, e[0], e[1], &[]), Ok(vec![1]));
+        assert_eq!(answer(&world, Ask::Sight, e[1], e[0], &[]), Ok(vec![1]));
+    }
+
+    #[test]
+    fn a_body_on_a_slanted_axis_is_in_a_cone_of_no_width() {
+        let (world, e) = world(&[[1.0, 1.0, 0.0]]);
+        let n = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 5.0, 0.0];
+        let found = answer(&world, Ask::OverlapCone, e[0], e[0], &n).unwrap();
+        assert_eq!(found, entities(&e));
+        // Just off the axis, it is out.
+        let n = [0.0, 0.0, 0.0, 1.0, 1.001, 0.0, 5.0, 0.0];
+        let found = answer(&world, Ask::OverlapCone, e[0], e[0], &n).unwrap();
+        assert_eq!(found, Vec::<u8>::new());
+    }
 }
