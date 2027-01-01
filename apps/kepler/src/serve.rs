@@ -391,7 +391,7 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         None => None,
     };
 
-    let mut listener = listen(options, "arena")?;
+    let mut listener = listen(options, "arena", None)?;
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
 
@@ -473,8 +473,9 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     Ok(DONE)
 }
 
-/// Binds the server's socket and prints how to join `what`.
-fn listen(options: &Options, what: &str) -> Result<Listener, Failure> {
+/// Binds the server's socket and prints how to join `what`: for the run of a project, the
+/// `kepler play` of its `folder`, since only that reads the project's snapshots.
+fn listen(options: &Options, what: &str, folder: Option<&Path>) -> Result<Listener, Failure> {
     let failed = |why: String| Failure(crate::play::FAILED, why);
     let ip: IpAddr = if options.lan {
         Ipv4Addr::UNSPECIFIED.into()
@@ -505,6 +506,13 @@ fn listen(options: &Options, what: &str) -> Result<Listener, Failure> {
         }
     }
     println!("the certificate's SHA-256 is {hash}");
+    if let Some(folder) = folder {
+        println!(
+            "join with: kepler play {} --join https://127.0.0.1:{port} --cert-hash {hash}",
+            folder.display()
+        );
+        return Ok(listener);
+    }
     println!("join with: kepler-player --join https://127.0.0.1:{port} --cert-hash {hash}");
     let here = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
     println!(

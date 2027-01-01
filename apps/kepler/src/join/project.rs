@@ -22,7 +22,7 @@ use kepler_runtime::Actions;
 use kepler_wire::{Client, ClientEvent, Transport, socket};
 use serde_json::{Value, json};
 
-use super::{LOOK, Options, Request, fits, lead, newer, read_lines, schedule, settled};
+use super::{LOOK, Options, Request, fits, lead, newer, read_lines, settled};
 use crate::{
     games::Start,
     play::{DONE, FAILED, Failure, wrong},
@@ -75,7 +75,6 @@ struct Player {
     may_send: BTreeSet<String>,
     loaded: Vec<(u64, u64)>,
     last_tick: u64,
-    at_last_tick: usize,
     unacked: VecDeque<kepler_wire::Input>,
 }
 
@@ -105,7 +104,6 @@ pub fn run(options: &Options, folder: &std::path::Path) -> Result<u8, Failure> {
         may_send: BTreeSet::new(),
         loaded: vec![],
         last_tick: 0,
-        at_last_tick: 0,
         unacked: VecDeque::new(),
     };
 
@@ -302,23 +300,34 @@ impl Player {
             .clock()
             .ok_or("the server hasn't welcomed it yet")?;
         let lead = lead(clock.round_trip(), clock.tick_micros());
-        let (tick, at_tick) = schedule(
-            clock.server_tick(now) + lead,
-            self.last_tick,
-            self.at_last_tick,
-        );
+        let tick = next_tick(clock.server_tick(now) + lead, self.last_tick);
         self.client
             .input(tick, bytes.clone())
             .map_err(|e| e.to_string())?;
         self.unacked.push_back(kepler_wire::Input { tick, bytes });
-        (self.last_tick, self.at_last_tick) = (tick, at_tick);
+        self.last_tick = tick;
         Ok(Some(tick))
     }
+}
+
+/// The tick of the next action: the tick it wants, but after the last one. The runtime keeps one
+/// set of actions for each player and tick, so a second one at the same tick would replace the
+/// first.
+fn next_tick(wanted: u64, last_tick: u64) -> u64 {
+    wanted.max(last_tick + 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_action_has_its_own_tick() {
+        assert_eq!(next_tick(10, 0), 10);
+        assert_eq!(next_tick(10, 10), 11, "a burst never shares a tick");
+        assert_eq!(next_tick(10, 11), 12);
+        assert_eq!(next_tick(20, 12), 20, "a later tick as it wants");
+    }
 
     #[test]
     fn the_agent_hears_its_seat() {

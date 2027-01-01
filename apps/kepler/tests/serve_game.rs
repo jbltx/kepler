@@ -934,6 +934,12 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
         .trim_end_matches(',');
     let said = server.line_with("SHA-256");
     let hash = said.rsplit(' ').next().unwrap();
+    let join = server.line_with("join with:");
+    assert_eq!(
+        join,
+        format!("join with: kepler play {still} --join {url} --cert-hash {hash}"),
+        "the project's own client, not the arena's"
+    );
 
     let mut agent = Command::new(env!("CARGO_BIN_EXE_kepler"))
         .args([
@@ -953,6 +959,7 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
     let requests = [
         r#"{"type": "sense"}"#,
         r#"{"type": "act", "action": {"Push": 1}}"#,
+        r#"{"type": "act", "action": {"Push": 2}}"#,
         r#"{"type": "act", "action": {"Fire": 1}}"#,
     ];
     let mut stdin = agent.stdin.take().unwrap();
@@ -967,7 +974,7 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert_eq!(answers.len(), 4, "{answers:?}");
     let sense = &answers[0];
     assert_eq!(sense["player"], 0, "{sense}");
     assert_eq!(sense["role"], "pilot", "{sense}");
@@ -979,7 +986,7 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
     );
     assert!(answers[1]["tick"].as_u64().unwrap() > 0, "{answers:?}");
     assert_eq!(
-        answers[2]["error"], "the role can't send Fire",
+        answers[3]["error"], "the role can't send Fire",
         "{answers:?}"
     );
     assert!(server.line_with("takes seat").ends_with("seat 0 pilot"));
@@ -1002,14 +1009,18 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
         said.ends_with("each of the 1 clients has the server's hashes\n"),
         "{said}"
     );
-    // The push is in the journal, at the tick that the agent was given.
+    // Each push of the burst is in the journal, alone at the tick that the agent was given: the
+    // runtime keeps one set of actions for each player and tick, so a second would replace it.
     let bytes = std::fs::read(&out).unwrap();
     let replay: Replay<kepler_runtime::Actions> = Replay::from_bytes(&bytes).unwrap();
-    let tick = answers[1]["tick"].as_u64().unwrap();
-    let pushed: Vec<_> = replay.inputs_at(tick).collect();
-    let push = kepler_runtime::Actions {
-        player: 0,
-        values: [("Push".to_owned(), 1.0)].into(),
-    };
-    assert_eq!(pushed, [&push]);
+    let ticks = [1, 2].map(|i| answers[i]["tick"].as_u64().unwrap());
+    assert!(ticks[0] < ticks[1], "{answers:?}");
+    for (tick, value) in ticks.into_iter().zip([1.0, 2.0]) {
+        let pushed: Vec<_> = replay.inputs_at(tick).collect();
+        let push = kepler_runtime::Actions {
+            player: 0,
+            values: [("Push".to_owned(), value)].into(),
+        };
+        assert_eq!(pushed, [&push], "at tick {tick}");
+    }
 }

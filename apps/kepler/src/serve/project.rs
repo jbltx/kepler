@@ -52,8 +52,11 @@ impl Seating {
         }
     }
 
-    /// The answer to what a player sent reliably: a seat for [`TAKE`], the same one if it has one
-    /// already. `None` for anything else.
+    /// The answer to what a player sent reliably: a seat for [`TAKE`], the same answer if it asked
+    /// already. `None` for anything else, and for a player that watches.
+    ///
+    /// Each join takes one of the runtime's players, also one that watches, so a player on the
+    /// wire joins once: asking again never takes another.
     fn take(&self, player: Player, bytes: &[u8]) -> Option<String> {
         let taker = match std::str::from_utf8(bytes).ok()?.strip_prefix(TAKE)? {
             "person" => Taker::Person,
@@ -67,9 +70,9 @@ impl Seating {
             return Some(format!("{SEAT}{number} {role}"));
         }
         let (number, role) = seats.join(taker);
-        let role = role?.to_owned();
+        let role = role.map(str::to_owned);
         players.insert(player, number);
-        Some(format!("{SEAT}{number} {role}"))
+        Some(format!("{SEAT}{number} {}", role?))
     }
 }
 
@@ -106,7 +109,7 @@ pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
         seating.clone(),
     )
     .map_err(|e| failed(e.to_string()))?;
-    let mut listener = listen(options, &project.project().name)?;
+    let mut listener = listen(options, &project.project().name, Some(folder))?;
 
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
@@ -288,9 +291,13 @@ mod tests {
     use super::*;
 
     fn still() -> Seating {
+        Seating::new(Seats::new(&still_project()))
+    }
+
+    fn still_project() -> kepler_project::Project {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
         let project = Folder::read(&folder).unwrap_or_else(|Failure(_, why)| panic!("{why}"));
-        Seating::new(Seats::new(project.project()))
+        project.project().clone()
     }
 
     fn push(player: u32) -> Actions {
@@ -330,5 +337,27 @@ mod tests {
             "the watcher's role sends no action"
         );
         assert!(!seating.allows(c, &push(2)));
+    }
+
+    #[test]
+    fn a_player_that_watches_never_takes_another_number() {
+        // Only people may watch: an agent finds no role once the pilot's seat is taken.
+        let mut project = still_project();
+        project.roles[1].agents = false;
+        let seating = Seating::new(Seats::new(&project));
+        let (pilot, asks, late) = (Player(1), Player(2), Player(3));
+        assert_eq!(
+            seating.take(pilot, b"take agent").as_deref(),
+            Some("seat 0 pilot")
+        );
+        // No role left for an agent: it watches, however often it asks.
+        for _ in 0..kepler_runtime::MAX_PLAYERS * 2 {
+            assert_eq!(seating.take(asks, b"take agent"), None);
+        }
+        assert_eq!(
+            seating.take(late, b"take person").as_deref(),
+            Some("seat 2 watcher"),
+            "the one that watches took one number"
+        );
     }
 }
