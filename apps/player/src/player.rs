@@ -83,6 +83,9 @@ pub struct Player<S: Show> {
     held: Vec<Input<S>>,
     /// The last tick that [`held`](Self::held) went to the server for.
     held_sent: Option<u64>,
+    /// The seat that [`held`](Self::held) was captured for. Keys held before the server gave
+    /// another seat are for another player, so they don't go to the server.
+    held_seat: Option<(u32, String)>,
 }
 
 /// Who owns a run that the player only shows.
@@ -141,6 +144,7 @@ impl<S: Show> Player<S> {
             corrected: None,
             held: vec![],
             held_sent: None,
+            held_seat: None,
         }
     }
 
@@ -284,11 +288,15 @@ impl<S: Show> Player<S> {
         let newest = server.newest();
         let ahead = server.ahead();
         // The person's own outcome is the seat's, and nobody's while they watch.
+        let seat = server.seat();
         let viewer = if server.watches() {
             None
         } else {
-            Some(server.seat().map_or(0, |(player, _)| player))
+            Some(seat.as_ref().map_or(0, |(player, _)| *player))
         };
+        if seat != self.held_seat {
+            self.held.clear();
+        }
         self.show.seat(viewer);
         let was_predicting = self.predicting;
         self.predicting = ahead.is_some() && (self.loaded || newest.is_some());
@@ -626,6 +634,7 @@ impl<S: Show> Player<S> {
     /// [forgets its inputs](Show::forgets_inputs) gets them from the server at each tick.
     pub fn hold(&mut self, held: Vec<Input<S>>) {
         self.held = held;
+        self.held_seat = self.seat();
     }
 
     /// Sends what the person holds for each tick from `ahead`, the first that it still arrives in

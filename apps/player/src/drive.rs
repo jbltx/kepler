@@ -325,13 +325,14 @@ bindings:
         );
     }
 
-    /// A server of a project, played by the test: it gives the person player 1 as the pilot, and
-    /// keeps what it gets by tick.
+    /// A server of a project, played by the test: it gives the person the seat that the test
+    /// sets, and keeps what it gets by tick.
     #[derive(Clone)]
     struct Seating {
         sent: Rc<RefCell<BTreeMap<u64, Vec<Actions>>>>,
         ahead: Rc<RefCell<u64>>,
         state: Rc<RefCell<Option<Vec<u8>>>>,
+        seat: Rc<RefCell<Option<(u32, String)>>>,
     }
 
     impl Server<Actions> for Seating {
@@ -358,7 +359,7 @@ bindings:
         }
 
         fn seat(&self) -> Option<(u32, String)> {
-            Some((1, "pilot".into()))
+            self.seat.borrow().clone()
         }
     }
 
@@ -376,6 +377,7 @@ bindings:
             sent: Rc::default(),
             ahead: Rc::new(RefCell::new(3)),
             state: Rc::new(RefCell::new(Some(state))),
+            seat: Rc::new(RefCell::new(Some((1, "pilot".into())))),
         };
         let mut player = Player::owned(show, Some(Owner::Server(Box::new(server.clone()))));
         player.advance(TICK).unwrap();
@@ -409,6 +411,44 @@ bindings:
         *server.ahead.borrow_mut() += 5;
         player.advance(TICK * 5).unwrap();
         assert_eq!(server.sent.borrow().len(), before, "nothing is held");
+    }
+
+    /// A key held while the server's answer comes was captured for player 0. The seat comes in the
+    /// frame's draw, after the window took the held keys, so they don't go to the server then: they
+    /// are another player's.
+    #[test]
+    fn keys_held_before_the_seat_do_not_go_to_the_server() {
+        const TICK: Duration = Duration::from_micros(16_667);
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut show = show(project);
+        let state = show.start().world().save().unwrap();
+        let server = Seating {
+            sent: Rc::default(),
+            ahead: Rc::new(RefCell::new(3)),
+            state: Rc::new(RefCell::new(Some(state))),
+            seat: Rc::default(),
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(server.clone()))));
+        let mut seated = None;
+        // Before the welcome the server drops the press itself, so only the held keys remain.
+        drive.key("Key.K", true);
+        assert_eq!(drive.held()[0].player, 0);
+        // The window takes the held keys, then the seat comes while it draws.
+        player.hold(drive.held());
+        *server.seat.borrow_mut() = Some((1, "pilot".into()));
+        player.advance(TICK).unwrap();
+        crate::window::seat(&player, &mut drive, &mut seated);
+        for _ in 0..3 {
+            player.hold(drive.held());
+            *server.ahead.borrow_mut() += 1;
+            player.advance(TICK).unwrap();
+        }
+        let sent = server.sent.borrow();
+        assert!(
+            sent.values().flatten().all(|actions| actions.player == 1),
+            "{sent:?}"
+        );
     }
 
     /// A server of a project that gave a seat, or none yet.
