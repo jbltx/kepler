@@ -97,6 +97,7 @@ pub extern crate alloc;
 
 pub mod abi;
 mod calc;
+pub mod session;
 mod state;
 mod system;
 mod task;

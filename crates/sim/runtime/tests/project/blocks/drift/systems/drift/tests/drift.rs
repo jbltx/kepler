@@ -31,3 +31,27 @@ fn drifts_by_one_and_what_players_push_and_pull() {
     script.run_system("Drift", &mut world, &mut host).unwrap();
     assert_eq!(world.part::<Values>("drift.offset").0, [2.25]);
 }
+
+#[test]
+fn scores_at_the_goal_and_starts_again() {
+    let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let mut world = World::new();
+    for name in ["drift.offset", "session.outcome", "session.resets"] {
+        world.add_part(name, Values::default());
+    }
+    let mut host = Host(vec![], Pcg32::new(1, 1));
+    world.part_mut::<Values>("drift.offset").0 = vec![19.5];
+    script.run_system("Score", &mut world, &mut host).unwrap();
+    assert_eq!(world.part::<Values>("drift.offset").0, [19.5]);
+    assert!(world.part::<Values>("session.outcome").0.is_empty());
+    assert!(world.part::<Values>("session.resets").0.is_empty());
+    world.part_mut::<Values>("drift.offset").0 = vec![20.0];
+    script.run_system("Score", &mut world, &mut host).unwrap();
+    assert_eq!(world.part::<Values>("drift.offset").0, [0.0]);
+    assert_eq!(world.part::<Values>("session.resets").0, [1.0]);
+    let outcome = world.part::<Values>("session.outcome").0.clone();
+    assert_eq!(
+        kepler_sdk::session::decode(&outcome),
+        Some(("reached".to_string(), vec![0]))
+    );
+}

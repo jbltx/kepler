@@ -15,7 +15,7 @@ pub enum Access {
 }
 
 impl Access {
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Component(name) | Self::Resource(name) => name,
         }
