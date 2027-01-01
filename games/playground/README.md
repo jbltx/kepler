@@ -14,6 +14,8 @@ cargo test -p kepler-playground
 ```
 
 In the window, W, A, S and D drive the ball and Q and E turn the camera: `input/keys.yaml` binds them.
+The camera turns with the whole rotation of the ball, so it turns as the ball rolls, until a camera
+can turn with the heading only (#994).
 
 `tests/` plays each playtest in `playtests/` headless through `kepler-runtime`, checks where the
 balls went, and that the block gives the same state hashes cooked to wasm as native.

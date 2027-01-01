@@ -30,8 +30,9 @@ pub struct Drive {
     rig: Option<Rig>,
     /// Where the camera looks, on its way to what it follows.
     target: Vec3,
-    /// How what it follows is turned about the up axis.
-    heading: Quat,
+    /// How what it follows is turned: the camera's offset and facing turn with it, as the
+    /// project's `Camera` says.
+    turned: Quat,
 }
 
 impl Drive {
@@ -60,7 +61,7 @@ impl Drive {
             actions,
             rig: project.cameras.first().cloned().map(Rig::new),
             target: Vec3::ZERO,
-            heading: Quat::IDENTITY,
+            turned: Quat::IDENTITY,
         }
     }
 
@@ -94,7 +95,7 @@ impl Drive {
 impl Controls<Played> for Drive {
     fn view(&self) -> View {
         if let Some(rig) = &self.rig {
-            return rig.view(self.target, self.heading);
+            return rig.view(self.target, self.turned);
         }
         let eye = self.target + BEHIND;
         View {
@@ -114,7 +115,7 @@ impl Controls<Played> for Drive {
     }
 
     fn turn(&mut self, turned: Quat) {
-        self.heading = heading(turned);
+        self.turned = turned;
     }
 
     fn drive(&mut self, elapsed: Duration) {
@@ -167,23 +168,6 @@ impl Controls<Played> for Drive {
         } else {
             vec![actions]
         }
-    }
-}
-
-/// The turn of `turned` about the up axis. What the camera follows may roll, as a ball does: the
-/// camera turns with its heading and never tumbles. A turn of half a circle about a level axis has
-/// no heading, and gives none.
-fn heading(turned: Quat) -> Quat {
-    let twist = Quat {
-        x: 0.0,
-        y: turned.y,
-        z: 0.0,
-        w: turned.w,
-    };
-    if twist.y * twist.y + twist.w * twist.w < 1e-6 {
-        Quat::IDENTITY
-    } else {
-        twist.normalized()
     }
 }
 
@@ -372,22 +356,21 @@ bindings:
         assert!(looks.cross(along).y.abs() < 0.01, "{view:?}");
     }
 
-    /// A ball that rolls doesn't tumble the camera: only a turn about the up axis counts.
+    /// The camera turns with the whole rotation of what it follows, not only its heading: pitched
+    /// by 45°, the offset and where the camera looks pitch by as much.
     #[test]
-    fn rolling_does_not_turn_the_camera() {
+    fn the_camera_pitches_with_what_it_follows() {
         let mut drive = Drive::new(&project(true));
-        drive.follow(Vec3::ZERO, Duration::from_secs(10));
-        let before = drive.view();
-        drive.turn(Quat::from_axis_angle(Vec3::X, 2.0));
-        assert!((drive.view().eye - before.eye).length() < 0.01);
-        drive.turn(Quat::from_axis_angle(Vec3::X, std::f32::consts::PI));
-        assert!((drive.view().eye - before.eye).length() < 0.01);
-        let heading = Quat::from_axis_angle(Vec3::Y, 1.0);
-        drive.turn(heading * Quat::from_axis_angle(Vec3::X, 0.5));
-        let eye = drive.view().eye;
-        assert!(
-            (eye - heading.rotate(before.eye)).length() < 0.01,
-            "{eye:?}"
-        );
+        let focus = Vec3::new(2.0, 0.0, 3.0);
+        drive.follow(focus, Duration::from_secs(10));
+        let level = drive.view();
+        let pitched = Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_4);
+        drive.turn(pitched);
+        let view = drive.view();
+        let offset = pitched.rotate(Vec3::new(0.0, 6.0, -10.0));
+        assert!((view.eye - (focus + offset)).length() < 0.01, "{view:?}");
+        let facing = |v: &View| (v.target - v.eye).normalized().unwrap();
+        let turned = pitched.rotate(facing(&level));
+        assert!((facing(&view) - turned).length() < 0.01, "{view:?}");
     }
 }
