@@ -29,3 +29,12 @@ controls = ["Mover"]
 
 [[roles]]
 name = "watcher"
+
+# The mover's body: it falls, and slides along Z at first.
+[[bodies]]
+placement = "mover-1"
+shape = "capsule"
+length = 1.0
+radius = 0.4
+motion = "dynamic"
+velocity = [0, 0, 2]

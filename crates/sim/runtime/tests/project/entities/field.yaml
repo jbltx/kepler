@@ -4,6 +4,16 @@ attributes:
   - name: Speed
     defaultBaseValue: 1.0
 ---
+kind: GameplayEffect
+name: Warmth
+durationPolicy: Infinite
+modifiers:
+  - attribute: Speed
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
 kind: Controller
 name: Thing
 attributeSets:
@@ -18,3 +28,12 @@ placements:
   - controller: Thing
     instanceId: thing-2
     position: [2, 0, 0]
+  - controller: Thing
+    instanceId: floor
+    position: [0, -10, 0]
+regions:
+  - name: Warm
+    shape: Box
+    origin: [4, 0, 0]
+    halfExtents: [1, 50, 1]
+    appliedEffects: [Warmth]

@@ -1,16 +1,19 @@
 //! Runs the neutral project in `tests/project`: one block, `drift`, whose system moves the resource
-//! `drift.offset` by one each tick and by what players push and pull.
+//! `drift.offset` by one each tick and by what players push and pull. And a ball that falls onto a
+//! static floor, and a box pushed sideways through a region that raises its `Speed` while it is in.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kepler_cook::{Cook, Store};
-use kepler_project::Project;
+use kepler_physics::Physics;
+use kepler_project::{Project, Step};
 use kepler_replay::{Game, Recorder, play};
 use kepler_rollback::Pads;
 use kepler_runtime::{Actions, Error, Runtime, Seats, Taker};
 use kepler_script::{Engine, Script};
 use kepler_server::{Player, Rules};
+use kepler_ugas::AttributeId;
 
 const SEED: u64 = 7;
 
@@ -90,8 +93,8 @@ fn a_block_system_runs_each_tick_in_the_projects_order() {
 fn the_world_holds_the_scene() {
     let (project, runtime) = native();
     let placements: usize = project.game.scenes.iter().map(|s| s.placements.len()).sum();
-    assert_eq!(placements, 2);
-    assert_eq!(runtime.world().entity_count(), 2);
+    assert_eq!(placements, 3);
+    assert_eq!(runtime.world().entity_count(), 3);
     assert_eq!(runtime.name(), "drift-field");
 }
 
@@ -329,6 +332,10 @@ fn with_systems(tick: &[&str]) -> Result<Runtime, Error> {
             system: (*system).into(),
         })
         .collect();
+    project.order = [Step::Ugas, Step::Physics, Step::Regions]
+        .into_iter()
+        .chain((0..tick.len()).map(Step::System))
+        .collect();
     let script = Script::native(systems::SCRIPT).unwrap();
     let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
     Runtime::new(&project, scripts, SEED)
@@ -389,4 +396,111 @@ fn players_past_the_most_watch() {
     let (player, role) = seats.join(Taker::Person);
     assert_eq!((player, role), (kepler_runtime::MAX_PLAYERS, None));
     assert!(!seats.allows(player, &push(player, "Pull", 1.0)));
+}
+
+fn height(runtime: &Runtime, instance: &str) -> f32 {
+    let physics = runtime.world().part::<Physics>(Physics::NAME);
+    let entity = runtime.entity(instance).unwrap();
+    physics.transform(entity).unwrap().position.y
+}
+
+fn across(runtime: &Runtime, instance: &str) -> f32 {
+    let physics = runtime.world().part::<Physics>(Physics::NAME);
+    let entity = runtime.entity(instance).unwrap();
+    physics.transform(entity).unwrap().position.x
+}
+
+fn speed(runtime: &Runtime, instance: &str) -> f64 {
+    let entity = runtime.entity(instance).unwrap();
+    let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+    view.current(AttributeId::of("Speed")).unwrap()
+}
+
+#[test]
+fn bodies_fall_move_and_rest_on_a_static_one() {
+    let (_, mut runtime) = native();
+    assert_eq!(height(&runtime, "thing-1"), 0.0);
+    for _ in 0..30 {
+        runtime.tick().unwrap();
+    }
+    assert!(height(&runtime, "thing-1") < -1.0, "the ball falls");
+    assert!(across(&runtime, "thing-2") > 3.0, "the box keeps its push");
+    assert_eq!(height(&runtime, "floor"), -10.0);
+    for _ in 0..300 {
+        runtime.tick().unwrap();
+    }
+    // On the floor, whose top is at -9.
+    let rest = height(&runtime, "thing-1");
+    assert!((rest + 8.5).abs() < 0.05, "the ball rests at {rest}");
+    assert_eq!(height(&runtime, "floor"), -10.0);
+    assert!(runtime.take_failures().is_empty());
+}
+
+#[test]
+fn a_region_applies_its_effect_while_a_body_is_inside() {
+    let (_, mut runtime) = native();
+    let mut speeds = vec![];
+    for _ in 0..120 {
+        runtime.tick().unwrap();
+        speeds.push(speed(&runtime, "thing-2"));
+        // The ball never enters.
+        assert_eq!(speed(&runtime, "thing-1"), 1.0);
+    }
+    let inside = speeds.iter().filter(|s| **s == 2.0).count();
+    assert!(inside > 10, "{speeds:?}");
+    // Before it enters, and after it leaves, the effect isn't there.
+    assert_eq!(speeds[0], 1.0);
+    assert_eq!(speeds[119], 1.0);
+    let entered = speeds.iter().position(|s| *s == 2.0).unwrap();
+    let left = entered + inside;
+    assert!(speeds[entered..left].iter().all(|s| *s == 2.0));
+    assert!(speeds[left..].iter().all(|s| *s == 1.0));
+}
+
+#[test]
+fn the_project_can_name_the_place_of_each_engine_step() {
+    // The regions before the physics see where the bodies were a tick before.
+    let mut project = loaded();
+    project.order = vec![Step::Regions, Step::Ugas, Step::System(0), Step::Physics];
+    let mut late = start(&project);
+    let mut usual = start(&loaded());
+    assert_ne!(late.header(), usual.header());
+    let mut differ = false;
+    for _ in 0..40 {
+        late.tick().unwrap();
+        usual.tick().unwrap();
+        differ |= speed(&late, "thing-2") != speed(&usual, "thing-2");
+    }
+    assert!(differ, "the region sees the body one tick later");
+    assert_eq!(offset(&late), offset(&usual));
+}
+
+#[test]
+fn a_body_or_region_that_physics_cannot_take_is_refused() {
+    let mut project = loaded();
+    project.bodies[0].shape = kepler_project::Shape::Sphere { radius: 1.0e-6 };
+    let script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
+    assert_eq!(
+        Runtime::new(&project, scripts, SEED).err(),
+        Some(Error::Body(
+            "thing-1: a shape is too small, too large or too thin".into()
+        ))
+    );
+    let mut project = loaded();
+    project.bodies[0].placement = "nobody".into();
+    let script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
+    assert_eq!(
+        Runtime::new(&project, scripts, SEED).err(),
+        Some(Error::Body("nobody: no placement".into()))
+    );
+    let mut project = loaded();
+    project.game.scenes[0].regions[0].origin = [1.0e9, 0.0, 0.0];
+    let script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
+    assert!(matches!(
+        Runtime::new(&project, scripts, SEED).err(),
+        Some(Error::Region(why)) if why.starts_with("Warm: ")
+    ));
 }

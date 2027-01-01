@@ -1,6 +1,6 @@
 //! The neutral example project loads, and each broken copy of it is refused with its file and field.
 
-use kepler_project::{Problem, Project, Role, SystemRef, load};
+use kepler_project::{Body, Motion, Problem, Project, Role, Shape, Step, SystemRef, load};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +71,28 @@ fn the_example_loads() {
         system: s.into(),
     };
     assert_eq!(project.tick, [system("Move"), system("Stop")]);
+    assert_eq!(
+        project.order,
+        [
+            Step::Ugas,
+            Step::Physics,
+            Step::Regions,
+            Step::System(0),
+            Step::System(1)
+        ]
+    );
+    assert_eq!(
+        project.bodies,
+        [Body {
+            placement: "mover-1".into(),
+            shape: Shape::Capsule {
+                length: 1.0,
+                radius: 0.4
+            },
+            motion: Motion::Dynamic,
+            velocity: [0.0, 0.0, 2.0],
+        }]
+    );
     assert_eq!(project.presentation.screens, [Path::new("ui/hud.toml")]);
     assert_eq!(
         project.presentation.sounds.as_deref(),
@@ -422,7 +444,7 @@ fn the_tick_order_names_each_system_once() {
             "\"motion/Stop\"]",
             "\"motion/Stop\", \"Stop\"]"
         ),
-        ["project.toml: tick[2]: Stop isn't <block>/<system>"]
+        ["project.toml: tick[2]: Stop isn't <block>/<system>, ugas, physics or regions"]
     );
 }
 
@@ -491,5 +513,104 @@ fn it_refuses_a_file_that_isnt_utf8_or_is_too_long() {
     assert_eq!(
         shown(&problems),
         ["project.toml: has more than 1048576 bytes"]
+    );
+}
+
+#[test]
+fn the_tick_can_name_the_engine_steps_each_once() {
+    let mut named = example();
+    let root = std::env::temp_dir().join(format!("kepler-project-{}-steps", std::process::id()));
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    copy(&named, &root);
+    edit(
+        &root,
+        "\"motion/Move\", \"motion/Stop\"",
+        "\"motion/Move\", \"regions\", \"motion/Stop\", \"ugas\"",
+    );
+    named = root.clone();
+    let project = load(&named).unwrap_or_else(|p| panic!("{:#?}", shown(&p)));
+    fs::remove_dir_all(&root).unwrap();
+    // What the tick leaves out comes first.
+    assert_eq!(
+        project.order,
+        [
+            Step::Physics,
+            Step::System(0),
+            Step::Regions,
+            Step::System(1),
+            Step::Ugas
+        ]
+    );
+    assert_eq!(
+        refused(
+            "steps-twice",
+            "\"motion/Stop\"]",
+            "\"motion/Stop\", \"physics\", \"physics\"]"
+        ),
+        ["project.toml: tick[3]: physics runs once in a tick, but is there twice"]
+    );
+}
+
+#[test]
+fn bodies_name_a_placement_and_sizes_of_their_shape() {
+    let body = "placement = \"mover-1\"";
+    assert_eq!(
+        refused("body-unknown", body, "placement = \"mover-9\""),
+        ["project.toml: bodies[0].placement: no placement instance is named mover-9"]
+    );
+    assert_eq!(
+        refused(
+            "body-shape",
+            "length = 1.0",
+            "length = -1.0\nhalf = [1, 1, 1]"
+        ),
+        [
+            "project.toml: bodies[0].length: must be a finite number above zero",
+            "project.toml: bodies[0].half: isn't a size of this shape",
+        ]
+    );
+    assert_eq!(
+        refused("body-radius", "radius = 0.4\n", ""),
+        ["project.toml: bodies[0].radius: is missing for this shape"]
+    );
+    assert_eq!(
+        refused("body-static", "motion = \"dynamic\"", "motion = \"static\""),
+        ["project.toml: bodies[0].velocity: a static body never moves"]
+    );
+    assert_eq!(
+        refused(
+            "body-fast",
+            "velocity = [0, 0, 2]",
+            "velocity = [0, 0, inf]"
+        ),
+        ["project.toml: bodies[0].velocity: must be finite"]
+    );
+    let more = |name: &str, body: &str| {
+        let body = format!("\n[[bodies]]\nplacement = \"mover-1\"\n{body}\n");
+        shown(&broken(name, |root| {
+            let path = root.join("project.toml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text + &body).unwrap();
+        }))
+    };
+    assert_eq!(
+        more(
+            "body-twice",
+            "shape = \"sphere\"\nradius = 1\nmotion = \"static\""
+        ),
+        ["project.toml: bodies[1].placement: mover-1 has a body already"]
+    );
+    assert_eq!(
+        more(
+            "body-box",
+            "shape = \"box\"\nradius = 1\nmotion = \"static\""
+        ),
+        [
+            "project.toml: bodies[1].placement: mover-1 has a body already",
+            "project.toml: bodies[1].half: is missing for this shape",
+            "project.toml: bodies[1].radius: isn't a size of this shape",
+        ]
     );
 }

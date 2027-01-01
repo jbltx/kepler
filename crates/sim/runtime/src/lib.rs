@@ -5,7 +5,12 @@
 //!
 //! - Its world holds UGAS with the project's documents, and one entity with its controller for each
 //!   placement of each scene, in the order of the scenes and their placements.
-//! - Each tick runs UGAS, then the systems of the project's blocks in the order of its `tick`.
+//! - Its world holds a rigid body for each body of the project, at its placement, and a region
+//!   for each region of each scene. A region applies its effects through UGAS to who enters, and
+//!   takes them back from who leaves.
+//! - Each tick runs UGAS, the physics, the regions, then the systems of the project's blocks, in
+//!   the order of its `tick`. A `tick` that names `ugas`, `physics` or `regions` puts that step
+//!   there instead.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
@@ -16,6 +21,7 @@
 //! the sandbox or as native code. All state is in the world, as the rules of `crates/sim` ask.
 
 mod roles;
+mod scene;
 
 pub use roles::{Seats, Taker};
 
@@ -24,12 +30,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use kepler_content::{Document, Kind, Value};
-use kepler_ecs::{Resource, Schedule, World};
+use kepler_ecs::{Entity, Resource, Schedule, World};
 use kepler_math::Pcg32;
-use kepler_project::Project;
+use kepler_project::{Project, Step as Planned};
 use kepler_replay::{Game, Header};
 use kepler_rollback::Pads;
 use kepler_script::{Access, Script, SystemHost, Table, Values};
+use kepler_ugas::EffectId;
 use kepler_ugas::content::Content;
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
@@ -69,6 +76,10 @@ pub enum Error {
     TwoKinds(String),
     /// UGAS refused the documents or a placement.
     Ugas(String),
+    /// Physics can't simulate a body of the project.
+    Body(String),
+    /// Physics can't ask about the shape of a region of a scene.
+    Region(String),
 }
 
 impl fmt::Display for Error {
@@ -91,6 +102,8 @@ impl fmt::Display for Error {
                 )
             }
             Self::Ugas(why) => write!(f, "UGAS refused the project: {why}"),
+            Self::Body(why) => write!(f, "a body can't be simulated: {why}"),
+            Self::Region(why) => write!(f, "a region can't be used: {why}"),
         }
     }
 }
@@ -138,13 +151,27 @@ struct Step {
     name: String,
 }
 
+/// One step of the tick.
+#[derive(Clone, Copy, Debug)]
+enum Phase {
+    Ugas,
+    Physics,
+    Regions,
+    /// The system of `Runtime::tick` at this index.
+    System(usize),
+}
+
 /// A project that runs.
 pub struct Runtime {
     name: String,
     world: World,
-    schedule: Schedule,
     scripts: Vec<Script>,
     tick: Vec<Step>,
+    order: Vec<Phase>,
+    /// The effects of each region, in the order of the regions.
+    regions: Vec<Vec<EffectId>>,
+    /// The entity of each placement instance.
+    instances: BTreeMap<String, Entity>,
     actions: BTreeSet<String>,
     content: u64,
     scripts_hash: u64,
@@ -196,20 +223,47 @@ impl Runtime {
             write_text(&system.block, &mut scripts_bytes);
             write_text(&system.system, &mut scripts_bytes);
         }
+        let order: Vec<Phase> = project
+            .order
+            .iter()
+            .map(|step| match step {
+                Planned::Ugas => Phase::Ugas,
+                Planned::Physics => Phase::Physics,
+                Planned::Regions => Phase::Regions,
+                Planned::System(i) => Phase::System(*i),
+            })
+            .collect();
+        for phase in &order {
+            match phase {
+                Phase::Ugas => write_text("ugas", &mut scripts_bytes),
+                Phase::Physics => write_text("physics", &mut scripts_bytes),
+                Phase::Regions => write_text("regions", &mut scripts_bytes),
+                Phase::System(i) => scripts_bytes.extend((*i as u64).to_le_bytes()),
+            }
+        }
 
         let mut world = World::new();
         let content = Content::new(project.game.definitions.clone())
             .map_err(|e| Error::Ugas(e.to_string()))?;
         kepler_ugas::install(&mut world, Arc::new(content));
         let mut random = Pcg32::new(seed, 1);
+        let mut entities = Vec::new();
+        let mut instances = BTreeMap::new();
         for scene in &project.game.scenes {
             for placement in &scene.placements {
                 let entity = world.spawn();
                 let seed = u64::from(random.next_u32());
                 kepler_ugas::add_controller(&mut world, entity, placement.config, seed)
                     .map_err(|e| Error::Ugas(format!("{e:?}")))?;
+                entities.push(entity);
+                if let Some(instance) = &placement.instance {
+                    instances.entry(instance.clone()).or_insert(entity);
+                }
             }
         }
+        // UGAS §18.3: the regions, then the placements, then who is inside.
+        let regions = scene::build(project, &entities, &mut world)?;
+        scene::regions(&mut world, &regions);
         world.set_resource(Pending::default());
         world.set_resource(Stream(Pcg32::new(seed, 2)));
         // Each part that a system declares, once, before the first tick. All are checked first,
@@ -239,14 +293,14 @@ impl Runtime {
             add_part(&mut world, access);
         }
 
-        let mut schedule = Schedule::new();
-        schedule.add("ugas", kepler_ugas::tick);
         Ok(Self {
             name: project.name.clone(),
             world,
-            schedule,
             scripts: ordered,
             tick,
+            order,
+            regions,
+            instances,
             actions: input_actions(&project.game.documents),
             content: content_hash(&project.name, &project.game.documents),
             scripts_hash: if scripts_bytes.is_empty() {
@@ -290,6 +344,12 @@ impl Runtime {
             .then(|| self.world.part::<Values>(name).0.clone())
     }
 
+    /// The entity of a placement, by its instance name. In the first scene that has it.
+    #[must_use]
+    pub fn entity(&self, instance: &str) -> Option<Entity> {
+        self.instances.get(instance).copied()
+    }
+
     fn check(&self, actions: &BTreeMap<String, f64>) -> Result<(), Error> {
         for (name, value) in actions {
             if !self.actions.contains(name) {
@@ -302,11 +362,27 @@ impl Runtime {
         Ok(())
     }
 
-    fn run_systems(&mut self) {
+    /// Runs each step of the tick in its order.
+    fn run_steps(&mut self) {
         let actions = self.world.resource::<Pending>().0.clone();
         let random = self.world.resource::<Stream>().0.clone();
         let mut host = Host { actions, random };
-        for step in &self.tick {
+        for phase in &self.order {
+            let step = match phase {
+                Phase::Ugas => {
+                    kepler_ugas::tick(&mut self.world);
+                    continue;
+                }
+                Phase::Physics => {
+                    scene::physics(&mut self.world);
+                    continue;
+                }
+                Phase::Regions => {
+                    scene::regions(&mut self.world, &self.regions);
+                    continue;
+                }
+                Phase::System(i) => &self.tick[*i],
+            };
             let script = &mut self.scripts[step.script];
             if let Err(failure) = script.run_system(&step.name, &mut self.world, &mut host) {
                 let tick = self.world.tick();
@@ -342,16 +418,18 @@ impl Game for Runtime {
     }
 
     fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
-        self.schedule.tick(&mut self.world)?;
-        self.run_systems();
-        // A system refuses a NaN itself, but the hash says so too, naming the blocks.
-        self.world.hash().map_err(|error| match error {
+        self.run_steps();
+        // An empty schedule checks what the steps touched, and counts the tick. Block systems
+        // refuse a NaN themselves, but the hash says so too. Either names the step by its part.
+        let named = |error| match error {
             kepler_ecs::Error::NonFinite { part, .. } => kepler_ecs::Error::NonFinite {
-                system: "blocks".into(),
+                system: culprit(&part).into(),
                 part,
             },
             other => other,
-        })?;
+        };
+        Schedule::new().tick(&mut self.world).map_err(named)?;
+        self.world.hash().map_err(named)?;
         Ok(())
     }
 
@@ -383,6 +461,19 @@ impl Pads for Runtime {
         let known = pending.0.len().max(pads.len());
         pads.resize(known, Pad::new());
         pending.0 = pads;
+    }
+}
+
+/// The step that writes a part. Block systems can't declare one of the engine's.
+fn culprit(part: &str) -> &'static str {
+    if part == kepler_physics::Physics::NAME {
+        "physics"
+    } else if part == kepler_spatial::Regions::NAME || part == scene::Applied::NAME {
+        "regions"
+    } else if part.starts_with("ugas.") {
+        "ugas"
+    } else {
+        "blocks"
     }
 }
 
@@ -463,4 +554,18 @@ fn write(value: &Value, to: &mut Vec<u8>) {
 fn write_text(text: &str, to: &mut Vec<u8>) {
     to.extend((text.len() as u64).to_le_bytes());
     to.extend(text.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_value_names_the_step_that_writes_its_part() {
+        assert_eq!(culprit(kepler_physics::Physics::NAME), "physics");
+        assert_eq!(culprit(kepler_spatial::Regions::NAME), "regions");
+        assert_eq!(culprit("runtime.applied"), "regions");
+        assert_eq!(culprit("ugas.clock"), "ugas");
+        assert_eq!(culprit("drift.offset"), "blocks");
+    }
 }
