@@ -1,0 +1,22 @@
+# A neutral project for the runtime's test of abilities that a block system tries: two bodies that
+# may strike, one near and one far, and one that may not.
+name = "strike"
+documents = ["entities"]
+
+[[bodies]]
+placement = "near"
+shape = "sphere"
+radius = 0.5
+motion = "static"
+
+[[bodies]]
+placement = "dummy"
+shape = "sphere"
+radius = 0.5
+motion = "static"
+
+[[bodies]]
+placement = "far"
+shape = "sphere"
+radius = 0.5
+motion = "static"

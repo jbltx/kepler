@@ -1,0 +1,65 @@
+kind: TagRegistry
+tags:
+  - tag: Cooldown.Strike
+    description: Strike is on cooldown
+    allowMultiple: false
+---
+kind: AttributeSet
+name: ThingSet
+attributes:
+  - name: Speed
+    defaultBaseValue: 1.0
+---
+kind: GameplayEffect
+name: Warmth
+durationPolicy: Infinite
+modifiers:
+  - attribute: Speed
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+# Longer than the test runs, so that Strike starts once.
+kind: GameplayEffect
+name: Rest
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 1000.0
+grantedTags:
+  - Cooldown.Strike
+---
+kind: GameplayAbility
+name: Strike
+cooldown: Rest
+maxRange: 5.0
+tasks:
+  - type: ApplyEffectToTarget
+    params:
+      effectClass: Warmth
+---
+kind: GameplayController
+name: Striker
+attributeSets:
+  - name: ThingSet
+abilities:
+  - abilityClass: Strike
+---
+kind: GameplayController
+name: Dummy
+attributeSets:
+  - name: ThingSet
+---
+kind: Scene
+name: Range
+placements:
+  - controller: Striker
+    instanceId: near
+    position: [0, 0, 0]
+  - controller: Dummy
+    instanceId: dummy
+    position: [2, 0, 0]
+  - controller: Striker
+    instanceId: far
+    position: [0, 40, 0]
