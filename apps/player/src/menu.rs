@@ -1,14 +1,12 @@
-//! The controls menu of arena, with only the public API of `kepler-input`: an example for any
-//! game. Up and Down choose an action, Left and Right one of its slots, Enter listens for the new
+//! The controls menu of a project's input documents, with only the public API of `kepler-input`:
+//! an example for any game. Up and Down choose an action, Left and Right one of its slots, Enter listens for the new
 //! input, Backspace unbinds, R resets the action and Escape cancels a capture. Each change is
 //! kept for the next run, where [`Remaps::kept`](crate::remap::Remaps::kept) reads it.
 
-use kepler_arena::DOCUMENTS;
 use kepler_content::{Format, check};
 use kepler_input::{Controls, DeviceInput, Documents, Listen, Look, Mode, Row, Slot, Store};
 
-/// The game and platform of the keys, as [`remap`](crate::remap) has them.
-const GAME: &str = "arena";
+/// The platform of the keys, as [`remap`](crate::remap) has it.
 const PLATFORM: &str = "PC";
 
 /// Where the menu is, and what it said last.
@@ -23,9 +21,10 @@ pub struct Menu {
     store: Option<Store>,
 }
 
-/// The input documents of arena.
-fn documents() -> Documents {
-    let reports = DOCUMENTS.iter().filter_map(|(name, text)| {
+/// The input documents among `texts`, each with its name. A text whose format the name doesn't say
+/// is left out.
+pub fn documents(texts: &[(&str, &str)]) -> Documents {
+    let reports = texts.iter().filter_map(|(name, text)| {
         let report = check(name, text, Format::of(name)?);
         Some(report.documents)
     });
@@ -34,8 +33,8 @@ fn documents() -> Documents {
 
 impl Menu {
     /// With the keys of the documents, and nothing kept.
-    pub fn new() -> Self {
-        let controls = Controls::new(documents(), Some(PLATFORM));
+    pub fn new(documents: Documents) -> Self {
+        let controls = Controls::new(documents, Some(PLATFORM));
         let set = controls.action_sets().first().map(|s| s.name.clone());
         Self {
             set: set.unwrap_or_default(),
@@ -49,13 +48,13 @@ impl Menu {
         }
     }
 
-    /// With the keys of the last run, and a change kept for the next.
-    pub fn kept() -> Self {
-        Self::kept_in(Store::new(GAME, 0))
+    /// With the keys of the last run of the project named `game`, and a change kept for the next.
+    pub fn kept(documents: Documents, game: &str) -> Self {
+        Self::kept_in(documents, Store::new(game, 0))
     }
 
-    pub fn kept_in(store: Store) -> Self {
-        let mut menu = Self::new();
+    pub fn kept_in(documents: Documents, store: Store) -> Self {
+        let mut menu = Self::new(documents);
         menu.controls.load(&store.read().unwrap_or_default());
         menu.store = Some(store);
         menu
@@ -221,15 +220,80 @@ impl Menu {
     }
 }
 
+/// Neutral input documents for the tests of the keys: a set of actions on a keyboard and a mouse.
+#[cfg(test)]
+pub(crate) const TEST_DOCUMENTS: (&str, &str) = (
+    "input/keys.yaml",
+    "kind: InputAction
+name: Move
+valueType: Axis2D
+---
+kind: InputAction
+name: Grab
+valueType: Digital
+metadata:
+  displayName: Grab Item
+---
+kind: InputAction
+name: Drop
+valueType: Digital
+---
+kind: InputAction
+name: Jump
+valueType: Digital
+---
+kind: InputAction
+name: Wave
+valueType: Digital
+---
+kind: InputActionSet
+name: Walking
+actions: [Move, Grab, Drop, Jump, Wave]
+metadata:
+  displayName: On Foot
+---
+kind: InputMapping
+actionSet: Walking
+platform: PC
+bindings:
+  - action: Move
+    compositeInputs:
+      up: {device: Keyboard, input: Key.W}
+      down: {device: Keyboard, input: Key.S}
+      left: {device: Keyboard, input: Key.A}
+      right: {device: Keyboard, input: Key.D}
+  - action: Grab
+    inputs: [{device: Mouse, input: Mouse.LeftButton}]
+  - action: Drop
+    inputs: [{device: Keyboard, input: Key.R}]
+  - action: Jump
+    inputs: [{device: Keyboard, input: Key.Space}]
+  - action: Wave
+    inputs: [{device: Keyboard, input: Key.E}]
+",
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{follow::Follow, remap::Remaps, show::Controls as _};
-    use kepler_arena::{Arena, Input, Setup};
+    use crate::drive::Drive;
+    use crate::project::{Played, ProjectShow, Scripts};
+    use crate::show::{Controls as _, Show as _};
+    use kepler_project::Project;
     use kepler_replay::Game as _;
+    use kepler_runtime::Actions;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    /// The name that the tests keep their keys under.
+    const GAME: &str = "neutral";
 
     fn folder(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("kepler-menu-{name}-{}", std::process::id()))
+    }
+
+    fn neutral() -> Documents {
+        documents(&[TEST_DOCUMENTS])
     }
 
     fn press(menu: &mut Menu, key: &str) {
@@ -237,22 +301,51 @@ mod tests {
         menu.key(key, false);
     }
 
+    /// The runtime's neutral test project, with K bound to its action Push. Its block adds what
+    /// player 0 pushes to an offset at each tick, besides one.
+    fn project() -> Project {
+        let folder =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project");
+        let mut project =
+            kepler_project::load(&folder).unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let keys = "kind: InputMapping
+actionSet: Moving
+platform: PC
+bindings:
+  - action: Push
+    inputs: [{device: Keyboard, input: Key.K}]
+";
+        let report = check("keys.yaml", keys, Format::Yaml);
+        assert!(report.is_valid(), "{:?}", report.problems);
+        project.game.documents.extend(report.documents);
+        project
+    }
+
+    fn of(project: &Project) -> Documents {
+        Documents::read(&project.game.documents)
+    }
+
+    fn start(project: Project) -> Played {
+        let scripts: Scripts = Box::new(|| {
+            let script = kepler_script::Script::native(kepler_runtime_test_drift::SCRIPT)
+                .map_err(|e| e.to_string())?;
+            Ok(BTreeMap::from([("drift".to_owned(), (script, 1))]))
+        });
+        ProjectShow::new(project, scripts, 3).unwrap().start()
+    }
+
     #[test]
     fn the_menu_shows_the_actions_with_their_prompts() {
-        let menu = Menu::new();
+        let menu = Menu::new(neutral());
         assert_eq!(
             menu.lines(),
             [
                 "On Foot",
                 "> Move: [W] S A D",
-                "  Look: Mouse Left/Right Mouse Up/Down",
-                "  Fire Weapon: Left Click",
-                "  Aim Down Sights: Right Click",
-                "  Reload: R",
+                "  Grab Item: Left Click",
+                "  Drop: R",
                 "  Jump: Space",
-                "  Sprint: Left Shift",
-                "  Interact: E",
-                "  Cycle Weapon: Wheel",
+                "  Wave: E",
             ]
         );
     }
@@ -261,52 +354,40 @@ mod tests {
     fn a_key_changed_in_the_menu_moves_the_action_in_the_game() {
         let folder = folder("rebind");
         let store = || Store::in_folder(&folder, GAME, 0);
-        let mut menu = Menu::kept_in(store());
-        press(&mut menu, "Key.DownArrow");
-        press(&mut menu, "Key.DownArrow");
+        let project = project();
+        let mut menu = Menu::kept_in(of(&project), store());
+        assert_eq!(menu.lines()[1], "> Push: [K]");
         menu.key("Key.Enter", true);
-        assert_eq!(menu.lines()[3], "> Fire Weapon: [press a key]");
-        // The release of the Enter that opened it binds nothing, nor does a key: Fire is on the
-        // mouse.
+        assert_eq!(menu.lines()[1], "> Push: [press a key]");
+        // The release of the Enter that opened it binds nothing.
         menu.key("Key.Enter", false);
-        menu.key("Key.F", true);
-        menu.key("Mouse.MiddleButton", true);
-        assert_eq!(menu.lines()[3], "> Fire Weapon: [Middle Click]");
-        assert_eq!(menu.lines().last().unwrap(), "Fire Weapon: Middle Click");
+        menu.key("Key.L", true);
+        assert_eq!(menu.lines()[1], "> Push: [L]");
+        assert_eq!(menu.lines().last().unwrap(), "Push: L");
 
-        // Move's D goes to L, and the game, in the next run, walks with L.
-        press(&mut menu, "Key.UpArrow");
-        press(&mut menu, "Key.UpArrow");
-        for _ in 0..4 {
-            press(&mut menu, "Key.RightArrow");
-        }
-        press(&mut menu, "Key.Enter");
-        press(&mut menu, "Key.L");
-        assert_eq!(menu.lines()[1], "> Move: W S A [L]");
-        let setup = Setup::from_texts(&DOCUMENTS).unwrap();
-        let mut follow = Follow::with_remaps(&setup, Remaps::kept_in(&setup, store()));
-        assert_eq!(follow.key("Key.L", true), [Input::Move([1.0, 0.0])]);
-        assert_eq!(
-            follow.key("Mouse.MiddleButton", true),
-            [Input::Press("Fire".into())]
-        );
-        assert_eq!(follow.key("Mouse.LeftButton", true), []);
+        // The game, in the next run, pushes with L.
+        let mut drive = Drive::kept_in(&project, store());
+        assert_eq!(drive.key("Key.K", true), []);
+        let pushed = drive.key("Key.L", true);
+        assert_eq!(pushed[0].values["Push"], 1.0);
 
         // Kept for the next menu too, and R puts the keys of the game back.
-        let mut menu = Menu::kept_in(store());
-        assert_eq!(menu.lines()[1], "> Move: [W] S A L");
+        let mut menu = Menu::kept_in(of(&project), store());
+        assert_eq!(menu.lines()[1], "> Push: [L]");
         press(&mut menu, "Key.R");
-        assert_eq!(menu.lines()[1], "> Move: [W] S A D");
+        assert_eq!(menu.lines()[1], "> Push: [K]");
         assert_eq!(
             menu.lines().last().unwrap(),
-            "Move has the keys of the game again"
+            "Push has the keys of the game again"
         );
+        let mut drive = Drive::kept_in(&project, store());
+        assert_eq!(drive.key("Key.K", true)[0].values["Push"], 1.0);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn a_capture_cancels_times_out_unbinds_and_says_conflicts() {
-        let mut menu = Menu::new();
+        let mut menu = Menu::new(neutral());
         press(&mut menu, "Key.Enter");
         press(&mut menu, "Key.Escape");
         assert_eq!(menu.lines().last().unwrap(), "nothing changed");
@@ -318,109 +399,84 @@ mod tests {
         menu.wait(1.0);
         assert_eq!(menu.lines().last().unwrap(), "no key came, nothing changed");
 
-        // Reload on Space: Jump keeps it, and the menu says so.
-        for _ in 0..4 {
+        // Drop on Space: Jump keeps it, and the menu says so.
+        for _ in 0..2 {
             press(&mut menu, "Key.DownArrow");
         }
         press(&mut menu, "Key.Enter");
         press(&mut menu, "Key.Space");
-        assert_eq!(menu.lines()[5], "> Reload: [Space]");
+        assert_eq!(menu.lines()[3], "> Drop: [Space]");
         assert_eq!(
             menu.lines().last().unwrap(),
-            "Reload: Space, and Jump has Space too"
+            "Drop: Space, and Jump has Space too"
         );
 
         press(&mut menu, "Key.Backspace");
-        assert_eq!(menu.lines()[5], "> Reload: [-]");
-        assert_eq!(menu.lines().last().unwrap(), "Reload has no key there now");
-        assert_eq!(menu.controls().conflicts("OnFoot", "Jump"), []);
+        assert_eq!(menu.lines()[3], "> Drop: [-]");
+        assert_eq!(menu.lines().last().unwrap(), "Drop has no key there now");
+        assert_eq!(menu.controls().conflicts("Walking", "Jump"), []);
     }
 
     #[test]
     fn a_rebind_that_cant_be_kept_says_so() {
         let folder = folder("full");
-        let mut menu = Menu::kept_in(Store::in_folder(&folder, GAME, 0).limit(1));
-        for key in ["Key.DownArrow", "Key.DownArrow", "Key.Enter"] {
+        let mut menu = Menu::kept_in(neutral(), Store::in_folder(&folder, GAME, 0).limit(1));
+        for key in ["Key.DownArrow", "Key.Enter"] {
             press(&mut menu, key);
         }
         press(&mut menu, "Mouse.MiddleButton");
-        assert_eq!(menu.lines()[3], "> Fire Weapon: [Middle Click]");
+        assert_eq!(menu.lines()[2], "> Grab Item: [Middle Click]");
         let said = menu.lines().last().unwrap().clone();
         assert!(said.contains("over the limit of 1"), "{said}");
     }
 
-    /// The keys of a short fight with the documents' keys, by tick.
-    const FIGHT: [(u64, &str, bool); 6] = [
-        (3, "Mouse.LeftButton", true),
-        (4, "Mouse.LeftButton", false),
-        (5, "Key.D", true),
-        (60, "Key.W", true),
-        (90, "Key.D", false),
-        (120, "Key.W", false),
+    /// K down for a while, up, and down again, by tick.
+    const PUSHES: [(u64, &str, bool); 3] = [
+        (5, "Key.K", true),
+        (60, "Key.K", false),
+        (90, "Key.K", true),
     ];
 
-    /// What the game gets and the state hash of each tick, from these keys with these remaps.
-    fn fight(remaps: Remaps, keys: &[(u64, &str, bool)]) -> (Vec<Input>, Vec<u64>) {
-        let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let mut follow = Follow::with_remaps(&setup, remaps);
-        let mut arena = Arena::new(&setup, 7);
+    /// What the game gets and the state hash of each tick, from these keys with these controls.
+    fn run(mut drive: Drive, keys: &[(u64, &str, bool)]) -> (Vec<Actions>, Vec<u64>) {
+        let mut played = start(project());
         let (mut journal, mut hashes) = (vec![], vec![]);
-        for tick in 0..180 {
+        for tick in 0..120 {
             for (_, key, down) in keys.iter().filter(|(at, ..)| *at == tick) {
-                for input in follow.key(key, *down) {
-                    arena.input(&input).unwrap();
+                for input in drive.key(key, *down) {
+                    played.input(&input).unwrap();
                     journal.push(input);
                 }
             }
-            arena.tick().unwrap();
-            hashes.push(arena.world().hash().unwrap());
+            played.tick().unwrap();
+            hashes.push(played.world().hash().unwrap());
         }
         (journal, hashes)
     }
 
     #[test]
     fn a_replay_is_the_same_whatever_the_keys_of_the_player() {
-        let setup = Setup::from_texts(&DOCUMENTS).unwrap();
-        let (journal, hashes) = fight(Remaps::new(&setup), &FIGHT);
-        assert!(
-            journal.contains(&Input::Press("Fire".into())),
-            "{journal:?}"
-        );
+        let project = project();
+        let (journal, hashes) = run(Drive::new(&project), &PUSHES);
+        assert_eq!(journal.len(), 3, "{journal:?}");
 
-        // The same fight with other keys, changed in the menu.
+        // The same run with another key, changed in the menu.
         let folder = folder("replay");
         let store = || Store::in_folder(&folder, GAME, 0);
-        let mut menu = Menu::kept_in(store());
-        let fire = [
-            "Key.DownArrow",
-            "Key.DownArrow",
-            "Key.Enter",
-            "Mouse.RightButton",
-        ];
-        for key in fire {
+        let mut menu = Menu::kept_in(of(&project), store());
+        for key in ["Key.Enter", "Key.Numpad8"] {
             press(&mut menu, key);
         }
-        for key in ["Key.UpArrow", "Key.UpArrow", "Key.Enter", "Key.Numpad8"] {
-            press(&mut menu, key);
-        }
-        assert_eq!(menu.lines()[3], "  Fire Weapon: Right Click");
-        assert_eq!(menu.lines()[1], "> Move: [Num 8] S A D");
-        let other: Vec<_> = FIGHT
+        assert_eq!(menu.lines()[1], "> Push: [Num 8]");
+        let other: Vec<_> = PUSHES
             .iter()
-            .map(|(tick, key, down)| {
-                let key = match *key {
-                    "Mouse.LeftButton" => "Mouse.RightButton",
-                    "Key.W" => "Key.Numpad8",
-                    key => key,
-                };
-                (*tick, key, *down)
-            })
+            .map(|(tick, _, down)| (*tick, "Key.Numpad8", *down))
             .collect();
-        let rebound = fight(Remaps::kept_in(&setup, store()), &other);
+        let rebound = run(Drive::kept_in(&project, store()), &other);
         assert_eq!(rebound, (journal, hashes.clone()));
 
-        // The old keys with the new bindings are another fight: the test can tell.
-        let (_, old) = fight(Remaps::kept_in(&setup, store()), &FIGHT);
+        // The old key with the new binding is another run: the test can tell.
+        let (_, old) = run(Drive::kept_in(&project, store()), &PUSHES);
         let same = old.iter().zip(&hashes).filter(|(a, b)| a == b).count();
         assert!(same < hashes.len() / 2, "{same} of {}", hashes.len());
         std::fs::remove_dir_all(folder).unwrap();
