@@ -30,6 +30,9 @@ const DATA: &str = "project";
 /// Where the new data waits until the new player is built: an earlier player and its data stay
 /// together until both can be replaced.
 const STAGED: &str = "project.next";
+/// The file name of the installed player, so that a rebuild finds it after the project's name
+/// changed. A crate name holds no `.`, so no player takes this name.
+const PLAYER: &str = "player.txt";
 
 pub fn run(mut args: Parser) -> ExitCode {
     exit(parse(&mut args).and_then(build), "build")
@@ -112,25 +115,60 @@ fn build(options: Options) -> Result<u8, Failure> {
 }
 
 /// Puts the staged data in place, with the player cargo `built`. Without one, an earlier player
-/// goes: it was linked for the data it replaced, and would run its old systems on the new.
+/// goes: it was linked for the data it replaced, and would run its old systems on the new. The new
+/// player is staged before the earlier pair goes, so a failed copy leaves that pair as it was.
 fn install(out: &Path, name: &str, built: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-    let player = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    match std::fs::remove_file(&player) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&player, e)),
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let player = out.join(&file);
+    let staged = out.join(STAGED);
+    let staged_player = out.join(format!("{file}.next"));
+    if let Some(built) = built
+        && let Err(e) = std::fs::copy(built, &staged_player)
+    {
+        let _ = std::fs::remove_file(&staged_player);
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(failed(built, e));
+    }
+    // The earlier player may have had another name: the project's name changed since.
+    let record = out.join(PLAYER);
+    let earlier = std::fs::read_to_string(&record)
+        .ok()
+        .filter(|earlier| player_file(earlier));
+    for old in earlier.iter().map(|e| out.join(e)).chain([player.clone()]) {
+        match std::fs::remove_file(&old) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&old, e)),
+            _ => {}
+        }
+    }
+    match std::fs::remove_file(&record) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&record, e)),
         _ => {}
     }
     let data = out.join(DATA);
     if data.exists() {
         std::fs::remove_dir_all(&data).map_err(|e| failed(&data, e))?;
     }
-    let staged = out.join(STAGED);
     std::fs::rename(&staged, &data).map_err(|e| failed(&staged, e))?;
-    let Some(built) = built else {
+    if built.is_none() {
         return Ok(None);
-    };
-    std::fs::copy(built, &player).map_err(|e| failed(built, e))?;
+    }
+    std::fs::rename(&staged_player, &player).map_err(|e| failed(&staged_player, e))?;
+    std::fs::write(&record, &file).map_err(|e| failed(&record, e))?;
     Ok(Some(player))
+}
+
+/// Whether `file`, read from the record of an earlier build, names a player beside it: a crate
+/// name, never a path or one of the crate's own files.
+fn player_file(file: &str) -> bool {
+    let name = file
+        .strip_suffix(std::env::consts::EXE_SUFFIX)
+        .unwrap_or(file);
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && ![DATA, "src", "target"].contains(&name)
 }
 
 /// A block whose systems the player links: its name in the project, and its script crate.
@@ -377,12 +415,19 @@ fn copy_data(from: &Path, to: &Path, skip: &Path) -> Result<(), String> {
     if to.exists() {
         std::fs::remove_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
-    copy_all(&root, to, &skip, &root)
+    copy_all(&root, to, &skip, &root, &mut vec![root.clone()])
 }
 
 /// Copies `from` to `to`. A link is copied as what it names, which must be in `root`: the
-/// export ships the project, never a file beside it.
-fn copy_all(from: &Path, to: &Path, skip: &Path, root: &Path) -> Result<(), String> {
+/// export ships the project, never a file beside it. `copying` holds the real folders being
+/// copied, `from` last: a link back to one of them is a loop, even through sibling folders.
+fn copy_all(
+    from: &Path,
+    to: &Path,
+    skip: &Path,
+    root: &Path,
+    copying: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     std::fs::create_dir_all(to).map_err(|e| failed(to, e))?;
     let mut entries: Vec<_> = std::fs::read_dir(from)
@@ -414,13 +459,15 @@ fn copy_all(from: &Path, to: &Path, skip: &Path, root: &Path) -> Result<(), Stri
             if std::fs::canonicalize(&real).is_ok_and(|p| p == skip) {
                 continue;
             }
-            if kind.is_symlink() && from.starts_with(&real) {
+            if kind.is_symlink() && (from.starts_with(&real) || copying.contains(&real)) {
                 return Err(format!(
-                    "{}: links to a folder that holds it",
+                    "{}: links to a folder that holds it, a loop",
                     path.display()
                 ));
             }
-            copy_all(&real, &to.join(&name), skip, root)?;
+            copying.push(real.clone());
+            copy_all(&real, &to.join(&name), skip, root, copying)?;
+            copying.pop();
         } else {
             std::fs::copy(&real, to.join(&name)).map_err(|e| failed(&path, e))?;
         }
@@ -753,6 +800,129 @@ mod tests {
                 .flatten()
                 .all(|e| e.file_name() != "key" && e.file_name() != "secrets")
         );
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A fake cargo in `scratch` that says it built the program `name` from `built`.
+    #[cfg(unix)]
+    fn cargo_for(scratch: &Path, name: &str, built: &Path) -> PathBuf {
+        fake_cargo(
+            scratch,
+            &format!(
+                r#"echo '{{"reason":"compiler-artifact","target":{{"name":"{name}"}},"executable":"{}"}}'"#,
+                built.display()
+            ),
+        )
+    }
+
+    /// The player of an earlier build goes also when the project took another name since, with
+    /// or without a new player.
+    #[cfg(unix)]
+    #[test]
+    fn a_renamed_project_takes_its_earlier_player_away() {
+        let project = neutral("renamed");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        let built = scratch.join("elsewhere/player");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, "a player").unwrap();
+        let compiled = |name: &str| {
+            build(Options {
+                project: Some(project.clone()),
+                out: Some(out.clone()),
+                cargo: Some(cargo_for(&scratch, name, &built)),
+                ..Options::default()
+            })
+            .ok()
+        };
+        let rename = |from: &str, to: &str| {
+            let manifest = project.join("project.toml");
+            let text = std::fs::read_to_string(&manifest).unwrap();
+            let text = text.replace(&format!("name = \"{from}\""), &format!("name = \"{to}\""));
+            std::fs::write(&manifest, text).unwrap();
+        };
+        assert_eq!(compiled("drift-field"), Some(DONE));
+        assert!(out.join("drift-field").is_file());
+
+        rename("drift-field", "Alpha");
+        assert_eq!(compiled("alpha"), Some(DONE));
+        assert!(!out.join("drift-field").exists());
+        assert!(out.join("alpha").is_file());
+
+        rename("Alpha", "Beta");
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        assert!(!out.join("alpha").exists());
+        assert!(!out.join("beta").exists());
+        assert!(!out.join(PLAYER).exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A player that can't be copied leaves the earlier player beside its own data.
+    #[test]
+    fn a_failed_copy_keeps_the_earlier_player() {
+        let scratch =
+            std::env::temp_dir().join(format!("kepler-build-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let out = scratch.join("out");
+        std::fs::create_dir_all(out.join(DATA)).unwrap();
+        std::fs::write(out.join(DATA).join("old"), "").unwrap();
+        let player = out.join(format!("game{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&player, "the old player").unwrap();
+        std::fs::create_dir_all(out.join(STAGED)).unwrap();
+
+        let said = install(&out, "game", Some(&scratch.join("missing"))).unwrap_err();
+        assert!(said.contains("missing"), "{said}");
+        assert_eq!(std::fs::read_to_string(&player).unwrap(), "the old player");
+        assert!(out.join(DATA).join("old").exists());
+        assert!(!out.join(STAGED).exists());
+        let names: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A record that names a path, not a player, is never followed.
+    #[test]
+    fn the_record_names_only_a_player() {
+        assert!(player_file("alpha"));
+        assert!(player_file(&format!(
+            "a-b_c{}",
+            std::env::consts::EXE_SUFFIX
+        )));
+        for wrong in [
+            "",
+            "../alpha",
+            "/etc/passwd",
+            "a/b",
+            DATA,
+            "src",
+            "target",
+            "a.b",
+        ] {
+            assert!(!player_file(wrong), "{wrong}");
+        }
+    }
+
+    /// Two folders that link to each other are a loop too: the build stops instead of copying
+    /// them without end.
+    #[cfg(unix)]
+    #[test]
+    fn links_between_sibling_folders_are_a_loop() {
+        use std::os::unix::fs::symlink;
+        let project = neutral("siblings");
+        let scratch = project.parent().unwrap().to_owned();
+        std::fs::create_dir_all(project.join("a")).unwrap();
+        std::fs::create_dir_all(project.join("b")).unwrap();
+        symlink(project.join("b"), project.join("a/link")).unwrap();
+        symlink(project.join("a"), project.join("b/link")).unwrap();
+        let Err(Failure(code, said)) = no_compile(&project, &scratch.join("out")) else {
+            panic!("copied a loop");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.contains("a loop"), "{said}");
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
