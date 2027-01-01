@@ -17,7 +17,6 @@ systems = ["Drift"]
 name = "pilot"
 seats = 1
 sets = ["Moving"]
-controls = ["thing-1"]
 
 [[roles]]
 name = "helper"
