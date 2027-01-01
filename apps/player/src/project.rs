@@ -96,7 +96,8 @@ impl ProjectShow {
         }
     }
 
-    /// The instances that the first role controls, which the camera follows.
+    /// Whether the first role controls this instance. Of those, the camera follows only the
+    /// first that [`see`](Show::see) draws.
     fn is_focus(&self, instance: &str) -> bool {
         self.project
             .roles
@@ -129,6 +130,9 @@ impl Show for ProjectShow {
     fn see(&mut self, runtime: &Runtime) -> Vec<Seen> {
         let physics = runtime.world().part::<Physics>(Physics::NAME);
         let mut seen = vec![];
+        // A role may control several bodies, and the camera follows one: the first in the
+        // project's order, as `Player` picks the first seen focus.
+        let mut focused = false;
         for body in &self.project.bodies {
             let Some(entity) = runtime.entity(&body.placement) else {
                 continue;
@@ -136,7 +140,8 @@ impl Show for ProjectShow {
             let Some(at) = physics.transform(entity) else {
                 continue;
             };
-            let focus = self.is_focus(&body.placement);
+            let focus = !focused && self.is_focus(&body.placement);
+            focused |= focus;
             let color = match (focus, body.motion) {
                 (true, _) => FOCUS,
                 (false, Motion::Static) => STILL,
@@ -325,6 +330,25 @@ mod tests {
         let pushed = runtime.entity("thing-2").unwrap();
         let pushed = seen.iter().find(|s| s.key.0 == pushed).unwrap();
         assert_eq!(pushed.thing.color, MOVING);
+    }
+
+    /// A role that controls two bodies gives the camera one focus: the first body of the project.
+    #[test]
+    fn one_focus_when_a_role_controls_two_bodies() {
+        let mut show = show(false);
+        show.project.roles[0].controls.push("thing-2".into());
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let focus: Vec<_> = seen
+            .iter()
+            .filter(|s| s.is_focus)
+            .map(|s| s.key.0)
+            .collect();
+        assert_eq!(focus, [runtime.entity("thing-1").unwrap()]);
+        let second = runtime.entity("thing-2").unwrap();
+        let second = seen.iter().find(|s| s.key.0 == second).unwrap();
+        assert_eq!(second.thing.color, MOVING);
     }
 
     /// Each start is the same game at tick 0.
