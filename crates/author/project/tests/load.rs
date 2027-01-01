@@ -1,8 +1,8 @@
 //! The neutral example project loads, and each broken copy of it is refused with its file and field.
 
 use kepler_project::{
-    Axis, Body, Control, Drawn, Figure, Motion, Problem, Project, Role, Shape, Step, SystemRef,
-    figure_of, load,
+    Axis, Body, Control, Drawn, Figure, MAX_BODIES, Motion, Problem, Project, Role, Shape, Step,
+    SystemRef, figure_of, load,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -894,6 +894,48 @@ fn bodies_name_a_placement_and_sizes_of_their_shape() {
             "project.toml: bodies[1].half: is missing for this shape",
             "project.toml: bodies[1].radius: isn't a size of this shape",
         ]
+    );
+}
+
+/// A body needs one placement to start from: one with a position, in one scene.
+#[test]
+fn a_body_names_one_placement_with_a_position() {
+    let in_scene = |name: &str, change: &dyn Fn(String) -> String| {
+        shown(&broken(name, |root| {
+            let path = root.join("entities/mover.yaml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, change(text)).unwrap();
+        }))
+    };
+    assert_eq!(
+        in_scene("body-no-position", &|text| {
+            assert!(text.contains("    position: [0, 0, 0]\n"));
+            text.replace("    position: [0, 0, 0]\n", "")
+        }),
+        ["project.toml: bodies[0].placement: mover-1 has no position"]
+    );
+    assert_eq!(
+        in_scene("body-two-scenes", &|text| {
+            let scene = text[text.find("kind: Scene").unwrap()..].replace("Field", "Other");
+            format!("{text}\n---\n{scene}")
+        }),
+        ["project.toml: bodies[0].placement: mover-1 is in more than one scene"]
+    );
+}
+
+#[test]
+fn a_project_has_at_most_so_many_bodies() {
+    let problems = broken("body-many", |root| {
+        let path = root.join("project.toml");
+        let body = "[[bodies]]\nplacement=\"mover-1\"\nshape=\"sphere\"\nmotion=\"static\"\n";
+        let text = fs::read_to_string(&path).unwrap() + "\n" + &body.repeat(MAX_BODIES);
+        fs::write(path, text).unwrap();
+    });
+    assert_eq!(
+        shown(&problems),
+        [format!(
+            "project.toml: bodies: has more than {MAX_BODIES} bodies"
+        )]
     );
 }
 
