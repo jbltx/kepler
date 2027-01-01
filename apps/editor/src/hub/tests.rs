@@ -15,12 +15,12 @@ use super::{
 };
 use kepler_hub::{Access, Client, Found, Limits, Server};
 use kepler_protocol::{
-    AgentId, ContentHash, Data, Document, Path, Pattern, ReplayId, Revision, Seed, Sequence,
-    SessionId, StateHash, Text, VERSION, WorkspaceId,
-    edit::{Change, ChangedBy, Edit, Outcome},
+    AgentId, ContentHash, Data, DecisionId, Document, GameId, Path, Pattern, ReplayId, Revision,
+    Seed, Sequence, SessionId, StateHash, TaskId, Text, ThreadId, VERSION, WorkspaceId,
+    edit::{Change, ChangedBy, Edit, Outcome, Problem},
     hub::{
-        Author, Clash, Entry, Event, Link as Evidence, NoResult, Recipient, Reply, Request, Role,
-        Stopped, TaskState, Untrusted,
+        Asked, Author, Clash, Code, Entry, Event, Game, Link as Evidence, NoResult, Recipient,
+        Reply, Request, Role, Stopped, TaskState, Tool, Untrusted,
     },
     playtest::Failure,
 };
@@ -460,6 +460,174 @@ fn a_stopped_submit_blames_a_playtest_only_if_one_failed() {
             None
         )
     );
+}
+
+#[test]
+fn every_event_has_its_own_words() {
+    let said = news_line(Event::Said {
+        thread: ThreadId("t1".into()),
+        to: Recipient::Documents(Pattern::parse("abilities/**").unwrap()),
+        message: Untrusted {
+            untrusted_text: "look at this".into(),
+        },
+        links: vec![
+            Evidence::Replay {
+                replay: ReplayId("r1".into()),
+                tick: 5,
+            },
+            // The editor opens no thread yet, so the line has no link for it.
+            Evidence::Thread {
+                thread: ThreadId("t1".into()),
+            },
+        ],
+    });
+    assert_eq!(said.what, "to whoever works on abilities/**");
+    assert_eq!(said.quote.as_deref(), Some("look at this"));
+    assert_eq!(
+        said.targets,
+        [Target::Replay {
+            replay: ReplayId("r1".into()),
+            tick: 5
+        }]
+    );
+    assert_eq!(
+        news_line(Event::Said {
+            thread: ThreadId("t1".into()),
+            to: Recipient::Agent(AgentId("mia".into())),
+            message: Untrusted {
+                untrusted_text: "hi".into(),
+            },
+            links: vec![],
+        })
+        .what,
+        "to mia"
+    );
+
+    let outside = news_line(Event::ChangedOutside {
+        revision: Revision(4),
+        paths: vec![
+            path(&format!("{SPARK}#/damage")).into(),
+            path(&format!("{SPARK}#/name")).into(),
+        ],
+    });
+    assert_eq!(outside.what, "files changed without the hub, revision 4");
+    let spark = Target::Document(document(SPARK));
+    assert_eq!(spark.label(), SPARK);
+    assert_eq!(outside.targets, std::slice::from_ref(&spark));
+
+    let task = |state| {
+        news_line(Event::TaskUpdated {
+            task: TaskId("k1".into()),
+            state,
+        })
+        .what
+    };
+    assert_eq!(task(TaskState::Open), "opened a task again");
+    assert_eq!(task(TaskState::Done), "finished a task");
+    assert_eq!(task(TaskState::Dropped), "dropped a task");
+
+    let why = |text: &str| Untrusted {
+        untrusted_text: text.into(),
+    };
+    let decided = news_line(Event::Decided {
+        decision: DecisionId("d1".into()),
+        title: why("sparks stay small"),
+        why: why("they are many"),
+    });
+    assert_eq!(
+        (decided.what.as_str(), decided.quote.as_deref()),
+        ("decided", Some("sparks stay small"))
+    );
+    let withdrawn = news_line(Event::Withdrawn {
+        decision: DecisionId("d1".into()),
+        why: why("they grew"),
+    });
+    assert_eq!(
+        (withdrawn.what.as_str(), withdrawn.quote.as_deref()),
+        ("withdrew a decision", Some("they grew"))
+    );
+
+    let broken = news_line(Event::Broken {
+        thread: ThreadId("t2".into()),
+        revisions: vec![Revision(5), Revision(6)],
+        problems: vec![Problem {
+            path: path(&format!("{SPARK}#/damage")),
+            message: "too big".into(),
+        }],
+        replay: Some(ReplayId("r2".into())),
+    });
+    assert!(broken.bad);
+    assert_eq!(
+        broken.what,
+        "revisions 5, 6 are valid alone and broken together: too big"
+    );
+    assert_eq!(
+        broken.targets,
+        [
+            spark,
+            Target::Replay {
+                replay: ReplayId("r2".into()),
+                tick: 0
+            }
+        ]
+    );
+
+    let refused = news_line(Event::Refused {
+        request: Asked::Read,
+        code: Some(Code::NotFound),
+        path: Some(path(FROST).into()),
+    });
+    assert_eq!(refused.what, "a call was refused");
+    assert_eq!(refused.targets, [Target::Document(document(FROST))]);
+    assert_eq!(
+        news_line(Event::TurnedDown {
+            tool: Tool::Edit,
+            code: Code::NotAllowed,
+        })
+        .what,
+        "a call was refused"
+    );
+
+    let game = Game {
+        id: GameId("g1".into()),
+        scene: "yard".into(),
+        build: ContentHash([1; 32]),
+        content: ContentHash([2; 32]),
+        seed: Seed(1),
+        tick: 0,
+        hash: StateHash(7),
+        players: 2,
+        paused: false,
+        replay: ReplayId("r3".into()),
+    };
+    assert_eq!(
+        news_line(Event::GameStarted { game }).what,
+        "started g1 on yard"
+    );
+    assert_eq!(
+        news_line(Event::GameEnded {
+            game: GameId("g1".into())
+        })
+        .what,
+        "ended g1"
+    );
+}
+
+#[test]
+fn the_news_forgets_the_oldest_lines() {
+    let mut desk = Desk::new();
+    let entries = (0..1001)
+        .map(|n| Entry {
+            sequence: Sequence(n),
+            time: 0,
+            by: None,
+            event: Event::Closed,
+        })
+        .collect();
+    desk.hear(Heard::Entries(entries));
+    assert_eq!(desk.news.lines().len(), 1000);
+    let first = desk.news.lines().next().unwrap();
+    assert_eq!((first.sequence, first.by.as_ref()), (Sequence(1), None));
 }
 
 #[test]
