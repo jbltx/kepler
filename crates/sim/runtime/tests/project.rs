@@ -173,6 +173,32 @@ fn the_header_names_the_project_and_its_scripts() {
     assert_ne!(runtime.header().content, renamed.header().content);
 }
 
+/// The bodies live in `project.toml`, not in a document. A replay must still refuse a project whose
+/// bodies differ.
+#[test]
+fn the_header_holds_the_bodies() {
+    let (project, runtime) = native();
+    let header = |project: &Project| start(project).header().content;
+    let changed = |index: usize, change: fn(&mut kepler_project::Body)| {
+        let mut other = project.clone();
+        change(&mut other.bodies[index]);
+        header(&other)
+    };
+    // The box, pushed sideways, and the floor.
+    for other in [
+        changed(1, |body| body.velocity[0] += 1.0),
+        changed(1, |body| {
+            body.shape = kepler_project::Shape::Sphere { radius: 0.75 };
+        }),
+        changed(2, |body| body.motion = kepler_project::Motion::Dynamic),
+    ] {
+        assert_ne!(runtime.header().content, other);
+    }
+    let mut swapped = project.clone();
+    swapped.bodies.swap(0, 1);
+    assert_ne!(runtime.header().content, header(&swapped));
+}
+
 #[test]
 fn pads_give_each_player_actions_and_junk_counts_as_nothing() {
     let (_, mut runtime) = native();

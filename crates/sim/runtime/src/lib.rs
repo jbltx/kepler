@@ -32,7 +32,7 @@ use std::sync::Arc;
 use kepler_content::{Document, Kind, Value};
 use kepler_ecs::{Entity, Resource, Schedule, World};
 use kepler_math::Pcg32;
-use kepler_project::{Project, Step as Planned};
+use kepler_project::{Body, Motion, Project, Shape, Step as Planned};
 use kepler_replay::{Game, Header};
 use kepler_rollback::Pads;
 use kepler_script::{Access, Script, SystemHost, Table, Values};
@@ -302,7 +302,7 @@ impl Runtime {
             regions,
             instances,
             actions: input_actions(&project.game.documents),
-            content: content_hash(&project.name, &project.game.documents),
+            content: content_hash(&project.name, &project.game.documents, &project.bodies),
             scripts_hash: if scripts_bytes.is_empty() {
                 0
             } else {
@@ -508,15 +508,50 @@ pub(crate) fn set_actions<'a>(documents: &'a [Document], set: &str) -> Vec<&'a s
 }
 
 /// Every value of the documents counts, also a description. Comments, the order of keys and how
-/// the documents are spread over files don't.
-fn content_hash(name: &str, documents: &[Document]) -> u64 {
+/// the documents are spread over files don't. The bodies count too, in their order: they live in
+/// `project.toml`, not in a document, and change the world as much.
+fn content_hash(name: &str, documents: &[Document], bodies: &[Body]) -> u64 {
     let mut bytes = vec![];
     write_text(name, &mut bytes);
     for document in documents {
         write_text(document.kind.name(), &mut bytes);
         write(&document.value, &mut bytes);
     }
+    write_text("bodies", &mut bytes);
+    bytes.extend((bodies.len() as u64).to_le_bytes());
+    for body in bodies {
+        write_body(body, &mut bytes);
+    }
     xxh3_64(&bytes)
+}
+
+fn write_body(body: &Body, to: &mut Vec<u8>) {
+    let numbers = |numbers: &[f64], to: &mut Vec<u8>| {
+        for number in numbers {
+            // Adding zero turns -0 into 0, which is equal to it.
+            to.extend((number + 0.0).to_bits().to_le_bytes());
+        }
+    };
+    write_text(&body.placement, to);
+    match body.shape {
+        Shape::Sphere { radius } => {
+            to.push(0);
+            numbers(&[radius], to);
+        }
+        Shape::Box { half } => {
+            to.push(1);
+            numbers(&half, to);
+        }
+        Shape::Capsule { length, radius } => {
+            to.push(2);
+            numbers(&[length, radius], to);
+        }
+    }
+    to.push(match body.motion {
+        Motion::Static => 0,
+        Motion::Dynamic => 1,
+    });
+    numbers(&body.velocity, to);
 }
 
 /// Writes a value in the one form that all equal values share.
