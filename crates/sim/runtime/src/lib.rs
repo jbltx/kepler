@@ -22,7 +22,9 @@
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - Before UGAS ticks, a player's input actions activate the abilities granted with their
-//!   `inputId` on the entity of the placement with that player's `playerIndex` (UGAS §11.9): at the
+//!   `inputId` on the entities that the player's role `controls`, as [`Runtime::seat`] gave it. In a
+//!   project where no role `controls` anything, on the entity of the placement with that player's
+//!   `playerIndex` (UGAS §11.9). An action activates them at the
 //!   press of an `OnPressed` action, the release of an `OnReleased` one, and at each tick that a
 //!   `WhileHeld` one is on. An action is on while its value isn't 0.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
@@ -152,6 +154,16 @@ impl Resource for On {
     const NAME: &str = "runtime.on";
 }
 
+/// The role of each player, by [`Runtime::seat`]: `None` for one who holds none. In the world, so
+/// that a snapshot and a rollback keep who controls what. Only in a world where a role `controls`
+/// an entity.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Seated(Vec<Option<String>>);
+
+impl Resource for Seated {
+    const NAME: &str = "runtime.seated";
+}
+
 /// When an action activates the abilities granted with it: its `triggerBehavior` (UGAS §11.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trigger {
@@ -249,8 +261,13 @@ pub struct Runtime {
     actions: BTreeSet<String>,
     /// How each action triggers abilities, by its name.
     triggers: BTreeMap<String, Trigger>,
-    /// The entity that each player controls: the first placement with their `playerIndex`.
+    /// The entity that each player controls: the first placement with their `playerIndex`. Only
+    /// when no role `controls` anything.
     controlled: BTreeMap<u32, Entity>,
+    /// The entities that each role controls, in the order of the placements, by the role's name.
+    roles: BTreeMap<String, Vec<Entity>>,
+    /// Whether some role `controls` an entity: then input goes by role, never by `playerIndex`.
+    by_role: bool,
     content: u64,
     scripts_hash: u64,
     seed: u64,
@@ -329,6 +346,11 @@ impl Runtime {
         let mut entities = Vec::new();
         let mut instances = BTreeMap::new();
         let mut controlled = BTreeMap::new();
+        let mut roles: BTreeMap<String, Vec<Entity>> = project
+            .roles
+            .iter()
+            .map(|role| (role.name.clone(), Vec::new()))
+            .collect();
         for scene in &project.game.scenes {
             for placement in &scene.placements {
                 let entity = world.spawn();
@@ -342,6 +364,16 @@ impl Runtime {
                 if let Some(player) = placement.player {
                     controlled.entry(player).or_insert(entity);
                 }
+                for role in &project.roles {
+                    let named = |name: &String| {
+                        placement.instance.as_ref() == Some(name) || placement.controller == *name
+                    };
+                    if role.controls.iter().any(named)
+                        && let Some(entities) = roles.get_mut(&role.name)
+                    {
+                        entities.push(entity);
+                    }
+                }
             }
         }
         // UGAS §18.3: the regions, then the placements, then who is inside.
@@ -349,7 +381,14 @@ impl Runtime {
         scene::regions(&mut world, &regions);
         world.set_resource(Pending::default());
         world.set_resource(Stream(Pcg32::new(seed, 2)));
-        if !controlled.is_empty() {
+        let by_role = roles.values().any(|entities| !entities.is_empty());
+        if by_role {
+            controlled.clear();
+        }
+        if by_role {
+            world.set_resource(Seated::default());
+        }
+        if by_role || !controlled.is_empty() {
             world.set_resource(On::default());
         }
         // Each part that a system declares, once, before the first tick. All are checked first,
@@ -399,6 +438,8 @@ impl Runtime {
             actions: input_actions(&project.game.documents),
             triggers: triggers(&project.game.documents),
             controlled,
+            roles,
+            by_role,
             content: content_hash(&project.name, &project.game.documents, &project.bodies),
             scripts_hash: if scripts_bytes.is_empty() {
                 0
@@ -474,11 +515,57 @@ impl Runtime {
             .collect()
     }
 
+    /// Gives `player` the role named `role`, or none, in the world: their input actions then
+    /// activate abilities on the entities that the role `controls`. A server calls it as
+    /// [`Seats::join`] gives roles. Returns `false`, and changes nothing, for a player who can't play
+    /// or a role the project lacks.
+    pub fn seat(&mut self, player: u32, role: Option<&str>) -> bool {
+        let Some(index) = usize::try_from(player)
+            .ok()
+            .filter(|_| player < MAX_PLAYERS)
+        else {
+            return false;
+        };
+        if role.is_some_and(|role| !self.roles.contains_key(role)) {
+            return false;
+        }
+        if !self.by_role {
+            // Input goes by `playerIndex`: a role changes nothing that the world holds.
+            return true;
+        }
+        let mut seated = self.world.resource_mut::<Seated>();
+        if seated.0.len() <= index {
+            seated.0.resize(index + 1, None);
+        }
+        seated.0[index] = role.map(str::to_owned);
+        true
+    }
+
+    /// The entities whose abilities the input of `player` activates.
+    fn controlled_by(&self, player: usize) -> Vec<Entity> {
+        if !self.by_role {
+            return u32::try_from(player)
+                .ok()
+                .and_then(|player| self.controlled.get(&player))
+                .into_iter()
+                .copied()
+                .collect();
+        }
+        let seated = self.world.resource::<Seated>();
+        seated
+            .0
+            .get(player)
+            .and_then(Option::as_ref)
+            .and_then(|role| self.roles.get(role))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Activates the abilities that the actions of this tick trigger, for each player in order, and
     /// each action by name. Every grant of the action is tried, as UGAS §11.9 says: one that fails
     /// its checks says so in the events of UGAS, like any other activation.
     fn trigger_abilities(&mut self) {
-        if self.controlled.is_empty() {
+        if !self.by_role && self.controlled.is_empty() {
             return;
         }
         let pending = self.world.resource::<Pending>().0.clone();
@@ -495,10 +582,7 @@ impl Runtime {
                 .map(|(name, _)| name.clone())
                 .collect();
             let was = before.get(player).unwrap_or(&none);
-            let entity = u32::try_from(player)
-                .ok()
-                .and_then(|player| self.controlled.get(&player));
-            if let Some(&entity) = entity {
+            for entity in self.controlled_by(player) {
                 for name in on.union(was) {
                     let trigger = self.triggers.get(name).copied().unwrap_or(Trigger::Never);
                     if trigger.fires(was.contains(name), on.contains(name)) {

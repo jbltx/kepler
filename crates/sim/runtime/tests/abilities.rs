@@ -1,11 +1,12 @@
 //! Runs the neutral project in `tests/abilities`: the input actions of player 0 activate the
-//! abilities granted with them on the entity with their `playerIndex`, and on no other.
+//! abilities granted with them on the entity with their `playerIndex`, and on no other. Where a
+//! role `controls` an entity, input goes by the role that a player holds instead.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kepler_cook::{Cook, Store};
-use kepler_project::{Project, Step};
+use kepler_project::{Project, Role, Step};
 use kepler_replay::{Game, Recorder, play};
 use kepler_runtime::{Actions, Runtime};
 use kepler_script::{Engine, Script};
@@ -175,4 +176,79 @@ fn abilities_bound_to_input_give_the_same_hashes_with_a_wasm_block() {
     assert!(wasm.take_failures().is_empty());
     assert_eq!(counts(&wasm, "mine"), [0.0, 3.0, 4.0, 2.0]);
     assert_eq!(hashes, run(&mut native(&project)));
+}
+
+/// The abilities project where a role `controls` the entity `mine`, which has no `playerIndex`,
+/// and `free` has the `playerIndex` of player 0: the role wins.
+fn by_role() -> Project {
+    let mut project = project();
+    for placement in &mut project.game.scenes[0].placements {
+        placement.player = match placement.instance.as_deref() {
+            Some("free") => Some(0),
+            _ => None,
+        };
+    }
+    project.roles = vec![
+        Role {
+            name: "pilot".into(),
+            seats: Some(1),
+            people: true,
+            agents: true,
+            sets: vec![],
+            actions: vec!["Zap".into()],
+            controls: vec!["mine".into()],
+        },
+        Role {
+            name: "watcher".into(),
+            seats: None,
+            people: true,
+            agents: true,
+            sets: vec![],
+            actions: vec![],
+            controls: vec![],
+        },
+    ];
+    project
+}
+
+#[test]
+fn input_goes_to_the_entities_of_the_role_a_player_holds() {
+    let mut runtime = native(&by_role());
+    assert!(!runtime.seat(0, Some("nobody")));
+    assert!(!runtime.seat(kepler_runtime::MAX_PLAYERS, Some("pilot")));
+    // Without a seat, player 0 controls nothing, whatever the `playerIndex` of `free` says.
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(counts(&runtime, "mine"), [3.0, 0.0, 0.0, 0.0]);
+    assert_eq!(counts(&runtime, "free"), [3.0, 0.0, 0.0, 0.0]);
+    assert!(runtime.seat(0, Some("pilot")));
+    assert!(runtime.seat(1, Some("watcher")));
+    runtime.tick().unwrap();
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.input(&press(1, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
+    assert_eq!(counts(&runtime, "free"), [3.0, 0.0, 0.0, 0.0]);
+    // A player who leaves the role controls nothing again.
+    for _ in 0..10 {
+        runtime.tick().unwrap();
+    }
+    assert!(runtime.seat(0, None));
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
+}
+
+/// Who holds a role is state of the world: a snapshot restores it.
+#[test]
+fn a_snapshot_keeps_the_seats() {
+    let project = by_role();
+    let mut runtime = native(&project);
+    assert!(runtime.seat(0, Some("pilot")));
+    let saved = runtime.world().save().unwrap();
+    let mut again = native(&project);
+    again.world_mut().load(&saved).unwrap();
+    again.input(&press(0, &["Zap"])).unwrap();
+    again.tick().unwrap();
+    assert_eq!(counts(&again, "mine"), [2.0, 1.0, 0.0, 0.0]);
 }
