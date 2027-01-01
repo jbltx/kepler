@@ -1024,3 +1024,103 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
         assert_eq!(pushed, [&push], "at tick {tick}");
     }
 }
+
+/// The agent of a project, with its requests on stdin: what it answered, a line each.
+fn project_agent(folder: &str, url: &str, hash: &str, requests: &[&str]) -> Vec<Value> {
+    use std::io::Write;
+
+    let mut agent = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["play", folder, "--join", url, "--cert-hash", hash])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = agent.stdin.take().unwrap();
+    for request in requests {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    let output = agent.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// An agent that no role takes watches: it senses the tick, and every action it sends is refused,
+/// as are requests it can't read. Over lag, the server still stops well.
+#[test]
+fn an_agent_that_no_role_takes_watches_a_project() {
+    // The neutral project, where only people may watch: a second agent finds no role.
+    let copy = support::Project::new(&[]);
+    let still = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
+    let folder = copy.root.join("still");
+    for file in ["project.toml", "entities/field.yaml", "input/actions.yaml"] {
+        let to = folder.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(still.join(file), to).unwrap();
+    }
+    let manifest = folder.join("project.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("{text}takers = [\"person\"]\n")).unwrap();
+    let folder = folder.to_str().unwrap();
+
+    let refused = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["serve-game", folder, "--port", "0", "--hub"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        said.contains("--hub doesn't host a project's run"),
+        "{said}"
+    );
+
+    let server = Server::start(&[folder, "--port", "0", "--lag", "50"]);
+    let first = server.line_with("still-field runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = said.rsplit(' ').next().unwrap();
+
+    let pilot = project_agent(folder, url, hash, &[r#"{"type": "sense"}"#]);
+    assert_eq!(pilot[0]["role"], "pilot", "{pilot:?}");
+    assert!(server.line_with("takes seat").ends_with("seat 0 pilot"));
+
+    let answers = project_agent(
+        folder,
+        url,
+        hash,
+        &[
+            r#"{"type": "sense"}"#,
+            r#"{"type": "act", "action": {"Push": 1}}"#,
+            r#"{"type": "dance"}"#,
+        ],
+    );
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert_eq!(answers[0]["watches"], true, "{answers:?}");
+    assert!(answers[0]["tick"].as_u64().is_some(), "{answers:?}");
+    assert_eq!(
+        answers[1]["error"], "no role takes this player, so it watches",
+        "{answers:?}"
+    );
+    assert!(
+        answers[2]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("a request is"),
+        "{answers:?}"
+    );
+    assert!(server.line_with("takes").ends_with("takes watch"));
+    server.line_with("left");
+
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+}

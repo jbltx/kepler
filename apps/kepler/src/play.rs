@@ -646,6 +646,35 @@ mod tests {
     }
 
     #[test]
+    fn join_takes_a_project_in_place_of_a_game() {
+        let hash = "ab".repeat(32);
+        let url = "https://127.0.0.1:4433";
+        let still = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/projects/still");
+        let Ok(Some(Command::Join(join))) = command(&[still, "--join", url, "--cert-hash", &hash])
+        else {
+            panic!("a project with --join is refused");
+        };
+        assert_eq!(join.project, Some(PathBuf::from(still)));
+        let with_documents = refused(&[
+            still,
+            "--join",
+            url,
+            "--cert-hash",
+            &hash,
+            "--documents",
+            "x",
+        ]);
+        assert!(
+            with_documents.contains("its own documents"),
+            "{with_documents}"
+        );
+        // A folder without a project.toml is no project, and no game either.
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        let no_project = refused(&[manifest, "--join", url, "--cert-hash", &hash]);
+        assert!(no_project.contains("takes only"), "{no_project}");
+    }
+
+    #[test]
     fn a_live_run_takes_its_own_options() {
         let Ok(Some(Command::Live(live))) = command(&[
             "arena",

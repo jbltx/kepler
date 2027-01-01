@@ -330,6 +330,24 @@ mod tests {
     }
 
     #[test]
+    fn a_project_gives_no_characters() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
+        let options = Options {
+            url: "https://127.0.0.1:1".into(),
+            hash: [0; 32],
+            character: Some("someone".into()),
+            hashes: None,
+            documents: None,
+            project: Some(folder.clone()),
+        };
+        let Err(Failure(code, why)) = run(&options, &folder) else {
+            panic!("--as with a project ran");
+        };
+        assert_eq!(code, crate::play::USED_WRONG);
+        assert!(why.contains("leave out --as"), "{why}");
+    }
+
+    #[test]
     fn the_agent_hears_its_seat() {
         assert_eq!(
             Seat::Asked.hears(b"seat 0 pilot"),
