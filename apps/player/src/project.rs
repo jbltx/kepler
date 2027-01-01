@@ -158,13 +158,13 @@ impl ProjectShow {
             .collect()
     }
 
-    /// The model that draws `instance` in its clip of this tick, if a figure draws it by its
+    /// The model that draws an entity in its clip of this tick, if a figure draws it by its
     /// instance, its controller or one of its `tags`. A body that moves shows the sign `moving`
     /// to the animation states.
     fn posed(
         &mut self,
         entity: Entity,
-        instance: &str,
+        named: Named<'_>,
         tags: &[String],
         speed: f32,
         tick: u64,
@@ -172,8 +172,11 @@ impl ProjectShow {
         let models = self.models.as_ref()?;
         let figures = &self.project.figures;
         let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
-        let figure =
-            kepler_project::figure_of(figures, Some(instance), self.controller(instance), &tags)?;
+        let (instance, controller) = match named {
+            Named::Instance(instance) => (Some(instance), self.controller(instance)),
+            Named::Controller(controller) => (None, Some(controller)),
+        };
+        let figure = kepler_project::figure_of(figures, instance, controller, &tags)?;
         let at = figures.iter().position(|f| std::ptr::eq(f, figure))?;
         let character = models.characters.get(at)?.clone();
         let signs: &[&str] = if speed > MOVING_SPEED {
@@ -302,24 +305,76 @@ impl ProjectShow {
             .iter()
             .flat_map(|scene| &scene.placements)
             .find(|p| p.instance.as_deref() == Some(instance))?;
-        let anchors = runtime.world().read::<Anchor>();
-        let [x, y, z] = anchors
-            .get(entity)
-            .map(|anchor| anchor.position)
-            .or(placement.position)?;
-        let rotation = placement
-            .rotation
-            .map_or(Quat::IDENTITY, |[x, y, z, w]| Quat {
-                x: small(x),
-                y: small(y),
-                z: small(z),
-                w: small(w),
-            });
-        Some(Transform {
-            position: Vec3::new(small(x), small(y), small(z)),
-            rotation,
-        })
+        place(runtime, entity, placement.position, placement.rotation)
     }
+
+    /// The entity of each placement of the scenes, in their order, or `None` for one the show
+    /// can't find.
+    ///
+    /// `Runtime::entity` finds only a named placement. The runtime makes the controllers of the
+    /// placements first, in this order (UGAS §18.3), so the one born `i + 1` (UGAS §17.2's
+    /// creation order) belongs to placement `i`. Those without a name are found so, among the
+    /// entities with an anchor: only they can be drawn. Should a named placement not fit that
+    /// order, those without a name stay unfound.
+    fn entities(&self, runtime: &Runtime) -> Vec<Option<Entity>> {
+        let world = runtime.world();
+        let born = |entity| kepler_ugas::view(world, entity).map(|view| view.born());
+        let placements: Vec<_> = (self.project.game.scenes.iter())
+            .flat_map(|scene| &scene.placements)
+            .collect();
+        let named: Vec<Option<Entity>> = placements
+            .iter()
+            .map(|p| runtime.entity(p.instance.as_deref()?))
+            .collect();
+        let fits = (named.iter().zip(1..))
+            .all(|(entity, rank)| entity.is_none_or(|entity| born(entity) == Some(rank)));
+        let anchored: BTreeMap<u64, Entity> = if fits {
+            (world.read::<Anchor>().iter())
+                .filter_map(|(entity, _)| Some((born(entity)?, entity)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        (placements.iter().zip(named).zip(1..))
+            .map(|((p, entity), rank)| match p.instance {
+                Some(_) => entity,
+                None => anchored.get(&rank).copied(),
+            })
+            .collect()
+    }
+}
+
+/// How the figure map may know an entity, besides its tags.
+#[derive(Clone, Copy)]
+enum Named<'a> {
+    /// A named placement: by its instance, else by its controller.
+    Instance(&'a str),
+    /// A placement without a name: by its controller only.
+    Controller(&'a str),
+}
+
+/// Where an entity is: its anchor, else the position of its placement, turned as placed.
+fn place(
+    runtime: &Runtime,
+    entity: Entity,
+    position: Option<[f64; 3]>,
+    rotation: Option<[f64; 4]>,
+) -> Option<Transform> {
+    let anchors = runtime.world().read::<Anchor>();
+    let [x, y, z] = anchors
+        .get(entity)
+        .map(|anchor| anchor.position)
+        .or(position)?;
+    let rotation = rotation.map_or(Quat::IDENTITY, |[x, y, z, w]| Quat {
+        x: small(x),
+        y: small(y),
+        z: small(z),
+        w: small(w),
+    });
+    Some(Transform {
+        position: Vec3::new(small(x), small(y), small(z)),
+        rotation,
+    })
 }
 
 /// Physics is in `f32`, and so is the picture.
@@ -508,22 +563,25 @@ impl Show for ProjectShow {
             seen.push(one);
         }
         // A placement without a body is drawn where it was placed, when a figure draws it.
-        let placements: Vec<String> = (self.project.game.scenes.iter())
+        let entities = self.entities(runtime);
+        let placements: Vec<_> = (self.project.game.scenes.iter())
             .flat_map(|scene| &scene.placements)
-            .filter_map(|p| p.instance.clone())
+            .zip(entities)
+            .filter_map(|(p, entity)| Some((entity?, p.clone())))
             .collect();
-        for instance in placements {
-            let Some(entity) = runtime.entity(&instance) else {
-                continue;
-            };
+        for (entity, placement) in placements {
             if seen.iter().any(|one| one.key.0 == entity) {
                 continue;
             }
-            let Some(at) = self.placed(runtime, entity, &instance) else {
+            let Some(at) = place(runtime, entity, placement.position, placement.rotation) else {
                 continue;
             };
             let tags = self.tags(runtime, entity);
-            let Some(figure) = self.posed(entity, &instance, &tags, 0.0, tick) else {
+            let named = match &placement.instance {
+                Some(instance) => Named::Instance(instance),
+                None => Named::Controller(&placement.controller),
+            };
+            let Some(figure) = self.posed(entity, named, &tags, 0.0, tick) else {
                 continue;
             };
             let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
@@ -561,7 +619,7 @@ impl Show for ProjectShow {
         // `seen` begins with the bodies, in the order of `moving`.
         for (one, (placement, speed)) in seen.iter_mut().zip(moving) {
             let tags = self.tags(runtime, one.key.0);
-            one.figure = self.posed(one.key.0, &placement, &tags, speed, tick);
+            one.figure = self.posed(one.key.0, Named::Instance(&placement), &tags, speed, tick);
         }
         seen
     }
@@ -1182,6 +1240,36 @@ mod tests {
         assert_eq!(drawn[0].thing.at.position, Vec3::new(6.0, 1.0, 0.0));
         // Each body is drawn once too.
         assert_eq!(seen.len(), show.project.bodies.len() + 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A placement without a name or a body is drawn where it was placed, when a figure picks
+    /// its controller.
+    #[test]
+    fn a_figure_draws_a_placement_without_a_name_by_its_controller() {
+        let extra =
+            "[[figure]]\ncontroller = \"Floor\"\nmodel = \"models/thing.gltf\"\nscale = 5\n";
+        let folder = figured_with("anonymous", extra);
+        let entities = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&entities).unwrap().replace(
+            "regions:\n",
+            "  - controller: Floor\n    position: [-7, 2, 0]\nregions:\n",
+        );
+        std::fs::write(&entities, text).unwrap();
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let at = Vec3::new(-7.0, 2.0, 0.0);
+        let drawn: Vec<_> = seen.iter().filter(|s| s.thing.at.position == at).collect();
+        assert_eq!(drawn.len(), 1);
+        let figure = drawn[0]
+            .figure
+            .as_ref()
+            .expect("its controller's figure draws it");
+        assert_eq!(figure.scale, 5.0);
+        // The bodies, the marker and the placement without a name, each once.
+        assert_eq!(seen.len(), show.project.bodies.len() + 2);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
