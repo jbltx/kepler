@@ -9,6 +9,10 @@
     { "observe": "went-back" },
     { "set": { "MoveZ": 0 } },
     { "advance": 1.0 },
-    { "observe": "stopped" }
+    { "observe": "stopped" },
+    { "set": { "MoveX": 1, "MoveZ": 1 } },
+    { "advance": 1.0 },
+    { "observe": "went-diagonally" },
+    { "set": { "MoveX": 0, "MoveZ": 0 } }
   ]
 }

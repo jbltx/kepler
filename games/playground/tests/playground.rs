@@ -124,8 +124,14 @@ fn the_project_loads_with_its_block_and_its_look() {
 fn the_player_drives_the_ball_with_the_input_actions() {
     let project = loaded();
     let seen = play(&mut native(&project), "drive.json");
-    let [start, right, back, stopped] =
-        ["start", "went-right", "went-back", "stopped"].map(|label| seen[label].at[0]);
+    let [start, right, back, stopped, diagonal] = [
+        "start",
+        "went-right",
+        "went-back",
+        "stopped",
+        "went-diagonally",
+    ]
+    .map(|label| seen[label].at[0]);
     assert_eq!(start, [0.0, 0.5, 0.0]);
     // Four metres a second, less the tick before the first velocity counts.
     assert!(near(right[0], 4.0, 0.2), "{right:?}");
@@ -135,6 +141,15 @@ fn the_player_drives_the_ball_with_the_input_actions() {
     // With no input it stops, on the ground.
     assert!(flat_distance(stopped, back) < 0.2, "{stopped:?}");
     assert!(near(stopped[1], 0.5, 0.05), "{stopped:?}");
+    // Both axes at once go four metres a second too, not 5.7.
+    assert!(
+        near(flat_distance(diagonal, stopped), 4.0, 0.2),
+        "{stopped:?} to {diagonal:?}"
+    );
+    assert!(
+        near(diagonal[0] - stopped[0], diagonal[2] - stopped[2], 0.05),
+        "{diagonal:?}"
+    );
 }
 
 #[test]
@@ -171,20 +186,37 @@ fn the_same_playtest_gives_the_same_bits() {
     assert_eq!(first, second);
 }
 
+/// The HUD names the block's resource by its own name, as the runtime gives it, so the counter
+/// it shows is the one the seekers count.
 #[test]
-fn the_hud_shows_the_counter() {
+fn the_hud_shows_the_counter_of_the_runtime() {
     let text = fs::read_to_string(folder().join("ui/hud.json")).unwrap();
     let names = kepler_ui::Names {
-        numbers: &["caught"],
+        numbers: &["seek_caught"],
         flags: &[],
     };
-    kepler_ui::Screen::read("ui/hud.json", &text, &names).unwrap();
-    // A name that isn't there is refused, so the screen really reads `caught`.
-    let none = kepler_ui::Names {
-        numbers: &[],
-        flags: &[],
-    };
-    assert!(kepler_ui::Screen::read("ui/hud.json", &text, &none).is_err());
+    let screen = kepler_ui::Screen::read("ui/hud.json", &text, &names)
+        .unwrap_or_else(|problems| panic!("{problems:?}"));
+    let project = loaded();
+    let mut runtime = native(&project);
+    play(&mut runtime, "seekers-reach.json");
+    let caught = runtime
+        .values("seek_caught")
+        .expect("the block writes seek_caught");
+    let mut values = kepler_ui::Values::default();
+    values.set_number("seek_caught", caught[0]);
+    assert_eq!(texts(&screen.show(&values).unwrap()), ["Caught 2"]);
+}
+
+/// The texts of a shown screen, in order.
+fn texts(shown: &kepler_ui::Shown) -> Vec<String> {
+    match &shown.content {
+        kepler_ui::ShownContent::Boxes { children, .. } => {
+            children.iter().flat_map(texts).collect()
+        }
+        kepler_ui::ShownContent::Text { text, .. } => vec![text.clone()],
+        kepler_ui::ShownContent::Bar { .. } => vec![],
+    }
 }
 
 /// The block's crate, cooked as `kepler play` cooks it, runs in the wasm sandbox with the bits of
