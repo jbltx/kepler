@@ -20,7 +20,7 @@ use std::{
 
 use build::build;
 use kepler_script::{Engine, FUEL, Script};
-use kepler_test_engine::{Run, loaded, play, systems};
+use kepler_test_engine::{Run, loaded, play, systems, warm};
 
 /// Runs `play.mjs` and returns what it prints.
 fn javascript(what: &str, files: &[PathBuf]) -> String {
@@ -389,6 +389,35 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         line.ends_with("answers: [11.0, -6.0, 10.0, 1.0, 1.0, 0.0, 3.0, 1.0, 1.0, 0.0]"),
         "{line}"
     );
+}
+
+/// As many as `run.mjs` asks for.
+const WARM_TICKS: u32 = 40;
+
+/// The example of #943 with real UGAS: `Warm` of the runtime's drift block warms each slow body
+/// near the origin.
+#[test]
+fn warm_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
+    let drift = build("kepler-runtime-test-drift");
+    let browser = javascript("warm", &files("warm", std::slice::from_ref(&drift)));
+
+    let mut script = Script::wasm(&Engine::new(), &drift).unwrap();
+    let wasmtime = warm(&mut script, WARM_TICKS);
+    same(&browser, &wasmtime);
+
+    let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let native = warm(&mut script, WARM_TICKS);
+    same(&native, &wasmtime);
+
+    let ticks = native.lines().filter(|l| l.starts_with("tick"));
+    assert_eq!(
+        ticks.count(),
+        WARM_TICKS as usize,
+        "no system failed: {native}"
+    );
+    // Warmed once, not at the threshold, too far away.
+    let speeds = "speeds: [Some(2.0), Some(1.5), Some(1.0)]";
+    assert!(native.lines().any(|l| l == speeds), "{native}");
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`
