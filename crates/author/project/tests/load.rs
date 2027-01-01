@@ -1,6 +1,9 @@
 //! The neutral example project loads, and each broken copy of it is refused with its file and field.
 
-use kepler_project::{Body, Motion, Problem, Project, Role, Shape, Step, SystemRef, load};
+use kepler_project::{
+    Axis, Body, Control, Drawn, Figure, Motion, Problem, Project, Role, Shape, Step, SystemRef,
+    figure_of, load,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -126,6 +129,285 @@ fn the_example_loads() {
     assert!(sources.contains(&"input/actions.yaml"), "{sources:?}");
 }
 
+#[test]
+fn the_example_names_a_figure_and_a_camera() {
+    let project = loaded();
+    let [figure] = project.figures.as_slice() else {
+        panic!("{:?}", project.figures);
+    };
+    assert_eq!(figure.draws, Drawn::Controller("Mover".into()));
+    assert_eq!(figure.model, Path::new("models/mover.gltf"));
+    assert!((figure.scale - 0.5).abs() < f32::EPSILON);
+    assert_eq!(figure.clips["moving"], ["Armature|Move", "move"]);
+    let [camera] = project.cameras.as_slice() else {
+        panic!("{:?}", project.cameras);
+    };
+    assert_eq!(camera.name, "along");
+    assert_eq!(camera.follow.as_deref(), Some("mover-1"));
+    assert_eq!(camera.position, [0.0, 2.0, -6.0]);
+    assert_eq!(camera.rotation, [0.0, -10.0, 0.0]);
+    assert!((camera.zoom - 1.0).abs() < f32::EPSILON);
+    assert_eq!(
+        camera.controls[1],
+        Control {
+            axis: Axis::Zoom,
+            action: "Zoom".into(),
+            rate: 0.5,
+            min: Some(0.5),
+            max: Some(2.0),
+            smoothing: 0.0,
+        }
+    );
+    assert_eq!(camera.controls[0].axis, Axis::Yaw);
+    assert_eq!(camera.controls[0].min, None);
+}
+
+#[test]
+fn the_most_precise_figure_draws_an_entity() {
+    let root = std::env::temp_dir().join(format!(
+        "kepler-project-{}-figure-overlap",
+        std::process::id()
+    ));
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    copy(&example(), &root);
+    // The instance mover-1 has the controller Mover: both figures match it.
+    let more = "[[figure]]\ninstance = \"mover-1\"\nmodel = \"models/mover.gltf\"\nscale = 2\n";
+    let path = root.join("figures.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}\n{more}")).unwrap();
+    let result = load(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let project = result.unwrap_or_else(|problems| panic!("{:#?}", shown(&problems)));
+    let figures = &project.figures;
+    assert_eq!(figures.len(), 2);
+    let of = |instance, controller| figure_of(figures, instance, controller, &[]);
+    let instance = Drawn::Instance("mover-1".into());
+    let controller = Drawn::Controller("Mover".into());
+    assert_eq!(of(Some("mover-1"), Some("Mover")).unwrap().draws, instance);
+    assert_eq!(
+        of(Some("mover-2"), Some("Mover")).unwrap().draws,
+        controller
+    );
+    assert_eq!(of(None, Some("Mover")).unwrap().draws, controller);
+    assert_eq!(of(Some("mover-2"), Some("Other")), None);
+    // A tag comes last, and of two tags the first figure of the file wins.
+    let tag = |name: &str| Figure {
+        draws: Drawn::Tag(name.into()),
+        ..figures[0].clone()
+    };
+    let tagged = [tag("B"), figures[0].clone(), tag("A")];
+    let drawn = |controller, tags: &[&str]| {
+        figure_of(&tagged, None, controller, tags).map(|f| f.draws.clone())
+    };
+    assert_eq!(drawn(None, &["A", "B"]), Some(Drawn::Tag("B".into())));
+    assert_eq!(drawn(None, &["A"]), Some(Drawn::Tag("A".into())));
+    assert_eq!(drawn(Some("Mover"), &["A", "B"]), Some(controller));
+}
+
+/// Replaces a text of the file at `path` in the project, which must be there.
+fn edit_file(root: &Path, path: &str, old: &str, new: &str) {
+    let path = root.join(path);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(old), "{old:?} isn't in {}", path.display());
+    fs::write(path, text.replacen(old, new, 1)).unwrap();
+}
+
+fn refused_in(name: &str, file: &str, old: &str, new: &str) -> Vec<String> {
+    shown(&broken(name, |root| edit_file(root, file, old, new)))
+}
+
+#[test]
+fn a_figure_names_a_real_entity_model_and_state() {
+    let figure = |name, old, new| refused_in(name, "figures.toml", old, new);
+    assert_eq!(
+        figure("figure-model", "models/mover.gltf", "models/other.gltf"),
+        ["figures.toml: figure[0].model: models/other.gltf isn't there"]
+    );
+    assert_eq!(
+        figure("figure-outside-models", "models/mover.gltf", "sounds.toml"),
+        ["figures.toml: figure[0].model: sounds.toml isn't one of presentation.models"]
+    );
+    assert_eq!(
+        figure("figure-state", "moving = ", "flying = "),
+        ["figures.toml: figure[0].clips.flying: no animation state is named flying"]
+    );
+    assert_eq!(
+        figure("figure-no-clip", "[\"Armature|Move\", \"move\"]", "[]"),
+        ["figures.toml: figure[0].clips.moving: names no clip"]
+    );
+    assert_eq!(
+        figure("figure-controller", "\"Mover\"", "\"Flyer\""),
+        ["figures.toml: figure[0].controller: no controller is named Flyer"]
+    );
+    assert_eq!(
+        figure(
+            "figure-instance",
+            "controller = \"Mover\"",
+            "instance = \"mover-2\""
+        ),
+        ["figures.toml: figure[0].instance: no placement instance is named mover-2"]
+    );
+    assert_eq!(
+        figure(
+            "figure-tag",
+            "controller = \"Mover\"",
+            "tag = \"State.Flying\""
+        ),
+        ["figures.toml: figure[0].tag: no tag is named State.Flying"]
+    );
+    assert_eq!(
+        figure(
+            "figure-two-picks",
+            "controller = \"Mover\"",
+            "controller = \"Mover\"\ninstance = \"mover-1\""
+        ),
+        [
+            "figures.toml: figure[0]: names what it draws with exactly one of instance, controller or tag"
+        ]
+    );
+    assert_eq!(
+        figure("figure-scale", "scale = 0.5", "scale = 0"),
+        ["figures.toml: figure[0].scale: is 0, but must be more than 0"]
+    );
+    assert_eq!(
+        figure("figure-field", "scale = 0.5", "size = 0.5"),
+        [
+            "figures.toml: figure[0].size: line 6: unknown field `size`, expected one of \
+          `instance`, `controller`, `tag`, `model`, `scale`, `clips`"
+        ]
+    );
+    let twice = "[[figure]]\ncontroller = \"Mover\"\nmodel = \"models/mover.gltf\"\n";
+    assert_eq!(
+        shown(&broken("figure-twice", |root| {
+            let path = root.join("figures.toml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, format!("{text}\n{twice}")).unwrap();
+        })),
+        ["figures.toml: figure[1].controller: another figure draws the controller Mover"]
+    );
+    // Without states, a figure can't pick clips for them.
+    assert_eq!(
+        refused("figure-without-states", "states = \"states.toml\"\n", ""),
+        ["figures.toml: figure[0].clips.moving: names a state, but presentation.states names none"]
+    );
+    // A tag of a document is known.
+    let tagged = broken("figure-tag-known", |root| {
+        edit_file(
+            root,
+            "figures.toml",
+            "controller = \"Mover\"",
+            "tag = \"State.Flying\"",
+        );
+        fs::write(
+            root.join("entities/tags.yaml"),
+            "kind: TagRegistry\ntags:\n  - tag: State.Flying\n",
+        )
+        .unwrap();
+        // Keeps the project broken, so that `broken` has problems to give back.
+        edit(root, "name = \"example\"", "name = \"\"");
+    });
+    assert_eq!(shown(&tagged), ["project.toml: name: is empty"]);
+}
+
+#[test]
+fn a_camera_names_a_real_target_and_actions() {
+    let camera = |name, old, new| refused_in(name, "cameras.toml", old, new);
+    assert_eq!(
+        camera("camera-action", "action = \"Look\"", "action = \"Peek\""),
+        ["cameras.toml: camera[0].control[0].action: no InputAction is named Peek"]
+    );
+    assert_eq!(
+        camera(
+            "camera-follow",
+            "follow = \"mover-1\"",
+            "follow = \"mover-2\""
+        ),
+        ["cameras.toml: camera[0].follow: no placement instance or controller is named mover-2"]
+    );
+    assert_eq!(
+        camera("camera-axis", "axis = \"yaw\"", "axis = \"spin\""),
+        [
+            "cameras.toml: camera[0].control[0].axis: line 10: unknown variant `spin`, expected one of \
+          `x`, `y`, `z`, `yaw`, `pitch`, `roll`, `zoom`"
+        ]
+    );
+    assert_eq!(
+        camera("camera-axis-twice", "axis = \"yaw\"", "axis = \"zoom\""),
+        ["cameras.toml: camera[0].control[1].axis: another control drives zoom"]
+    );
+    assert_eq!(
+        camera("camera-range", "min = 0.5\nmax = 2", "min = 2\nmax = 0.5"),
+        [
+            "cameras.toml: camera[0].control[1].max: is 0.5, below min 2",
+            "cameras.toml: camera[0].control[1].axis: zoom starts at 1, outside of min and max",
+        ]
+    );
+    assert_eq!(
+        camera(
+            "camera-start",
+            "max = 2",
+            "max = 2\n\n[[camera.control]]\naxis = \"pitch\"\naction = \"Look\"\nrate = 1\nmin = 0"
+        ),
+        ["cameras.toml: camera[0].control[2].axis: pitch starts at -10, outside of min and max"]
+    );
+    assert_eq!(
+        camera("camera-smoothing", "smoothing = 0.1", "smoothing = -1"),
+        ["cameras.toml: camera[0].control[0].smoothing: is -1, but must be 0 or more"]
+    );
+    assert_eq!(
+        camera("camera-rate", "rate = 90", "rate = nan"),
+        ["cameras.toml: camera[0].control[0].rate: must be a finite number"]
+    );
+    assert_eq!(
+        camera("camera-bound", "min = 0.5", "min = -inf"),
+        ["cameras.toml: camera[0].control[1].min: must be a finite number"]
+    );
+    assert_eq!(
+        camera(
+            "camera-zoom",
+            "rotation = [0, -10, 0]",
+            "rotation = [0, -10, 0]\nzoom = 0"
+        ),
+        [
+            "cameras.toml: camera[0].zoom: is 0, but must be more than 0",
+            "cameras.toml: camera[0].control[1].axis: zoom starts at 0, outside of min and max",
+        ]
+    );
+    assert_eq!(
+        camera(
+            "camera-position",
+            "position = [0, 2, -6]",
+            "position = [0, inf, -6]"
+        ),
+        ["cameras.toml: camera[0].position: must hold finite numbers"]
+    );
+    assert_eq!(
+        camera("camera-name", "name = \"along\"", "name = \"a long\""),
+        [
+            "cameras.toml: camera[0].name: \"a long\" isn't a name: 1 to 64 ASCII letters, digits, - or _"
+        ]
+    );
+    let twice = "\n[[camera]]\nname = \"along\"\n";
+    assert_eq!(
+        shown(&broken("camera-twice", |root| {
+            let path = root.join("cameras.toml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, format!("{text}{twice}")).unwrap();
+        })),
+        ["cameras.toml: camera[1].name: another camera is named along"]
+    );
+    assert_eq!(
+        refused(
+            "camera-file",
+            "cameras = \"cameras.toml\"",
+            "cameras = \"rigs.toml\""
+        ),
+        ["project.toml: presentation.cameras: rigs.toml isn't there"]
+    );
+}
+
 fn refused(name: &str, old: &str, new: &str) -> Vec<String> {
     shown(&broken(name, |root| edit(root, old, new)))
 }
@@ -162,7 +444,7 @@ fn it_refuses_a_file_that_isnt_toml_or_has_an_unknown_field() {
     );
     let problems = refused("seats-type", "seats = 1", "seats = \"one\"");
     assert!(
-        problems[0].starts_with("project.toml: roles[0].seats: line 20: invalid type"),
+        problems[0].starts_with("project.toml: roles[0].seats: line 24: invalid type"),
         "{problems:?}"
     );
 }
@@ -490,7 +772,7 @@ fn roles_name_real_actions_and_entities() {
     );
     let problems = refused("role-taker", "takers = [\"agent\"]", "takers = [\"robot\"]");
     assert!(
-        problems[0].starts_with("project.toml: roles[1].takers[0]: line 26: "),
+        problems[0].starts_with("project.toml: roles[1].takers[0]: line 30: "),
         "{problems:?}"
     );
 }

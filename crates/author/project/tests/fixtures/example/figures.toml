@@ -1,0 +1,9 @@
+# What draws the entities of the example.
+
+[[figure]]
+controller = "Mover"
+model = "models/mover.gltf"
+scale = 0.5
+
+[figure.clips]
+moving = ["Armature|Move", "move"]
