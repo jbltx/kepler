@@ -463,3 +463,91 @@ fn block_code_that_is_no_module_fails() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("the code of the block `spin`"), "{stderr}");
 }
+
+/// A copy of the neutral project with one block whose code is a script crate, with its system
+/// `Spin` in `lib.rs`.
+fn with_source(folder: &Folder, lib: &str) -> String {
+    let project = with_block(folder, b"");
+    let root = Path::new(&project);
+    let crate_folder = root.join("blocks/spin/systems/spin");
+    fs::create_dir_all(crate_folder.join("src")).unwrap();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk");
+    let sdk = fs::canonicalize(sdk).unwrap();
+    // Its own workspace: it is no member of the engine's.
+    let manifest = format!(
+        "[package]\nname = \"spin\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [workspace]\n\n[dependencies]\nkepler-sdk = {{ path = {:?} }}\n",
+        sdk.to_str().unwrap()
+    );
+    fs::write(crate_folder.join("Cargo.toml"), manifest).unwrap();
+    fs::write(crate_folder.join("src/lib.rs"), lib).unwrap();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["generate-lockfile", "--offline", "--manifest-path"])
+        .arg(crate_folder.join("Cargo.toml"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let toml = root.join("project.toml");
+    let text = fs::read_to_string(&toml).unwrap().replace(
+        "code = \"blocks/spin/spin.wasm\"",
+        "code = \"blocks/spin/systems/spin/Cargo.toml\"",
+    );
+    fs::write(&toml, text).unwrap();
+    project
+}
+
+const SPIN: &str = "#![no_std]\n\
+    use kepler_sdk::{Access, System, Tick, resource};\n\
+    struct Spin;\n\
+    impl System for Spin {\n\
+        const READS: &'static [Access] = &[];\n\
+        const WRITES: &'static [Access] = &[resource(\"spin.turns\")];\n\
+        fn run(tick: &mut Tick) {\n\
+            let turns = tick.resource(\"spin.turns\").first().copied().unwrap_or(0.0);\n\
+            tick.set_resource(\"spin.turns\", &[turns + 1.0]);\n\
+        }\n\
+    }\n\
+    kepler_sdk::script! { system \"Spin\" = Spin; }\n";
+
+fn changed(path: &Path) -> std::time::SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+/// A block's code may be the `Cargo.toml` of its script crate: `play` cooks it into the project's
+/// `.kepler/cooked`, and again only once the crate changes.
+#[test]
+fn a_block_of_source_is_cooked_when_it_changed() {
+    let folder = Folder::new();
+    let project = with_source(&folder, SPIN);
+    let script = folder.write("push.json", &playtest("Push"));
+    let (code, _, stderr) = kepler(&["play", &project, "--script", &script]);
+    assert_eq!(code, 0, "{stderr}");
+    let module = Path::new(&project).join(".kepler/cooked/spin.wasm");
+    let first = changed(&module);
+    assert!(fs::read(&module).unwrap().starts_with(b"\0asm"));
+
+    // Nothing changed: the module stays.
+    let (code, _, stderr) = kepler(&["play", &project, "--script", &script]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(changed(&module), first);
+
+    // A newer source is cooked again.
+    let lib = Path::new(&project).join("blocks/spin/systems/spin/src/lib.rs");
+    let later = first + std::time::Duration::from_secs(10);
+    fs::File::options()
+        .write(true)
+        .open(&lib)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let (code, _, stderr) = kepler(&["play", &project, "--script", &script]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(changed(&module) > first);
+
+    // A source that doesn't build names its block.
+    fs::write(&lib, SPIN.replace("turns + 1.0", "turns + ")).unwrap();
+    let (code, _, stderr) = kepler(&["play", &project, "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("the block `spin` doesn't cook"), "{stderr}");
+}

@@ -8,6 +8,7 @@ use std::{
 };
 
 use kepler_content::Kind;
+use kepler_cook::{Cook, Store};
 use kepler_project::Project;
 use kepler_protocol::{InputValue, playtest};
 use kepler_replay::{Game, Header, Recorder, why::Explain};
@@ -21,6 +22,50 @@ use crate::play::{self, Failure, Line, Played, read_json, wrong};
 
 /// Of a script that names no seed.
 const SEED: u64 = 7;
+
+/// Where a project keeps the modules that it cooked from its blocks' script crates. Git ignores it.
+const COOKED: &str = ".kepler/cooked";
+
+/// The module of the script crate of `manifest`, for the block `block`. `kepler-cook` builds it
+/// into `folder` when it is missing or older than a file of the crate, and keeps it there as
+/// `<block>.wasm`. Cargo's own build folder, in `folder` too, makes a second cook quick.
+fn cooked(manifest: &Path, folder: &Path, block: &str) -> Result<Vec<u8>, Failure> {
+    let module = folder.join(format!("{block}.wasm"));
+    let crate_folder = manifest.parent().unwrap_or(Path::new("."));
+    let fresh = |module: &Path| -> Option<bool> {
+        let built = fs::metadata(module).ok()?.modified().ok()?;
+        Some(newest(crate_folder)? <= built)
+    };
+    if fresh(&module) == Some(true) {
+        return fs::read(&module).map_err(|e| wrong(format!("{}: {e}", module.display())));
+    }
+    let failed =
+        |e: &dyn std::fmt::Display| wrong(format!("the block `{block}` doesn't cook: {e}"));
+    let cook = Cook::new(folder.join("build"), Store::new(folder.join("store")));
+    let done = cook.cook(manifest).map_err(|e| failed(&e))?;
+    let bytes = fs::read(&done.path).map_err(|e| failed(&e))?;
+    fs::write(&module, &bytes).map_err(|e| failed(&e))?;
+    Ok(bytes)
+}
+
+/// When the newest file under `folder` changed. It skips each `target` folder: it holds no source.
+fn newest(folder: &Path) -> Option<std::time::SystemTime> {
+    let mut last = fs::metadata(folder).ok()?.modified().ok()?;
+    for entry in fs::read_dir(folder).ok()? {
+        let entry = entry.ok()?;
+        let kind = entry.file_type().ok()?;
+        let time = if kind.is_dir() {
+            if entry.file_name() == "target" {
+                continue;
+            }
+            newest(&entry.path())?
+        } else {
+            entry.metadata().ok()?.modified().ok()?
+        };
+        last = last.max(time);
+    }
+    Some(last)
+}
 
 /// A project folder with the compiled code of its blocks, ready to start many times.
 pub struct Folder {
@@ -99,7 +144,11 @@ impl Start for Folder {
                     return Err(wrong(why));
                 }
             };
-            let bytes = fs::read(&file).map_err(|e| wrong(format!("{}: {e}", file.display())))?;
+            let bytes = if file.file_name().is_some_and(|name| name == "Cargo.toml") {
+                cooked(&file, &path.join(COOKED), &block.name)?
+            } else {
+                fs::read(&file).map_err(|e| wrong(format!("{}: {e}", file.display())))?
+            };
             let hash = xxh3_64(&bytes);
             code.insert(block.name.clone(), (bytes, hash));
         }

@@ -83,6 +83,8 @@ Every path is relative to the project, with `/` in between, and without `.`, `..
 
 Each block has a unique `name`, a folder with a `block.toml`, and the systems that its code holds. The `block.toml` must be one that `kepler-blocks` reads, and declare the same `name`. A block with systems needs its `code`. The loader checks that the file is there; `kepler-script` reads it when the game runs.
 
+`code` is a wasm module, or the `Cargo.toml` of the block's script crate. `kepler play` and `kepler serve-game` cook such a crate with `kepler-cook` into the project's `.kepler/cooked`, as `<block>.wasm`. They cook it again only once a file of the crate is newer than that module. So a project keeps no built wasm in git.
+
 `tick` is the order in which the systems run in each tick, as `<block>/<system>`. Each system of each block is there exactly once.
 
 The engine has three steps of its own: `ugas` (effects, abilities and the clock), `physics` (the bodies move) and `regions` (who entered a region gets its effects, who left loses them). `tick` may name each once, to put it between the systems. The steps it doesn't name run first, in that order. So by default a tick runs UGAS, the physics, the regions, then the systems.

@@ -8,3 +8,4 @@
 /.claude/settings.local.json
 /main-timings.json
 *.profraw
+.kepler/cooked/

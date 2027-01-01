@@ -15,6 +15,8 @@ kepler-arena = { workspace = true }
 kepler-audit = { workspace = true }
 kepler-blocks = { workspace = true }
 kepler-content = { workspace = true }
+# Cooks the script crate that a block names as its code.
+kepler-cook = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-hub = { workspace = true }
 kepler-netsim = { workspace = true }
