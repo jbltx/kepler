@@ -1,14 +1,26 @@
 # A small project that holds no block of its own: each test copies the blocks it plays into
 # `blocks/`, as `kepler block add` would. Its names say nothing about a game.
 name = "testbed"
-documents = ["entities", "blocks/chase/entities"]
-tick = ["chase/Chase"]
+documents = ["entities", "blocks/chase/entities", "blocks/minds/entities"]
+# Minds first: a decision that holds writes `chase_targets`, which the chase reads.
+tick = ["minds/Mind", "chase/Chase"]
 
 [[blocks]]
 name = "chase"
 path = "blocks/chase"
 code = "blocks/chase/systems/chase/Cargo.toml"
 systems = ["Chase"]
+
+[[blocks]]
+name = "minds"
+path = "blocks/minds"
+code = "blocks/minds/systems/minds/Cargo.toml"
+systems = ["Mind"]
+
+# Whoever joins may drive a walker.
+[[roles]]
+name = "driver"
+sets = ["Minding"]
 
 [[bodies]]
 placement = "floor"
