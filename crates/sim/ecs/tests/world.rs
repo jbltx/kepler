@@ -1221,13 +1221,22 @@ fn a_part_named_at_run_time_belongs_to_the_world() {
     }
 }
 
+/// Snapshot bytes and the hash follow the order of the parts, so a world must not keep owned and
+/// static names in two groups: the same names give the same bytes however they came.
 #[test]
 fn owned_and_static_names_share_one_order() {
-    let mut world = World::new();
-    world.add_part(runtime_name("c", 1), Opaque::default());
-    world.add_part("test.b_1", Opaque::default());
-    world.add_part(runtime_name("a", 1), Opaque::default());
-    let names: Vec<_> = world.part_hashes().unwrap().into_keys().collect();
+    let mut mixed = World::new();
+    mixed.add_part(runtime_name("c", 1), Opaque { values: vec![3] });
+    mixed.add_part("test.b_1", Opaque { values: vec![2] });
+    mixed.add_part(runtime_name("a", 1), Opaque { values: vec![1] });
+    let mut fixed = World::new();
+    fixed.add_part("test.b_1", Opaque { values: vec![2] });
+    fixed.add_part("test.a_1", Opaque { values: vec![1] });
+    fixed.add_part("test.c_1", Opaque { values: vec![3] });
+
+    assert_eq!(mixed.save().unwrap(), fixed.save().unwrap());
+    assert_eq!(mixed.hash().unwrap(), fixed.hash().unwrap());
+    let names: Vec<_> = mixed.part_hashes().unwrap().into_keys().collect();
     assert_eq!(names, ["test.a_1", "test.b_1", "test.c_1", "world"]);
 }
 
