@@ -2,7 +2,7 @@
 use crate::file;
 use crate::{
     Result,
-    arena::{ArenaShow, screens},
+    arena::{ArenaShow, look as sample_look, screens},
     calm::Calm,
     figure::Characters,
     follow::{self, Follow},
@@ -107,17 +107,19 @@ pub fn play_project(
     controls: crate::drive::Drive,
     screens: Vec<Shown>,
     table: crate::presented::Table,
-    post: bool,
+    (look, post): (crate::look::Look, bool),
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_title(NAME)
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
+    let settings = Settings::kept(look, &show.project().name, PLATFORM)?.with_menu(&screens);
     open(
         Player::new(show),
         controls,
         None,
         (attributes, post),
         (screens, (table.sounds, table.files)),
+        settings,
     )
 }
 
@@ -146,6 +148,8 @@ fn start(
     owner: Option<Owner<Input>>,
     post: bool,
 ) -> Result {
+    // The pile demo draws as the sample does, and keeps the same preset.
+    let settings = Settings::kept(sample_look(), follow::KEPT, PLATFORM)?;
     if let Some(bodies) = bodies {
         return open(
             Player::new(Pile { bodies }),
@@ -153,6 +157,7 @@ fn start(
             None,
             (attributes, post),
             (vec![], built_in_sounds()),
+            settings,
         );
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
@@ -166,7 +171,8 @@ fn start(
         follow,
         replay,
         (attributes, post),
-        (screens, built_in_sounds()),
+        (screens.clone(), built_in_sounds()),
+        settings.with_menu(&screens),
     )
 }
 
@@ -181,6 +187,7 @@ fn open<S, C>(
     replay: Option<PathBuf>,
     (attributes, post): (WindowAttributes, bool),
     (screens, table): (Vec<Shown>, Table),
+    settings: Settings,
 ) -> Result
 where
     S: Show + 'static,
@@ -195,6 +202,7 @@ where
     app.replay = replay;
     app.screens = screens;
     app.post = post;
+    app.settings = Some(settings);
     #[cfg(target_arch = "wasm32")]
     events.spawn_app(app);
     #[cfg(not(target_arch = "wasm32"))]
@@ -300,6 +308,8 @@ struct App<S: Show, C> {
     screens: Vec<Shown>,
     /// Whether the picture has post effects. `E` changes it, and the preset says which.
     post: bool,
+    /// The game's look and presets, until the window is open.
+    settings: Option<Settings>,
     proxy: EventLoopProxy<Opened>,
     /// Nothing before the graphics card is ready.
     open: Option<Open>,
@@ -377,15 +387,10 @@ impl Title {
 }
 
 impl Open {
-    async fn new(window: Arc<Window>, screens: Vec<Shown>) -> Opened {
+    /// The first frame runs the kept preset of `settings`.
+    async fn new(window: Arc<Window>, screens: Vec<Shown>, settings: Settings) -> Opened {
         let (gpu, screen) = Screen::new(window.clone(), window.inner_size().into()).await?;
         let renderer = Renderer::new(&gpu, screen.format());
-        // The first frame runs the kept preset. A window that doesn't show the menu, such as the
-        // pile demo, never opens it.
-        let mut settings = Settings::kept(PLATFORM)?;
-        if !screens.iter().any(|s| s.name == "Settings") {
-            settings = settings.without_menu();
-        }
         Ok(Self {
             renderer,
             settings,
@@ -497,6 +502,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             attributes: Some(attributes),
             screens: vec![],
             post: true,
+            settings: None,
             proxy,
             open: None,
             cursor: None,
@@ -546,9 +552,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         let window = Arc::new(events.create_window(attributes)?);
         let proxy = self.proxy.clone();
         let screens = std::mem::take(&mut self.screens);
+        let settings = self.settings.take().ok_or("the window opens once")?;
         run(async move {
             // It fails if somebody closed the window meanwhile.
-            let _ = proxy.send_event(Open::new(window, screens).await);
+            let _ = proxy.send_event(Open::new(window, screens, settings).await);
         });
         Ok(())
     }
