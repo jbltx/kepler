@@ -726,6 +726,24 @@ fn a_static_body_moves_but_stays_asleep() {
 }
 
 #[test]
+fn a_static_body_moved_onto_a_sleeping_one_wakes_it() {
+    let mut g = Game::new();
+    let wall = g.add(cube(Motion::Static, Vec3::new(-10.0, 0.5, 0.0)));
+    let ball = g.ball(10.0, 0.5);
+    g.run(300);
+    assert_eq!(g.physics().is_asleep(ball), Some(true));
+    let onto = Transform {
+        position: Vec3::new(10.3, 0.5, 0.0),
+        rotation: kepler_math::Quat::IDENTITY,
+    };
+    g.physics().set_transform(wall, onto).unwrap();
+    assert_eq!(g.physics().is_asleep(ball), Some(false));
+    g.run(60);
+    let x = g.physics().transform(ball).unwrap().position.x;
+    assert!(x < 9.4, "it was pushed out, to {x}");
+}
+
+#[test]
 fn a_refused_set_changes_nothing() {
     let mut g = Game::new();
     let ball = g.ball(0.0, 3.0);

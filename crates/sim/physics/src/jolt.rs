@@ -653,7 +653,8 @@ impl Physics {
     }
 
     /// Moves a body there at once, and keeps its velocity. A dynamic body wakes, and so does what
-    /// rested against it where it was. Joints pull it back on the next step.
+    /// rested against it where it was or touches it where it is. Joints pull it back on the next
+    /// step.
     ///
     /// # Errors
     /// If the entity has no body, a number is NaN or infinite, the rotation isn't of length one, or
@@ -678,6 +679,9 @@ impl Physics {
         let was = self.bounds(id);
         self.write_body(id, Some((at, wake)), None);
         self.wake_near(&was);
+        // Jolt finds no contact between a static body and a sleeping one, so what it now overlaps
+        // would stay inside it.
+        self.wake_near(&self.bounds(id));
         Ok(())
     }
 
