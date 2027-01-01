@@ -262,7 +262,7 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cook = Cook::new(folder("build"), Store::new(folder("store")));
     let manifest = source().join("blocks/drift/systems/drift/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
-    assert_eq!(cooked.names, ["Drift", "Score"]);
+    assert_eq!(cooked.names, ["Drift", "Score", "Warm"]);
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
     let wasm = |project: &Project| {
@@ -283,6 +283,25 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert!(scored.take_failures().is_empty());
     assert_eq!(scored.session(), reached(2));
     assert_eq!(hashes, run(&mut start(&scoring())));
+
+    // The example of #943, with real UGAS: `Warm` applies an effect by a threshold.
+    let mut warmed = wasm(&warming());
+    let hashes = run(&mut warmed);
+    assert!(warmed.take_failures().is_empty());
+    assert_eq!(speed(&warmed, "thing-1"), 2.0);
+    assert_eq!(hashes, run(&mut start(&warming())));
+}
+
+/// The project with `Warm` after `Drift`.
+fn warming() -> Project {
+    let mut project = loaded();
+    project.blocks[0].systems.push("Warm".into());
+    project.tick.push(kepler_project::SystemRef {
+        block: "drift".into(),
+        system: "Warm".into(),
+    });
+    project.order.push(Step::System(1));
+    project
 }
 
 /// The project with `Score` after `Drift`: a round ends when the offset reaches 20.
@@ -619,6 +638,21 @@ mod systems {
         }
     }
 
+    /// Applies `Line`, which waits in a queue, twice to the first body, then removes it, and writes
+    /// how many went.
+    pub struct Queue;
+    impl System for Queue {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.tend")];
+        fn run(tick: &mut Tick) {
+            let first = tick.overlap_sphere([0.0; 3], 30.0)[0];
+            assert!(tick.apply_effect(first, "Line"));
+            assert!(tick.apply_effect(first, "Line"));
+            let gone = tick.remove_effect(first, "Line");
+            tick.set_resource("t.tend", &[f64::from(u32::try_from(gone).unwrap())]);
+        }
+    }
+
     /// Each of these names something that the game lacks, after a first write.
     macro_rules! unknown {
         ($name:ident, |$tick:ident, $body:ident| $what:expr) => {
@@ -638,6 +672,7 @@ mod systems {
     unknown!(NoRemoval, |tick, body| tick.remove_effect(body, "Frost"));
     unknown!(NoAttribute, |tick, body| tick.attribute(body, "Mood"));
     unknown!(NoTag, |tick, body| tick.grant_tag(body, "State.Hot"));
+    unknown!(NoTagToRead, |tick, body| tick.has_tag(body, "State.Hot"));
     unknown!(NoController, |tick, _body| {
         let new = tick.spawn();
         tick.attribute(new, "Speed")
@@ -650,6 +685,8 @@ mod systems {
         system "NoRemoval" = NoRemoval;
         system "NoAttribute" = NoAttribute;
         system "NoTag" = NoTag;
+        system "NoTagToRead" = NoTagToRead;
+        system "Queue" = Queue;
         system "NoController" = NoController;
         system "Look" = Look;
         system "Lost" = Lost;
@@ -995,14 +1032,20 @@ fn a_question_about_an_entity_without_a_body_fails_clearly() {
     assert_eq!(runtime.values("t.look"), Some(vec![]));
 }
 
-/// The project with one more effect, which grants `State.Cold`.
+/// The project with two more effects: `Chill` grants `State.Cold`, and `Line` waits in a queue.
 fn with_a_tag(tick: &[&str]) -> Result<Runtime, Error> {
-    use kepler_ugas::content::{Duration, EffectDef, Tag};
+    use kepler_ugas::content::{Duration, EffectDef, ExecutionPolicy, Tag};
     let mut project = loaded();
     project.game.definitions.effects.push(EffectDef {
         name: "Chill".into(),
         duration: Duration::Infinite,
         granted_tags: vec![Tag::new("State.Cold")],
+        ..EffectDef::default()
+    });
+    project.game.definitions.effects.push(EffectDef {
+        name: "Line".into(),
+        duration: Duration::Infinite,
+        execution_policy: ExecutionPolicy::RunInSequence,
         ..EffectDef::default()
     });
     with_systems_of(project, tick)
@@ -1035,12 +1078,24 @@ fn a_system_removes_effects_by_name() {
 }
 
 #[test]
+fn a_removed_effect_leaves_no_instance_waiting_in_its_queue() {
+    let mut runtime = with_a_tag(&["Queue"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert_eq!(runtime.values("t.tend").unwrap(), [2.0]);
+    let entity = runtime.entity("thing-1").unwrap();
+    let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+    assert_eq!(view.handles().count(), 0);
+}
+
+#[test]
 fn a_system_that_names_what_the_game_lacks_fails_clearly() {
     let failing = [
         "NoEffect",
         "NoRemoval",
         "NoAttribute",
         "NoTag",
+        "NoTagToRead",
         "NoController",
     ];
     let mut runtime = with_a_tag(&failing).unwrap();
@@ -1052,6 +1107,7 @@ fn a_system_that_names_what_the_game_lacks_fails_clearly() {
         "the game has no effect `Frost`",
         "has no attribute `Mood`",
         "no effect of the game grants the tag `State.Hot`",
+        "the game has no tag `State.Hot`",
         "has no UGAS controller",
     ];
     assert_eq!(failures.len(), endings.len(), "{failures:?}");

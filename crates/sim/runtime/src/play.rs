@@ -54,21 +54,21 @@ fn apply(world: &mut World, entity: Entity, effect: EffectId) -> Result<Vec<u8>,
     }
 }
 
-/// Removes the active instances of an effect, the earliest first, at most `most`. Returns how many
-/// went.
-fn take_back(
-    world: &mut World,
-    entity: Entity,
-    effect: EffectId,
-    most: usize,
-) -> Result<u64, Error> {
-    let handles: Vec<_> = view(world, entity)
-        .ok_or_else(|| no_controller(entity))?
+/// Removes the instances of an effect. With `all`, every one, those that wait in a queue first so
+/// that none of them starts. Else only the earliest active one. Returns how many went.
+fn take_back(world: &mut World, entity: Entity, effect: EffectId, all: bool) -> Result<u64, Error> {
+    let seen = view(world, entity).ok_or_else(|| no_controller(entity))?;
+    let active = seen
         .effects()
         .filter(|e| e.effect == effect)
-        .map(|e| e.handle)
-        .take(most)
-        .collect();
+        .map(|e| e.handle);
+    let handles: Vec<_> = if all {
+        let waiting = seen.waiting().filter(|(_, e)| *e == effect).map(|(h, _)| h);
+        waiting.chain(active).collect()
+    } else {
+        active.take(1).collect()
+    };
+    drop(seen);
     let mut gone = 0;
     for handle in handles {
         if remove(world, entity, handle).map_err(|e| Error::Gameplay(e.to_string()))? {
@@ -100,7 +100,11 @@ pub(crate) fn answer(
                 Gameplay::Attribute => seen.current(attribute),
                 Gameplay::BaseAttribute => seen.base(attribute),
                 _ => {
-                    let count = seen.all_tag_count(TagId::of(name)) as u64;
+                    let tag = TagId::of(name);
+                    if !content.knows_tag(tag) {
+                        return Err(Error::NoSuchTag(name.to_owned()));
+                    }
+                    let count = seen.all_tag_count(tag) as u64;
                     return Ok(count.to_le_bytes().to_vec());
                 }
             };
@@ -111,14 +115,12 @@ pub(crate) fn answer(
         Gameplay::Apply => apply(world, entity, effect(EffectId::of(name), Error::NoEffect)?),
         Gameplay::Remove => {
             let id = effect(EffectId::of(name), Error::NoEffect)?;
-            Ok(take_back(world, entity, id, usize::MAX)?
-                .to_le_bytes()
-                .to_vec())
+            Ok(take_back(world, entity, id, true)?.to_le_bytes().to_vec())
         }
         Gameplay::Grant => apply(world, entity, effect(tag_effect(name), Error::NoTag)?),
         Gameplay::Revoke => {
             let id = effect(tag_effect(name), Error::NoTag)?;
-            Ok(one(take_back(world, entity, id, 1)? == 1))
+            Ok(one(take_back(world, entity, id, false)? == 1))
         }
     }
 }

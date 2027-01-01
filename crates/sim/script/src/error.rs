@@ -57,6 +57,8 @@ pub enum Error {
     NoEffect(String),
     /// A system names a tag that no effect of the game grants, so the engine can't grant it.
     NoTag(String),
+    /// A system reads a tag that no controller can ever have.
+    NoSuchTag(String),
     /// A system reads an attribute, by its name, of an entity that lacks it.
     NoAttribute(String, String),
     /// A system reads or changes the attributes, tags or effects of an entity without a UGAS
@@ -133,6 +135,7 @@ impl fmt::Display for Error {
             Self::Query(why) => write!(f, "the question has no answer: {why}"),
             Self::NoEffect(name) => write!(f, "the game has no effect `{name}`"),
             Self::NoTag(name) => write!(f, "no effect of the game grants the tag `{name}`"),
+            Self::NoSuchTag(name) => write!(f, "the game has no tag `{name}`"),
             Self::NoAttribute(name, entity) => {
                 write!(f, "entity {entity} has no attribute `{name}`")
             }
