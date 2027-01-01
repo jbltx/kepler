@@ -13,10 +13,9 @@ mod paths;
 pub use look::{Axis, Camera, Control, Drawn, Figure, figure_of};
 
 use file::{BodyEntry, File, MotionName, ShapeName, Taker};
-use kepler_content::{Game, Kind};
+use kepler_content::{Disk, Files, Game, Kind};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The name of the file at the root of a project.
@@ -207,8 +206,16 @@ impl Problems {
 /// Everything that is wrong, each with its file and its field. A file that can't be read is one
 /// of them.
 pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
+    load_in(&Disk, folder)
+}
+
+/// [`load`], with the files of `files`, such as a project in memory.
+///
+/// # Errors
+/// As [`load`].
+pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>> {
     let mut problems = Problems::default();
-    let file = match File::read(folder) {
+    let file = match File::read(files, folder) {
         Ok(file) => file,
         Err(problem) => return Err(vec![problem]),
     };
@@ -223,11 +230,11 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
     for (list, field) in [(&file.documents, "documents"), (&file.input, "input")] {
         for (i, path) in list.iter().enumerate() {
             let field = format!("{field}[{i}]");
-            let Some(path) = paths::folder(folder, path, &field, &mut problems) else {
+            let Some(path) = paths::folder(files, folder, path, &field, &mut problems) else {
                 all_read = false;
                 continue;
             };
-            match kepler_content::check_folder(&folder.join(&path)) {
+            match kepler_content::check_folder_in(files, &folder.join(&path)) {
                 Ok(found) => {
                     for mut report in found {
                         let prefix = paths::shown(&path);
@@ -276,10 +283,11 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
         }
     }
 
-    let blocks = blocks(folder, &file, &mut problems);
+    let blocks = blocks(files, folder, &file, &mut problems);
     let (tick, order) = tick(&file, &blocks, &mut problems);
-    let presentation = presentation(folder, &file.presentation, &mut problems);
+    let presentation = presentation(files, folder, &file.presentation, &mut problems);
     let look = look::read(
+        files,
         folder,
         presentation.figures.as_deref(),
         presentation.cameras.as_deref(),
@@ -332,7 +340,7 @@ fn document_field(index: usize, path: &str) -> String {
     }
 }
 
-fn blocks(folder: &Path, file: &File, problems: &mut Problems) -> Vec<Block> {
+fn blocks(files: &dyn Files, folder: &Path, file: &File, problems: &mut Problems) -> Vec<Block> {
     let mut names = BTreeSet::new();
     let mut blocks = Vec::new();
     for (i, entry) in file.blocks.iter().enumerate() {
@@ -345,20 +353,27 @@ fn blocks(folder: &Path, file: &File, problems: &mut Problems) -> Vec<Block> {
                 format!("another block is named {}", entry.name),
             );
         }
-        let path = paths::folder(folder, &entry.path, &format!("{field}.path"), problems);
+        let path = paths::folder(
+            files,
+            folder,
+            &entry.path,
+            &format!("{field}.path"),
+            problems,
+        );
         if let Some(path) = &path {
             let manifest = path.join("block.toml");
             let field = format!("{field}.path");
-            if let Some(manifest) = paths::file(folder, &paths::shown(&manifest), &field, problems)
+            if let Some(manifest) =
+                paths::file(files, folder, &paths::shown(&manifest), &field, problems)
             {
                 let named = valid_name(&entry.name).then_some(entry.name.as_str());
-                check_manifest(folder, &manifest, named, problems);
+                check_manifest(files, folder, &manifest, named, problems);
             }
         }
         let code = entry
             .code
             .as_ref()
-            .and_then(|code| paths::file(folder, code, &format!("{field}.code"), problems));
+            .and_then(|code| paths::file(files, folder, code, &format!("{field}.code"), problems));
         let mut systems = BTreeSet::new();
         for (j, system) in entry.systems.iter().enumerate() {
             let field = format!("{field}.systems[{j}]");
@@ -382,7 +397,13 @@ fn blocks(folder: &Path, file: &File, problems: &mut Problems) -> Vec<Block> {
 }
 
 /// Reads a `block.toml` as `kepler-blocks` does, and checks that it declares the block's `name`.
-fn check_manifest(folder: &Path, manifest: &Path, name: Option<&str>, problems: &mut Problems) {
+fn check_manifest(
+    files: &dyn Files,
+    folder: &Path,
+    manifest: &Path,
+    name: Option<&str>,
+    problems: &mut Problems,
+) {
     let file = paths::shown(manifest);
     let mut report = |field: &str, message: String| {
         problems.0.push(Problem {
@@ -391,14 +412,20 @@ fn check_manifest(folder: &Path, manifest: &Path, name: Option<&str>, problems: 
             message,
         });
     };
-    let mut text = String::new();
     let limit = u64::try_from(kepler_blocks::MAX_MANIFEST).unwrap_or(u64::MAX);
-    if let Err(e) = std::fs::File::open(folder.join(manifest))
-        .and_then(|f| f.take(limit + 1).read_to_string(&mut text))
-    {
-        report("", format!("can't be read: {e}"));
-        return;
-    }
+    let read = files
+        .read(&folder.join(manifest), limit + 1)
+        .and_then(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        });
+    let text = match read {
+        Ok(text) => text,
+        Err(e) => {
+            report("", format!("can't be read: {e}"));
+            return;
+        }
+    };
     match kepler_blocks::Manifest::parse(&text) {
         Ok(read) => {
             if let Some(name) = name.filter(|name| *name != read.name) {
@@ -592,19 +619,30 @@ fn bodies(entries: &[BodyEntry], game: &Game, problems: &mut Problems) -> Vec<Bo
     bodies
 }
 
-fn presentation(folder: &Path, file: &file::Presentation, problems: &mut Problems) -> Presentation {
+fn presentation(
+    files: &dyn Files,
+    folder: &Path,
+    file: &file::Presentation,
+    problems: &mut Problems,
+) -> Presentation {
     let one = |path: &Option<String>, field: &str, problems: &mut Problems| {
         let path = path.as_ref()?;
-        paths::file(folder, path, &format!("presentation.{field}"), problems)
+        paths::file(
+            files,
+            folder,
+            path,
+            &format!("presentation.{field}"),
+            problems,
+        )
     };
     let many = |list: &[String], field: &str, any: bool, problems: &mut Problems| {
         let mut found = Vec::new();
         for (i, path) in list.iter().enumerate() {
             let field = format!("presentation.{field}[{i}]");
             let path = if any {
-                paths::any(folder, path, &field, problems)
+                paths::any(files, folder, path, &field, problems)
             } else {
-                paths::file(folder, path, &field, problems)
+                paths::file(files, folder, path, &field, problems)
             };
             found.extend(path);
         }
@@ -642,7 +680,7 @@ fn instances(game: &Game) -> BTreeSet<&str> {
 }
 
 /// Checks the figure map and the camera rigs against the documents.
-fn seen(look: look::Read, game: &Game, problems: &mut Problems) -> (Vec<Figure>, Vec<Camera>) {
+fn seen(look: look::Read<'_>, game: &Game, problems: &mut Problems) -> (Vec<Figure>, Vec<Camera>) {
     let instances = instances(game);
     let controllers = named(game, Kind::GameplayController);
     let entities = instances.union(&controllers).copied().collect();

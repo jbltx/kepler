@@ -2,6 +2,7 @@
 //! without a symbolic link on the way, which could lead out of it.
 
 use crate::Problems;
+use kepler_content::{Entry, Files};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,30 +13,33 @@ enum Want {
 }
 
 pub(crate) fn file(
+    files: &dyn Files,
     root: &Path,
     path: &str,
     field: &str,
     problems: &mut Problems,
 ) -> Option<PathBuf> {
-    find(root, path, field, Want::File, problems)
+    find(files, root, path, field, Want::File, problems)
 }
 
 pub(crate) fn folder(
+    files: &dyn Files,
     root: &Path,
     path: &str,
     field: &str,
     problems: &mut Problems,
 ) -> Option<PathBuf> {
-    find(root, path, field, Want::Folder, problems)
+    find(files, root, path, field, Want::Folder, problems)
 }
 
 pub(crate) fn any(
+    files: &dyn Files,
     root: &Path,
     path: &str,
     field: &str,
     problems: &mut Problems,
 ) -> Option<PathBuf> {
-    find(root, path, field, Want::Any, problems)
+    find(files, root, path, field, Want::Any, problems)
 }
 
 /// A relative path as messages show it, with `/` in between.
@@ -45,6 +49,7 @@ pub(crate) fn shown(path: &Path) -> String {
 }
 
 fn find(
+    files: &dyn Files,
     root: &Path,
     text: &str,
     field: &str,
@@ -66,19 +71,19 @@ fn find(
     let mut last = None;
     for part in path {
         at.push(part);
-        match at.symlink_metadata() {
-            Ok(meta) if meta.file_type().is_symlink() => {
+        match files.entry(&at) {
+            Ok(Entry::Link) => {
                 problems.add(field, format!("{text} goes through a symbolic link"));
                 return None;
             }
-            Ok(meta) => last = Some(meta.file_type()),
+            Ok(entry) => last = Some(entry),
             Err(_) => {
                 problems.add(field, format!("{text} isn't there"));
                 return None;
             }
         }
     }
-    let (is_dir, is_file) = last.map_or((false, false), |t| (t.is_dir(), t.is_file()));
+    let (is_dir, is_file) = (last == Some(Entry::Folder), last == Some(Entry::File));
     // A pipe or a socket is neither: whoever opens it could wait forever.
     let wrong = match want {
         _ if !is_dir && !is_file => Some("is neither a file nor a folder"),

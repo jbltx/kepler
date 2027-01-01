@@ -4,6 +4,7 @@
 
 use crate::file::read_toml;
 use crate::{Problem, name_rule, paths, valid_name};
+use kepler_content::Files;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
@@ -201,48 +202,51 @@ struct StateName {
 }
 
 /// The files of the look, read but not yet checked against the documents.
-#[derive(Default)]
-pub(crate) struct Read {
+pub(crate) struct Read<'a> {
     figures: Option<(String, FiguresFile)>,
     cameras: Option<(String, CamerasFile)>,
     /// The states of `presentation.states`, if it is there and names them.
     states: Option<BTreeSet<String>>,
     models: Vec<PathBuf>,
+    files: &'a dyn Files,
     folder: PathBuf,
 }
 
 /// Reads the figure map and the camera rigs that `presentation` names. Each one is a path that
 /// was found.
-pub(crate) fn read(
+pub(crate) fn read<'a>(
+    files: &'a dyn Files,
     folder: &Path,
     figures: Option<&Path>,
     cameras: Option<&Path>,
     states: Option<&Path>,
     models: &[PathBuf],
     problems: &mut Vec<Problem>,
-) -> Read {
-    let figures = take(folder, figures, problems);
-    let cameras = take(folder, cameras, problems);
+) -> Read<'a> {
+    let figures = take(files, folder, figures, problems);
+    let cameras = take(files, folder, cameras, problems);
     // Only a figure map names states.
     let states = states.filter(|_| figures.is_some());
-    let states = take(folder, states, problems)
+    let states = take(files, folder, states, problems)
         .map(|(_, file): (String, StatesFile)| file.state.into_iter().map(|s| s.name).collect());
     Read {
         figures,
         cameras,
         states,
         models: models.to_vec(),
+        files,
         folder: folder.to_path_buf(),
     }
 }
 
 fn take<T: DeserializeOwned>(
+    files: &dyn Files,
     folder: &Path,
     path: Option<&Path>,
     problems: &mut Vec<Problem>,
 ) -> Option<(String, T)> {
     let shown = paths::shown(path?);
-    match read_toml(folder, &shown) {
+    match read_toml(files, folder, &shown) {
         Ok(file) => Some((shown, file)),
         Err(problem) => {
             problems.push(problem);
@@ -262,7 +266,7 @@ pub(crate) struct Names<'a> {
 
 /// Checks the figure map and the camera rigs against the documents and the other files.
 pub(crate) fn check(
-    read: Read,
+    read: Read<'_>,
     names: &Names<'_>,
     problems: &mut Vec<Problem>,
 ) -> (Vec<Figure>, Vec<Camera>) {
@@ -284,7 +288,7 @@ pub(crate) fn check(
 fn check_figures(
     file: &str,
     figures: &FiguresFile,
-    read: &Read,
+    read: &Read<'_>,
     names: &Names<'_>,
     problems: &mut Vec<Problem>,
 ) -> Vec<Figure> {
@@ -343,6 +347,7 @@ fn check_figures(
         let model = Path::new(&entry.model);
         let mut local = crate::Problems::default();
         let there = paths::file(
+            read.files,
             &read.folder,
             &entry.model,
             &format!("{field}.model"),

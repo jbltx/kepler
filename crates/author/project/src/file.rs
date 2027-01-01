@@ -1,9 +1,9 @@
 //! The text of `project.toml`.
 
 use crate::{MAX_PROJECT_FILE, PROJECT_FILE, Problem};
+use kepler_content::{Entry, Files};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::io::Read;
 use std::path::Path;
 use toml::de::{DeTable, DeValue};
 
@@ -100,14 +100,18 @@ pub(crate) enum Taker {
 }
 
 impl File {
-    pub fn read(folder: &Path) -> Result<Self, Problem> {
-        read_toml(folder, PROJECT_FILE)
+    pub fn read(files: &dyn Files, folder: &Path) -> Result<Self, Problem> {
+        read_toml(files, folder, PROJECT_FILE)
     }
 }
 
 /// Reads the TOML file at `shown`, relative to `folder`, with no more than [`MAX_PROJECT_FILE`]
 /// bytes. A problem names the file, and the field where the text goes wrong.
-pub(crate) fn read_toml<T: DeserializeOwned>(folder: &Path, shown: &str) -> Result<T, Problem> {
+pub(crate) fn read_toml<T: DeserializeOwned>(
+    files: &dyn Files,
+    folder: &Path,
+    shown: &str,
+) -> Result<T, Problem> {
     let problem = |message: String| Problem {
         file: shown.into(),
         field: String::new(),
@@ -115,19 +119,18 @@ pub(crate) fn read_toml<T: DeserializeOwned>(folder: &Path, shown: &str) -> Resu
     };
     let path = folder.join(shown);
     // A link could lead out of the project, and a pipe could keep the read waiting.
-    match path.symlink_metadata() {
-        Ok(meta) if meta.file_type().is_symlink() => {
+    match files.entry(&path) {
+        Ok(Entry::Link) => {
             return Err(problem(
                 "is a symbolic link, which could lead out of the project".into(),
             ));
         }
-        Ok(meta) if !meta.is_file() => return Err(problem("isn't a file".into())),
-        Ok(_) => {}
+        Ok(Entry::File) => {}
+        Ok(_) => return Err(problem("isn't a file".into())),
         Err(e) => return Err(problem(format!("can't be read: {e}"))),
     }
-    let mut bytes = Vec::new();
-    std::fs::File::open(&path)
-        .and_then(|f| f.take(MAX_PROJECT_FILE + 1).read_to_end(&mut bytes))
+    let bytes = files
+        .read(&path, MAX_PROJECT_FILE + 1)
         .map_err(|e| problem(format!("can't be read: {e}")))?;
     if bytes.len() as u64 > MAX_PROJECT_FILE {
         return Err(problem(format!("has more than {MAX_PROJECT_FILE} bytes")));

@@ -977,3 +977,30 @@ fn a_region_with_a_filter_is_refused() {
         );
     }
 }
+
+/// Each file under `folder`, by its path from `root` with `/` in between.
+fn files_of(root: &Path, folder: &Path, into: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files_of(root, &path, into);
+        } else {
+            let name = path.strip_prefix(root).unwrap().to_string_lossy();
+            into.insert(name.replace('\\', "/"), fs::read(&path).unwrap());
+        }
+    }
+}
+
+/// A project in memory, such as one that a web page fetched, loads as it does from its folder.
+#[test]
+fn a_project_in_memory_loads_as_from_its_folder() {
+    let mut files = std::collections::BTreeMap::new();
+    files_of(&example(), &example(), &mut files);
+    let memory = kepler_content::Memory::new(files.clone());
+    let project = kepler_project::load_in(&memory, Path::new("")).unwrap();
+    assert_eq!(format!("{project:?}"), format!("{:?}", loaded()));
+    // And a missing document is a problem, as on disk.
+    files.retain(|name, _| !name.starts_with("entities/"));
+    let memory = kepler_content::Memory::new(files);
+    assert!(kepler_project::load_in(&memory, Path::new("")).is_err());
+}

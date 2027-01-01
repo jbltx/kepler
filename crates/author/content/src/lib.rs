@@ -11,6 +11,7 @@ mod convert;
 #[cfg(test)]
 mod corpus;
 mod fields;
+mod files;
 mod folder;
 mod game;
 mod kind;
@@ -27,7 +28,8 @@ mod spelling;
 mod value;
 mod yaml;
 
-pub use folder::{check_folder, load_folder};
+pub use files::{Disk, Entry, Files, Memory};
+pub use folder::{check_folder, check_folder_in, load_folder};
 pub use game::{Game, Load, load};
 pub use kind::Kind;
 pub use read::{Format, MAX_DEPTH, MAX_KEY, MAX_TEXT};
