@@ -1,0 +1,250 @@
+//! Any project, as `kepler-project` reads it, run by `kepler-runtime` (decision 0012). The commands
+//! know nothing of its game: its documents, input actions and block systems say everything.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use kepler_content::Kind;
+use kepler_project::Project;
+use kepler_protocol::{InputValue, playtest};
+use kepler_replay::{Game, Header, Recorder, why::Explain};
+use kepler_runtime::{Actions, MAX_PLAYERS, Runtime};
+use kepler_script::{Engine, Script};
+use kepler_ugas::Time;
+use xxhash_rust::xxh3::xxh3_64;
+
+use crate::games::Start;
+use crate::play::{self, Failure, Line, Played, read_json, wrong};
+
+/// Of a script that names no seed.
+const SEED: u64 = 7;
+
+/// A project folder with the compiled code of its blocks, ready to start many times.
+pub struct Folder {
+    project: Project,
+    /// By block: its wasm module and that module's hash, for the replay's header.
+    code: BTreeMap<String, (Vec<u8>, u64)>,
+}
+
+/// Whether `path` is a project folder: it holds a `project.toml`.
+pub fn is_project(path: &Path) -> bool {
+    path.join("project.toml").is_file()
+}
+
+/// A running project, and the failures of its systems so far. The runtime can't know the
+/// replay's questions, so this answers them.
+pub struct Run(Runtime, Vec<String>);
+
+impl Run {
+    /// Each system that failed, with its tick. A failed system changes nothing and the tick goes on.
+    pub fn failures(&self) -> &[String] {
+        &self.1
+    }
+}
+
+impl Game for Run {
+    const NAME: &'static str = Runtime::NAME;
+    type Input = Actions;
+    type Error = kepler_runtime::Error;
+
+    fn input(&mut self, input: &Actions) -> Result<(), Self::Error> {
+        self.0.input(input)
+    }
+
+    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.0.tick()?;
+        self.1.extend(self.0.take_failures());
+        Ok(())
+    }
+
+    fn world(&self) -> &kepler_ecs::World {
+        self.0.world()
+    }
+
+    fn world_mut(&mut self) -> &mut kepler_ecs::World {
+        self.0.world_mut()
+    }
+}
+
+/// The entities of a project have no names yet, so a question names none.
+impl Explain for Run {
+    fn entity(&self, _name: &str) -> Option<kepler_ecs::Entity> {
+        None
+    }
+
+    fn name(&self, _entity: kepler_ecs::Entity) -> Option<String> {
+        None
+    }
+}
+
+impl Start for Folder {
+    type Game = Run;
+
+    const OPTION: &'static str = "--project";
+
+    fn read(path: &Path) -> Result<Self, Failure> {
+        let project = kepler_project::load(path).map_err(|problems| {
+            let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
+            wrong(format!("{}: {}", path.display(), lines.join("\n")))
+        })?;
+        let mut code = BTreeMap::new();
+        for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
+            let file: PathBuf = match &block.code {
+                Some(file) => path.join(file),
+                None => {
+                    let why = format!("the block `{}` has systems but no code", block.name);
+                    return Err(wrong(why));
+                }
+            };
+            let bytes = fs::read(&file).map_err(|e| wrong(format!("{}: {e}", file.display())))?;
+            let hash = xxh3_64(&bytes);
+            code.insert(block.name.clone(), (bytes, hash));
+        }
+        Ok(Self { project, code })
+    }
+
+    fn built_in() -> Option<Self> {
+        None
+    }
+
+    fn play(script: &Path, documents: Option<&Path>) -> Result<Played<Actions>, Failure> {
+        let folder = documents.ok_or_else(|| wrong("say which project to play"))?;
+        let from = Self::read(folder)?;
+        let script: playtest::Script = read_json(script)?;
+        let seed = script.seed().map_or(SEED, |seed| seed.0);
+        let mut recorder = Recorder::new(from.start(seed)?, from.header(seed)?, play::EVERY);
+        let lines = press(&mut recorder, &from.actions(), script.steps())?;
+        Played::end(recorder, lines)
+    }
+
+    fn header(&self, seed: u64) -> Result<Header, Failure> {
+        Ok(self.start(seed)?.0.header())
+    }
+
+    fn start(&self, seed: u64) -> Result<Run, Failure> {
+        let engine = Engine::new();
+        let mut scripts = BTreeMap::new();
+        for (block, (bytes, hash)) in &self.code {
+            let script = Script::wasm(&engine, bytes)
+                .map_err(|e| wrong(format!("the code of the block `{block}`: {e}")))?;
+            scripts.insert(block.clone(), (script, *hash));
+        }
+        let runtime = Runtime::new(&self.project, scripts, seed)
+            .map_err(|e| wrong(format!("the project can't start: {e}")))?;
+        Ok(Run(runtime, Vec::new()))
+    }
+
+    fn can_follow(&self, before: &Self) -> Result<(), Failure> {
+        if self.project.name != before.project.name {
+            let (now, was) = (&self.project.name, &before.project.name);
+            return Err(wrong(format!(
+                "the project is `{now}`, but the run was of `{was}`"
+            )));
+        }
+        if self.project.tick != before.project.tick {
+            return Err(wrong("the project runs other systems, or in another order"));
+        }
+        Ok(())
+    }
+
+    fn run(&self, recorder: &mut Recorder<Run>, steps: &Path) -> Result<Vec<Line>, Failure> {
+        let steps = playtest::Script::new(None, read_json(steps)?).map_err(wrong)?;
+        press(recorder, &self.actions(), steps.steps())
+    }
+}
+
+impl Folder {
+    /// The names of the project's input actions, so that a step that sets another fails itself.
+    fn actions(&self) -> BTreeSet<&str> {
+        let documents = self.project.game.documents.iter();
+        let actions = documents.filter(|d| d.kind == Kind::InputAction);
+        actions.filter_map(kepler_content::Document::name).collect()
+    }
+}
+
+/// Runs the steps of a playtest. An action that a step sets keeps its value until a step sets it
+/// again, as a key stays down, so each tick sends it.
+fn press(
+    recorder: &mut Recorder<Run>,
+    actions: &BTreeSet<&str>,
+    steps: &[playtest::Step],
+) -> Result<Vec<Line>, Failure> {
+    let half = Time::from_seconds(0.5 / 60.0).expect("a time");
+    let mut held: BTreeMap<u32, BTreeMap<String, f64>> = BTreeMap::new();
+    let mut seconds = Time::default();
+    let first = recorder.tick();
+    let mut lines = vec![];
+    for (number, step) in (1..).zip(steps) {
+        let fail = |why: String| wrong(format!("step {number}: {why}"));
+        match step {
+            playtest::Step::Set(set) => {
+                if set.player >= MAX_PLAYERS {
+                    let why = format!(
+                        "player {} is too many: at most {MAX_PLAYERS} play",
+                        set.player
+                    );
+                    return Err(fail(why));
+                }
+                let values = held.entry(set.player).or_default();
+                for (action, value) in &set.set {
+                    let InputValue::One(value) = value else {
+                        let action = action.as_str();
+                        return Err(fail(format!("the action `{action}` takes one number")));
+                    };
+                    let action = action.as_str();
+                    if !actions.contains(action) {
+                        let why = format!("the project has no InputAction named {action}");
+                        return Err(fail(why));
+                    }
+                    values.insert(action.to_owned(), *value);
+                }
+            }
+            playtest::Step::Advance(step) => {
+                let length = Time::from_seconds(step.advance.get());
+                let length = length.ok_or_else(|| fail("a time that can't be".into()))?;
+                seconds = seconds.after(length);
+                // A tick and a half later must still be on the clock, or no tick would reach the end.
+                if seconds.after(Time::from_ticks(1)).after(half) == Time::from_ticks(u64::MAX) {
+                    return Err(fail("the run would outlast the clock".into()));
+                }
+                let end = first + ticks_at(seconds, recorder.tick() - first, half);
+                while recorder.tick() < end {
+                    for (player, values) in &held {
+                        let input = Actions {
+                            player: *player,
+                            values: values.clone(),
+                        };
+                        recorder.input(input).map_err(|e| fail(e.to_string()))?;
+                    }
+                    recorder.advance(1).map_err(|e| fail(e.to_string()))?;
+                }
+                if let Some(first) = recorder.game().failures().first() {
+                    return Err(Failure(play::FAILED, format!("step {number}: {first}")));
+                }
+            }
+            playtest::Step::Observe(step) => lines.push(Line::Label {
+                tick: recorder.tick(),
+                label: step.observe.as_str().to_owned(),
+            }),
+            _ => {
+                let why = "a project only takes `set`, `advance` and `observe` here yet";
+                return Err(fail(why.into()));
+            }
+        }
+    }
+    Ok(lines)
+}
+
+/// The ticks since the start after this time: the nearest, and the later one of two. `Time` is
+/// exact, so half a tick rounds the same way on every machine. The count goes on from `from`, the
+/// ticks of an earlier time, and the time must be a tick and a half short of the clock's end.
+fn ticks_at(time: Time, from: u64, half: Time) -> u64 {
+    let mut tick = from;
+    while time >= Time::from_ticks(tick).after(half) {
+        tick += 1;
+    }
+    tick
+}

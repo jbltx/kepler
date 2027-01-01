@@ -15,13 +15,19 @@ kepler-arena = { workspace = true }
 kepler-audit = { workspace = true }
 kepler-blocks = { workspace = true }
 kepler-content = { workspace = true }
+kepler-ecs = { workspace = true }
 kepler-hub = { workspace = true }
 kepler-netsim = { workspace = true }
+kepler-project = { workspace = true }
 kepler-protocol = { workspace = true }
 kepler-relay = { workspace = true }
 kepler-replay = { workspace = true }
 # Not in the workspace's list yet: only the command line uses it so far.
 kepler-rollback = { path = "../../crates/net/rollback" }
+# Not in the workspace's list yet: only the runtime's tests and the command line use it so far.
+kepler-runtime = { path = "../../crates/sim/runtime" }
+# With `wasm`: a project's blocks bring their systems as wasm modules.
+kepler-script = { workspace = true, features = ["wasm"] }
 kepler-server = { workspace = true }
 kepler-ugas = { workspace = true }
 kepler-wire = { workspace = true }
@@ -31,8 +37,8 @@ signal-hook = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tungstenite = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
-kepler-ecs = { workspace = true }
 kepler-ui = { workspace = true }
 rcgen = { workspace = true }

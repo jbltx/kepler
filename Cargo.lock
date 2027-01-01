@@ -1674,10 +1674,13 @@ dependencies = [
  "kepler-ecs",
  "kepler-hub",
  "kepler-netsim",
+ "kepler-project",
  "kepler-protocol",
  "kepler-relay",
  "kepler-replay",
  "kepler-rollback",
+ "kepler-runtime",
+ "kepler-script",
  "kepler-server",
  "kepler-ugas",
  "kepler-ui",
@@ -1688,6 +1691,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "tungstenite",
+ "xxhash-rust",
 ]
 
 [[package]]
