@@ -1,6 +1,8 @@
 //! The neutral example project loads, and each broken copy of it is refused with its file and field.
 
-use kepler_project::{Axis, Control, Drawn, Problem, Project, Role, SystemRef, load};
+use kepler_project::{
+    Axis, Control, Drawn, Figure, Problem, Project, Role, SystemRef, figure_of, load,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -135,6 +137,50 @@ fn the_example_names_a_figure_and_a_camera() {
     );
     assert_eq!(camera.controls[0].axis, Axis::Yaw);
     assert_eq!(camera.controls[0].min, None);
+}
+
+#[test]
+fn the_most_precise_figure_draws_an_entity() {
+    let root = std::env::temp_dir().join(format!(
+        "kepler-project-{}-figure-overlap",
+        std::process::id()
+    ));
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    copy(&example(), &root);
+    // The instance mover-1 has the controller Mover: both figures match it.
+    let more = "[[figure]]\ninstance = \"mover-1\"\nmodel = \"models/mover.gltf\"\nscale = 2\n";
+    let path = root.join("figures.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}\n{more}")).unwrap();
+    let result = load(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let project = result.unwrap_or_else(|problems| panic!("{:#?}", shown(&problems)));
+    let figures = &project.figures;
+    assert_eq!(figures.len(), 2);
+    let of = |instance, controller| figure_of(figures, instance, controller, &[]);
+    let instance = Drawn::Instance("mover-1".into());
+    let controller = Drawn::Controller("Mover".into());
+    assert_eq!(of(Some("mover-1"), Some("Mover")).unwrap().draws, instance);
+    assert_eq!(
+        of(Some("mover-2"), Some("Mover")).unwrap().draws,
+        controller
+    );
+    assert_eq!(of(None, Some("Mover")).unwrap().draws, controller);
+    assert_eq!(of(Some("mover-2"), Some("Other")), None);
+    // A tag comes last, and of two tags the first figure of the file wins.
+    let tag = |name: &str| Figure {
+        draws: Drawn::Tag(name.into()),
+        ..figures[0].clone()
+    };
+    let tagged = [tag("B"), figures[0].clone(), tag("A")];
+    let drawn = |controller, tags: &[&str]| {
+        figure_of(&tagged, None, controller, tags).map(|f| f.draws.clone())
+    };
+    assert_eq!(drawn(None, &["A", "B"]), Some(Drawn::Tag("B".into())));
+    assert_eq!(drawn(None, &["A"]), Some(Drawn::Tag("A".into())));
+    assert_eq!(drawn(Some("Mover"), &["A", "B"]), Some(controller));
 }
 
 /// Replaces a text of the file at `path` in the project, which must be there.

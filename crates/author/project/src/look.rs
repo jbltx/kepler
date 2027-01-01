@@ -34,6 +34,22 @@ pub enum Drawn {
     Tag(String),
 }
 
+/// The figure that draws an entity, of `figures` in the order of the file. Several figures can
+/// match one entity, such as one for its instance and one for its controller. The most precise
+/// one wins: its instance, else its controller, else the first figure of the file that draws
+/// one of its `tags`. `None` when nothing draws it.
+pub fn figure_of<'a>(
+    figures: &'a [Figure],
+    instance: Option<&str>,
+    controller: Option<&str>,
+    tags: &[&str],
+) -> Option<&'a Figure> {
+    let by = |wanted: &dyn Fn(&Drawn) -> bool| figures.iter().find(|f| wanted(&f.draws));
+    by(&|d| matches!(d, Drawn::Instance(n) if Some(n.as_str()) == instance))
+        .or_else(|| by(&|d| matches!(d, Drawn::Controller(n) if Some(n.as_str()) == controller)))
+        .or_else(|| by(&|d| matches!(d, Drawn::Tag(n) if tags.contains(&n.as_str()))))
+}
+
 /// A camera, and the input actions that move it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Camera {

@@ -102,7 +102,7 @@ The order of the file is the order of the roles: a join gives a newcomer the fir
 
 ## The figure map
 
-`presentation.figures` names a TOML file that says what draws each entity. The player reads it, so the engine draws no entity of its own.
+`presentation.figures` names a TOML file that says what draws each entity, so the engine draws no entity of its own. For now `kepler-project` loads and checks it, and gives it as `Project::figures`. The player doesn't read it yet: until it does, these models don't show in the player.
 
 ```toml
 [[figure]]
@@ -116,14 +116,16 @@ moving = ["Armature|Move", "move"]
 
 | Field | Means |
 |---|---|
-| `instance`, `controller` or `tag` | What it draws, with exactly one of them: the placement of a scene with this instance name, every entity with this controller, or every entity with this tag of a `TagRegistry`. Two figures never draw the same one |
+| `instance`, `controller` or `tag` | What it draws, with exactly one of them: the placement of a scene with this instance name, every entity with this controller, or every entity with this tag of a `TagRegistry`. Two figures never name the same one |
 | `model` | A file that is there, in one of `presentation.models` |
 | `scale` | More than 0 |
 | `clips` | For a state of `presentation.states`, the names of its clip, the first one that the model has first. A state that isn't here takes the clips of `states.toml` |
 
+Several figures can match one entity, such as one for its instance and one for its controller. Only one draws it, the most precise: the figure of its instance, else of its controller, else the first figure of the file that names one of its tags. `figure_of` picks it.
+
 ## Camera rigs
 
-`presentation.cameras` names a TOML file of cameras. The engine has no camera mode: a view from behind, from above or from the eyes is a rig that a project writes. A control changes one value of the camera while an input action moves; whoever binds keys or sticks to the action does so in the input documents.
+`presentation.cameras` names a TOML file of cameras. The engine has no camera mode: a view from behind, from above or from the eyes is a rig that a project writes. A control changes one value of the camera while an input action moves; whoever binds keys or sticks to the action does so in the input documents. Like the figure map, the loader checks the rigs, but the player doesn't use them yet.
 
 ```toml
 [[camera]]
