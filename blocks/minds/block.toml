@@ -1,0 +1,20 @@
+name = "minds"
+version = "1.0.0"
+about = "A player or a session drives a unit by decisions: walk, chase, stand. Each holds for two seconds. It can also say a line."
+license = "MIT"
+adds = [
+    "entities/mind_actions.yaml",
+    "entities/mind_attribute_set.yaml",
+    "systems/minds/Cargo.toml",
+    "systems/minds/src/lib.rs",
+    "systems/minds/src/mind.rs",
+]
+
+[needs]
+tags = ["State.Dead"]
+
+[[system]]
+name = "Mind"
+crate = "minds"
+reads = { components = ["mind_driver"] }
+writes = { components = ["mind_decision", "mind_says", "mind_kept", "chase_targets", "chase_facing"] }
