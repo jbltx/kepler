@@ -149,5 +149,9 @@ pub(crate) fn answer(
             Ok(one(take_back(world, entity, id, false)? == 1))
         }
         Gameplay::RemoveHandle => remove_one(world, entity, name),
+        // The runtime answers these from its scenes, before it asks here.
+        Gameplay::LeaveRegions | Gameplay::KeepOut | Gameplay::LetIn => {
+            Err(Error::Gameplay("the game has no regions".into()))
+        }
     }
 }
