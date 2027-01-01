@@ -98,6 +98,26 @@ pub fn play(
     )
 }
 
+/// Plays a project in a window until somebody closes it, with its screens.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn play_project(
+    show: crate::project::ProjectShow,
+    controls: crate::drive::Drive,
+    screens: Vec<Shown>,
+    post: bool,
+) -> Result {
+    let attributes = Window::default_attributes()
+        .with_title(NAME)
+        .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
+    open(
+        Player::new(show),
+        controls,
+        None,
+        (attributes, post),
+        screens,
+    )
+}
+
 /// Plays in a canvas. It returns at once, and the browser calls us from then on. With an `owner`,
 /// it shows the run of arena that a host or a server owns. Without post effects if `post` is false.
 #[cfg(target_arch = "wasm32")]

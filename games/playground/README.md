@@ -8,12 +8,15 @@ Everything is data in this folder, as [projects](../../docs/guide/concepts/proje
 logic is the block [`seek`](blocks/seek/KB.md), whose crate `kepler play` cooks when it runs.
 
 ```bash
+cargo run -p kepler-player -- games/playground
 cargo run -p kepler -- play games/playground --script games/playground/playtests/drive.json
 cargo test -p kepler-playground
 ```
 
+In the window, W, A, S and D drive the ball and Q and E turn the camera: `input/keys.yaml` binds them.
+
 `tests/` plays each playtest in `playtests/` headless through `kepler-runtime`, checks where the
 balls went, and that the block gives the same state hashes cooked to wasm as native.
 
-The player doesn't read a project's screens, figure map and cameras yet. The loader checks them, and
-the tests read the HUD as the player will.
+The player shows the HUD and follows with the camera rig. It draws each body as its shape and plays
+no sound yet: the figure map and the sound table come next (#946).

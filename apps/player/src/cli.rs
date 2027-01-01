@@ -25,7 +25,12 @@ const USED_WRONG: u8 = 2;
 /// `hero.glb.markers.json`. `build.rs` embeds arena's by the same name.
 const MARKERS_SUFFIX: &str = ".markers.json";
 
-const USAGE: &str = "usage: kepler-player [options]
+const USAGE: &str = "usage: kepler-player [options] [project folder]
+
+  <project folder>      plays the project in this folder, the one with its project.toml. Its
+                        InputMapping documents bind the keys to the actions of its first role, its
+                        screens read its resources by name, and its first camera rig follows. Goes
+                        alone, or with --frames, --script, --screenshot and --no-post
 
   --bodies <n>          plays a pile of this many bodies instead of arena, at most 10000
   --frames <n>          plays this many ticks without a window, and says how long they took
@@ -108,11 +113,13 @@ struct Options {
     restored: Option<PathBuf>,
     /// With `--join`: writes what the delay and the frames do.
     trace: bool,
+    /// A project folder to play.
+    project: Option<PathBuf>,
 }
 
 /// `None` for `--help`.
 fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lexopt::Error> {
-    use lexopt::prelude::{Long, Short, ValueExt};
+    use lexopt::prelude::{Long, Short, Value, ValueExt};
     let mut options = Options::default();
     // A number of ticks, or a file with --join, which may come later.
     let mut hashes = None;
@@ -141,6 +148,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
                 options.cert_hash = Some(hash);
             }
             Long("help") | Short('h') => return Ok(None),
+            Value(folder) if options.project.is_none() => options.project = Some(folder.into()),
             _ => return Err(arg.unexpected()),
         }
     }
@@ -151,6 +159,20 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         Some(file) if options.join.is_some() => options.restored = Some(file.into()),
         Some(ticks) => options.hashes = Some(ticks.parse()?),
         None => {}
+    }
+    let project = Options {
+        project: options.project.clone(),
+        frames: options.frames,
+        script: options.script.clone(),
+        screenshot: options.screenshot.clone(),
+        no_post: options.no_post,
+        ..Options::default()
+    };
+    if options.project.is_some() && options != project {
+        return Err(
+            "a project folder goes alone, or with --frames, --script, --screenshot or --no-post"
+                .into(),
+        );
     }
     let joins = Options {
         join: options.join.clone(),
@@ -308,6 +330,9 @@ fn play(options: &Options) -> Result {
     if let Some(path) = &options.restored {
         file::may_replace_restored(path)?;
     }
+    if let Some(folder) = &options.project {
+        return play_project(folder, options);
+    }
     match (options.hashes, options.frames) {
         (Some(ticks), _) => print_hashes(options.bodies, ticks),
         (None, Some(frames)) => without_window(options, frames),
@@ -319,6 +344,28 @@ fn play(options: &Options) -> Result {
             join(options)?,
         ),
     }
+}
+
+/// The seed of a project in the player. A replay of the window isn't kept yet, so any seed does.
+const PROJECT_SEED: u64 = 7;
+
+/// Plays the project in `folder`, in a window or for `--frames` without one.
+fn play_project(folder: &Path, options: &Options) -> Result {
+    let (show, screens) = crate::project::open(folder, PROJECT_SEED)?;
+    let controls = crate::drive::Drive::new(show.project());
+    let Some(frames) = options.frames else {
+        return window::play_project(show, controls, screens, !options.no_post);
+    };
+    let presses = options.script.as_deref().map(script::read).transpose()?;
+    let gpu = pollster::block_on(Gpu::new())?;
+    let out = picture::Out {
+        screenshot: options.screenshot.as_deref(),
+        replay: None,
+        post: !options.no_post,
+        preset: None,
+    };
+    let presses = presses.unwrap_or_default();
+    picture::play(&gpu, show, controls, &presses, frames, out, screens)
 }
 
 /// The server of `--join`, once it took the hello.
@@ -623,9 +670,16 @@ mod tests {
             cert_hash: None,
             restored: None,
             trace: false,
+            project: None,
         };
         assert_eq!(good, Some(want));
         assert!(parse(&["--controls"]).unwrap().unwrap().controls);
+        let project = parse(&["my-project"]).unwrap().unwrap();
+        assert_eq!(project.project, Some("my-project".into()));
+        let shot = ["--frames", "9", "--screenshot", "a.png", "my-project"];
+        let shot = parse(&shot).unwrap().unwrap();
+        assert_eq!(shot.project, Some("my-project".into()));
+        assert_eq!(shot.frames, Some(9));
         let model = parse(&["--model", "hero.glb", "--frames", "9"])
             .unwrap()
             .unwrap();
@@ -650,7 +704,11 @@ mod tests {
             &["--bodies", "5", "--replay", "a.replay"],
             &["--hashes", "5", "--replay", "a.replay"],
             &["--bodies", "-1"],
-            &["scene"],
+            &["a", "b"],
+            &["my-project", "--bodies", "5"],
+            &["my-project", "--replay", "a.replay"],
+            &["my-project", "--hashes", "5"],
+            &["my-project", "--model", "a.glb"],
             &["--key", "Fire:Mouse.LeftButton:Key.F", "--frames", "9"],
             &["--reset-keys", "--bodies", "5"],
             &["--bench", "--frames", "9"],

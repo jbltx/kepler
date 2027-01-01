@@ -1,0 +1,298 @@
+//! The keys of a project (decision 0012): its `InputMapping` documents bind keys to its input
+//! actions, which player 0 sends with the first role, and the project's camera rig moves by the
+//! same actions. Nothing here knows a game.
+
+use crate::{project::Played, rig::Rig, show::Controls};
+use kepler_input::{DeviceInput, Documents, Router};
+use kepler_math::{Quat, Vec3};
+use kepler_project::Project;
+use kepler_render::View;
+use kepler_runtime::Actions;
+use std::time::Duration;
+
+/// The platform whose mappings a computer with a keyboard and a mouse uses.
+const PLATFORM: &str = "PC";
+
+/// Where a project without a camera rig is seen from, behind and above what it follows.
+const BEHIND: Vec3 = Vec3::new(0.0, 8.0, -14.0);
+
+/// Each time this many seconds pass, about two thirds of the way to what the camera follows are
+/// done.
+const LAG: f32 = 0.1;
+
+/// Keys to the actions of player 0, and the camera of the project.
+pub struct Drive {
+    controls: kepler_input::Controls,
+    router: Router,
+    /// The actions that the first role may send, each once, in the order of its sets.
+    actions: Vec<String>,
+    /// The project's first camera, if it has one.
+    rig: Option<Rig>,
+    /// Where the camera looks, on its way to what it follows.
+    target: Vec3,
+}
+
+impl Drive {
+    pub fn new(project: &Project) -> Self {
+        let documents = Documents::read(&project.game.documents);
+        let controls = kepler_input::Controls::new(documents, Some(PLATFORM));
+        let mut router = Router::new();
+        let mut actions: Vec<String> = vec![];
+        if let Some(role) = project.roles.first() {
+            for set in &role.sets {
+                router.enable(set);
+                let of_set = controls.action_set(set).map(|s| s.actions.clone());
+                actions.extend(of_set.unwrap_or_default());
+            }
+            actions.extend(role.actions.iter().cloned());
+        }
+        let mut once = vec![];
+        actions.retain(|a| {
+            let new = !once.contains(a);
+            once.push(a.clone());
+            new
+        });
+        Self {
+            controls,
+            router,
+            actions,
+            rig: project.cameras.first().cloned().map(Rig::new),
+            target: Vec3::ZERO,
+        }
+    }
+
+    /// The value of an action now: the first number of what its keys give.
+    fn value(&self, action: &str) -> f32 {
+        self.router.value(action)[0]
+    }
+
+    /// What player 0 holds now. The runtime takes every action of the role at each tick.
+    fn actions(&self) -> Actions {
+        Actions {
+            player: 0,
+            values: self
+                .actions
+                .iter()
+                .map(|a| (a.clone(), f64::from(self.value(a))))
+                .collect(),
+        }
+    }
+
+    /// The inputs of a change of the keys: the actions, if one has another value now.
+    fn changed(&mut self) -> Vec<Actions> {
+        if self.router.update(&self.controls).is_empty() {
+            vec![]
+        } else {
+            vec![self.actions()]
+        }
+    }
+}
+
+impl Controls<Played> for Drive {
+    fn view(&self) -> View {
+        if let Some(rig) = &self.rig {
+            // What it follows may roll, as a ball does: the camera doesn't turn with it.
+            return rig.view(self.target, Quat::IDENTITY);
+        }
+        let eye = self.target + BEHIND;
+        View {
+            eye,
+            target: self.target,
+            angle: 0.8,
+            to_sun: Vec3::new(-0.5, 1.0, 0.35),
+            shadows: 10.0 + BEHIND.length() * 0.5,
+            sight: 60.0 + BEHIND.length() * 2.0,
+        }
+    }
+
+    fn follow(&mut self, focus: Vec3, elapsed: Duration) {
+        // The same way at any frame rate.
+        let left = (-elapsed.as_secs_f32() / LAG).exp();
+        self.target = focus.lerp(self.target, left);
+        let router = &self.router;
+        if let Some(rig) = &mut self.rig {
+            rig.drive(|action| router.value(action)[0], elapsed);
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Some(rig) = &mut self.rig {
+            rig.reset();
+        }
+    }
+
+    /// A project zooms with the actions that its rig binds.
+    fn zoom(&mut self, _steps: f32) {}
+
+    fn mouse(&mut self, _x: f32, _y: f32) {}
+
+    fn key(&mut self, key: &str, down: bool) -> Vec<Actions> {
+        let Some(input) = DeviceInput::named(key) else {
+            return vec![];
+        };
+        self.router.input(&input, if down { 1.0 } else { 0.0 });
+        self.changed()
+    }
+
+    fn uses(&self, key: &str) -> bool {
+        let enabled = self.router.enabled();
+        self.controls
+            .mapper()
+            .mappings()
+            .iter()
+            .filter(|m| m.platform.is_none() || m.platform.as_deref() == Some(PLATFORM))
+            .filter(|m| enabled.contains(&m.action_set))
+            .flat_map(|m| &m.bindings)
+            .any(|b| b.inputs.iter().any(|i| i.input == key))
+    }
+
+    fn release(&mut self) -> Vec<Actions> {
+        self.router.release_all();
+        self.changed()
+    }
+
+    fn held(&self) -> Vec<Actions> {
+        let actions = self.actions();
+        if actions.values.values().all(|v| *v == 0.0) {
+            vec![]
+        } else {
+            vec![actions]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{ProjectShow, Scripts};
+    use crate::show::Show;
+    use kepler_content::Format;
+    use kepler_project::{Axis, Camera, Control};
+    use kepler_replay::Game;
+    use kepler_script::Script;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    /// K pushes in the runtime's neutral test project, whose block adds what player 0 pushes to an
+    /// offset at each tick, besides one.
+    const KEYS: &str = "kind: InputMapping
+actionSet: Moving
+platform: PC
+bindings:
+  - action: Push
+    inputs:
+      - device: Keyboard
+        input: Key.K
+";
+
+    fn project(camera: bool) -> Project {
+        let folder =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project");
+        let mut project =
+            kepler_project::load(&folder).unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let report = kepler_content::check("keys.yaml", KEYS, Format::Yaml);
+        assert!(report.is_valid(), "{:?}", report.problems);
+        project.game.documents.extend(report.documents);
+        if camera {
+            project.cameras.push(Camera {
+                name: "watch".into(),
+                follow: Some("thing-1".into()),
+                position: [0.0, 6.0, -10.0],
+                rotation: [0.0, -25.0, 0.0],
+                zoom: 1.0,
+                controls: vec![Control {
+                    axis: Axis::Yaw,
+                    action: "Push".into(),
+                    rate: 90.0,
+                    min: None,
+                    max: None,
+                    smoothing: 0.0,
+                }],
+            });
+        }
+        project
+    }
+
+    fn show(project: Project) -> ProjectShow {
+        let scripts: Scripts = Box::new(|| {
+            let script =
+                Script::native(kepler_runtime_test_drift::SCRIPT).map_err(|e| e.to_string())?;
+            Ok(BTreeMap::from([("drift".to_owned(), (script, 1))]))
+        });
+        ProjectShow::new(project, scripts, 3).unwrap()
+    }
+
+    fn offset(played: &Played) -> f64 {
+        played.runtime().values("drift.offset").unwrap()[0]
+    }
+
+    /// A key of an `InputMapping` sends its action for player 0, and the action stays on while the
+    /// key is down, though the runtime forgets the actions after each tick.
+    #[test]
+    fn a_held_key_sends_its_action_at_each_tick() {
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut show = show(project);
+        let mut played = show.start();
+        assert!(drive.uses("Key.K"));
+        assert!(!drive.uses("Key.Z"), "nothing binds Z");
+        let pressed = drive.key("Key.K", true);
+        assert_eq!(pressed.len(), 1);
+        assert_eq!(pressed[0].player, 0);
+        assert_eq!(pressed[0].values, BTreeMap::from([("Push".into(), 1.0)]));
+        assert!(drive.key("Key.Z", true).is_empty(), "Z changes no action");
+        assert_eq!(drive.held(), pressed);
+        for input in &pressed {
+            played.input(input).unwrap();
+        }
+        for _ in 0..5 {
+            played.tick().unwrap();
+        }
+        // One by itself and one pushed, at each of the 5 ticks.
+        assert_eq!(offset(&played), 10.0);
+        let released = drive.key("Key.K", false);
+        assert_eq!(released[0].values["Push"], 0.0);
+        assert!(drive.held().is_empty());
+        for input in &released {
+            played.input(input).unwrap();
+        }
+        played.tick().unwrap();
+        assert_eq!(offset(&played), 11.0);
+        drive.key("Key.K", true);
+        let all = drive.release();
+        assert_eq!(all[0].values["Push"], 0.0);
+    }
+
+    /// The project's camera turns by the action that its control names, with the key bound to it,
+    /// and follows what it follows.
+    #[test]
+    fn the_camera_rig_turns_with_the_bound_key() {
+        let mut drive = Drive::new(&project(true));
+        let focus = Vec3::new(2.0, 0.0, 3.0);
+        drive.follow(focus, Duration::from_secs(10));
+        let before = drive.view();
+        assert!((before.eye - (focus + Vec3::new(0.0, 6.0, -10.0))).length() < 0.01);
+        drive.key("Key.K", true);
+        drive.follow(focus, Duration::from_secs(1));
+        let rig = drive.rig.as_ref().unwrap();
+        assert!((rig.value(Axis::Yaw) - 90.0).abs() < 0.01);
+        let turned = drive.view();
+        assert!((turned.eye - before.eye).length() > 1.0, "{turned:?}");
+        // Still as far from what it follows.
+        let far = |v: &View| (v.eye - focus).length();
+        assert!((far(&turned) - far(&before)).abs() < 0.01);
+        drive.reset();
+        assert_eq!(drive.rig.as_ref().unwrap().value(Axis::Yaw), 0.0);
+    }
+
+    /// Without a camera rig, the camera looks at what it follows from behind and above.
+    #[test]
+    fn without_a_rig_the_camera_looks_at_the_focus() {
+        let mut drive = Drive::new(&project(false));
+        let focus = Vec3::new(1.0, 0.0, 1.0);
+        drive.follow(focus, Duration::from_secs(10));
+        let view = drive.view();
+        assert!((view.target - focus).length() < 0.01);
+        assert!(view.eye.y > focus.y);
+    }
+}

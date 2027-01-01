@@ -39,12 +39,14 @@ kepler-runtime-test-drift = { path = "../../crates/sim/runtime/tests/project/blo
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # A project is a folder on disk, and `kepler-blocks` under it reads and writes files.
+kepler-cook = { workspace = true }
 kepler-project = { workspace = true }
 kepler-runtime = { path = "../../crates/sim/runtime" }
-kepler-script = { workspace = true }
+kepler-script = { workspace = true, features = ["wasm"] }
 lexopt = { workspace = true }
 png = { workspace = true }
 pollster = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
