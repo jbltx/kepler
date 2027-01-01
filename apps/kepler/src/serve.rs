@@ -2,6 +2,7 @@
 //! WebTransport sockets of `kepler-wire`, as decision 6 says. `kepler-server`'s `Host` runs it.
 //! With `--hub` it hosts the hub of the project too, whose player sessions drive the goblins.
 
+pub mod project;
 mod stage;
 
 use std::{
@@ -43,11 +44,16 @@ const USAGE: &str = "usage: kepler serve-game [<folder>] [--port <port>] [--lan]
                          [--hub [--project <folder>]
                                 [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]]
 
-Runs arena for players on other programs and devices, over WebTransport. The first player that
-joins drives the hero, and the others watch. When it leaves, the next one drives.
+Runs a game for players on other programs and devices, over WebTransport.
 
-  <folder>         a game folder: arena with the documents in its entities/. Without it, the arena
-                   that this program was built with
+  <folder>         a project folder, with its project.toml: the runtime runs it, and its roles say
+                   who sends which actions. A player asks for a seat, reliably, with `take person`
+                   or `take agent`, and the server answers `seat <n> <role>`, or `watch` if no role
+                   takes it. An agent plays it with `kepler play <folder> --join <url> --cert-hash
+                   <hash>`. --hub doesn't host a project's run yet.
+                   A folder without a project.toml is arena's, with the documents in its
+                   entities/. Without a folder, the arena that this program was built with: the
+                   first player that joins drives the hero, and the others watch
   --port <port>    the UDP port: 4433 if you don't say, 0 for any free one
   --lan            listens on the local network too, so that another device can join. Without it,
                    only this machine can
@@ -356,6 +362,11 @@ impl Pace {
 }
 
 fn serve(options: &Options) -> Result<u8, Failure> {
+    if let Some(folder) = options.folder.as_deref()
+        && crate::project::is_project(folder)
+    {
+        return project::serve(options, folder);
+    }
     let failed = |why: String| Failure(crate::play::FAILED, why);
     if let Some(out) = &options.out {
         may_replace(out)?;
@@ -380,54 +391,7 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         None => None,
     };
 
-    let ip: IpAddr = if options.lan {
-        Ipv4Addr::UNSPECIFIED.into()
-    } else {
-        Ipv4Addr::LOCALHOST.into()
-    };
-    let mut listener = Listener::bind(SocketAddr::new(ip, options.port))
-        .map_err(|e| failed(format!("can't listen on {ip}:{}: {e}", options.port)))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| failed(e.to_string()))?
-        .port();
-    let hash = hex(&listener.certificate_hash());
-    println!(
-        "arena runs on https://127.0.0.1:{port}, {} ticks a second, for at most {} players",
-        options.tick_rate, options.players
-    );
-    let lan = options.lan.then(lan_address);
-    if let Some(lan) = lan {
-        match lan {
-            Some(lan) => println!(
-                "it is reachable from the network: other devices join on https://{lan}:{port}"
-            ),
-            None => println!(
-                "it is reachable from the network: other devices join on this machine's address, \
-                 port {port}"
-            ),
-        }
-    }
-    println!("the certificate's SHA-256 is {hash}");
-    println!("join with: kepler-player --join https://127.0.0.1:{port} --cert-hash {hash}");
-    let here = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
-    println!(
-        "or in a browser here, with `node apps/player/web/run.mjs`: {}",
-        page_url(false, here, &hash)
-    );
-    if let Some(lan) = lan {
-        match lan {
-            Some(lan) => println!(
-                "or in a browser on another device, with `node apps/player/web/run.mjs --lan`: {}",
-                page_url(true, SocketAddr::new(lan, port), &hash)
-            ),
-            None => println!(
-                "or in a browser on another device, with `node apps/player/web/run.mjs --lan`: \
-                 https://<this machine>:{PAGE_PORT}/?join=https://<this machine>:{port}&hash={hash}"
-            ),
-        }
-    }
-
+    let mut listener = listen(options, "arena", None)?;
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
 
@@ -507,6 +471,68 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         replay.last()
     );
     Ok(DONE)
+}
+
+/// Binds the server's socket and prints how to join `what`: for the run of a project, the
+/// `kepler play` of its `folder`, since only that reads the project's snapshots.
+fn listen(options: &Options, what: &str, folder: Option<&Path>) -> Result<Listener, Failure> {
+    let failed = |why: String| Failure(crate::play::FAILED, why);
+    let ip: IpAddr = if options.lan {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        Ipv4Addr::LOCALHOST.into()
+    };
+    let listener = Listener::bind(SocketAddr::new(ip, options.port))
+        .map_err(|e| failed(format!("can't listen on {ip}:{}: {e}", options.port)))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| failed(e.to_string()))?
+        .port();
+    let hash = hex(&listener.certificate_hash());
+    println!(
+        "{what} runs on https://127.0.0.1:{port}, {} ticks a second, for at most {} players",
+        options.tick_rate, options.players
+    );
+    let lan = options.lan.then(lan_address);
+    if let Some(lan) = lan {
+        match lan {
+            Some(lan) => println!(
+                "it is reachable from the network: other devices join on https://{lan}:{port}"
+            ),
+            None => println!(
+                "it is reachable from the network: other devices join on this machine's address, \
+                 port {port}"
+            ),
+        }
+    }
+    println!("the certificate's SHA-256 is {hash}");
+    if let Some(folder) = folder {
+        println!(
+            "join with: kepler play {} --join https://127.0.0.1:{port} --cert-hash {hash}",
+            folder.display()
+        );
+        return Ok(listener);
+    }
+    println!("join with: kepler-player --join https://127.0.0.1:{port} --cert-hash {hash}");
+    let here = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+    println!(
+        "or in a browser here, with `node apps/player/web/run.mjs`: {}",
+        page_url(false, here, &hash)
+    );
+    if let Some(lan) = lan {
+        match lan {
+            Some(lan) => println!(
+                "or in a browser on another device, with `node apps/player/web/run.mjs --lan`: {}",
+                page_url(true, SocketAddr::new(lan, port), &hash)
+            ),
+            None => println!(
+                "or in a browser on another device, with `node apps/player/web/run.mjs --lan`: \
+                 https://<this machine>:{PAGE_PORT}/?join=https://<this machine>:{port}&hash={hash}"
+            ),
+        }
+    }
+
+    Ok(listener)
 }
 
 /// Starts the hub of the project on a thread of its own, with this run as its stage. Its calls
