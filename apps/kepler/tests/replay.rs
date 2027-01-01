@@ -237,16 +237,26 @@ fn help_and_wrong_arguments() {
         assert_eq!(code, 0);
         assert!(out.starts_with("usage: kepler "), "{out}");
     }
-    // The replay's help names only what it takes: a script or a project, and no game.
-    let (_, help, _) = kepler(&["replay", "--help"]);
-    assert!(help.contains("--project <folder>"), "{help}");
-    for gone in ["arena", "--documents", "hero"] {
-        assert!(!help.contains(gone), "{gone} in {help}");
-    }
-    // The examples of `play` name no game either.
-    let (_, help, _) = kepler(&["play", "--help"]);
-    for gone in ["arena", "hero", "goblin", "fireball", "Fireball"] {
-        assert!(!help.contains(gone), "{gone} in {help}");
+    // The help of `replay` and `play` names only what they take, and no game of the gate's list.
+    let words = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../gates/rules/genre-words.txt"
+    );
+    let words = std::fs::read_to_string(words).unwrap();
+    let words: Vec<&str> = words
+        .lines()
+        .filter(|w| !w.is_empty() && !w.starts_with('#'))
+        .collect();
+    assert!(!words.is_empty());
+    let (_, replay, _) = kepler(&["replay", "--help"]);
+    assert!(replay.contains("--project <folder>"), "{replay}");
+    assert!(!replay.contains("--documents"), "{replay}");
+    let (_, play, _) = kepler(&["play", "--help"]);
+    for help in [replay, play] {
+        let lower = help.to_lowercase();
+        for word in &words {
+            assert!(!lower.contains(word), "{word} in {help}");
+        }
     }
     let folder = Folder::new();
     let missing = folder.path("missing.json");

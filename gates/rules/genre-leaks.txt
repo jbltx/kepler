@@ -5,13 +5,13 @@
 # `gate-review` for it. Take a leak out, and `cargo xtask rules` writes the lower
 # count here: commit it. A reviewed exception goes in `exceptions.txt` instead, with `gate-review`.
 apps/kepler/Cargo.toml 2
-apps/kepler/README.md 11
+apps/kepler/README.md 9
 apps/kepler/src/live.rs 127
 apps/kepler/src/mcp/blocks.rs 33
 apps/kepler/src/mcp/tools.rs 8
-apps/kepler/src/play.rs 53
+apps/kepler/src/play.rs 2
 apps/kepler/src/player.rs 29
-apps/kepler/src/replay.rs 4
+apps/kepler/src/replay.rs 1
 apps/kepler/src/show.rs 8
 apps/kepler/tests/audit.rs 12
 apps/kepler/tests/block.rs 103
