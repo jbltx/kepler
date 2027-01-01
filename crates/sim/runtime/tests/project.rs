@@ -342,7 +342,70 @@ mod systems {
         fn run(_: &mut Tick) {}
     }
 
+    /// Asks about the bodies of the scene, and writes the answers.
+    pub struct Look;
+    impl System for Look {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.look")];
+        fn run(tick: &mut Tick) {
+            let all = tick.overlap_sphere([0.0; 3], 30.0);
+            let [ball, pushed, floor] = all[..] else {
+                panic!("{all:?}");
+            };
+            let near = tick.overlap_sphere([0.0; 3], 1.0) == [ball];
+            let boxed =
+                tick.overlap_box([2.0, 0.0, 0.0], [0.3; 3], [0.0, 0.0, 0.0, 1.0]) == [pushed];
+            let cone = tick.overlap_cone([-5.0, 0.0, 0.0], [1.0, 0.0, 0.0], 10.0, 0.1);
+            let hits = tick.cast_ray([-5.0, 0.0, 0.0], [20.0, 0.0, 0.0]);
+            let first = hits[0];
+            let sees = tick.sees(ball, pushed) && tick.sees(ball, floor) && tick.sees(ball, ball);
+            let pose = tick.pose(pushed);
+            let speed = tick.velocity(pushed)[0];
+            tick.set_resource(
+                "t.look",
+                &[
+                    f64::from(u8::from(near)),
+                    f64::from(u8::from(boxed)),
+                    f64::from(u8::from(cone == [ball, pushed])),
+                    f64::from(u8::from(first.entity == ball)),
+                    first.distance,
+                    first.normal[0],
+                    f64::from(u8::from(sees)),
+                    pose.position[0],
+                    pose.rotation[3],
+                    speed,
+                    f64::from(u32::try_from(hits.len()).unwrap()),
+                ],
+            );
+        }
+    }
+
+    /// Asks where an entity without a body is.
+    pub struct Lost;
+    impl System for Lost {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.look")];
+        fn run(tick: &mut Tick) {
+            tick.set_resource("t.look", &[1.0]);
+            let new = tick.spawn();
+            let _ = tick.pose(new);
+        }
+    }
+
+    /// Asks a question without an answer.
+    pub struct Odd;
+    impl System for Odd {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[];
+        fn run(tick: &mut Tick) {
+            let _ = tick.overlap_cone([0.0; 3], [0.0; 3], 1.0, 0.5);
+        }
+    }
+
     kepler_sdk::script! {
+        system "Look" = Look;
+        system "Lost" = Lost;
+        system "Odd" = Odd;
         system "Double" = Double;
         system "Add" = Add;
         system "First" = First;
@@ -569,4 +632,43 @@ fn capsules_sphere_regions_and_turned_placements() {
     // The floor's top is at -9.
     let rest = height(&runtime, "thing-1");
     assert!((rest + 7.5).abs() < 0.05, "the capsule rests at {rest}");
+}
+
+#[test]
+fn a_system_asks_where_bodies_are_and_what_is_near() {
+    let mut runtime = with_systems(&["Look"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    let look = runtime.values("t.look").unwrap();
+    assert_eq!(look[..4], [1.0; 4], "{look:?}");
+    // The ball's surface, half a metre before its centre, after it fell a little.
+    assert!((look[4] - 4.5).abs() < 0.01, "{look:?}");
+    assert!((look[5] + 1.0).abs() < 0.01, "{look:?}");
+    assert_eq!(look[6], 1.0);
+    // The box started at x = 2 with 3 m/s.
+    assert!(look[7] > 2.0 && look[7] < 2.1, "{look:?}");
+    assert_eq!(look[8], 1.0);
+    assert!((look[9] - 3.0).abs() < 0.1, "{look:?}");
+    // The ray misses the floor below.
+    assert_eq!(look[10], 2.0);
+}
+
+#[test]
+fn a_question_about_an_entity_without_a_body_fails_clearly() {
+    let mut runtime = with_systems(&["Lost", "Odd"]).unwrap();
+    let before = runtime.world().entity_count();
+    runtime.tick().unwrap();
+    let failures = runtime.take_failures();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(
+        failures[0].contains("Lost: ") && failures[0].ends_with("has no body"),
+        "{failures:?}"
+    );
+    assert!(
+        failures[1].contains("a cone needs a direction"),
+        "{failures:?}"
+    );
+    // The failed system changed nothing.
+    assert_eq!(runtime.world().entity_count(), before);
+    assert_eq!(runtime.values("t.look"), Some(vec![]));
 }

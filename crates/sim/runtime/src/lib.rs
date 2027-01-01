@@ -11,6 +11,8 @@
 //! - Each tick runs UGAS, the physics, the regions, then the systems of the project's blocks, in
 //!   the order of its `tick`. A `tick` that names `ugas`, `physics` or `regions` puts that step
 //!   there instead.
+//! - A block system may ask where a body is, how fast it moves, what touches a sphere, a box or a
+//!   cone, what a ray meets and whether one body sees another, with no part to declare.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
@@ -22,6 +24,7 @@
 
 mod roles;
 mod scene;
+mod space;
 
 pub use roles::{Seats, Taker};
 
@@ -141,6 +144,9 @@ impl SystemHost for Host {
     }
     fn random(&mut self) -> &mut Pcg32 {
         &mut self.random
+    }
+    fn space(&self) -> Option<kepler_script::Space> {
+        Some(space::answer)
     }
 }
 

@@ -32,7 +32,7 @@ impl Resource for Applied {
     clippy::cast_possible_truncation,
     reason = "physics has f32, and checks the range"
 )]
-fn small(number: f64) -> f32 {
+pub(crate) fn small(number: f64) -> f32 {
     number as f32
 }
 
