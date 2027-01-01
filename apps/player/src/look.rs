@@ -65,19 +65,23 @@ impl Look {
             let beside = render.parent().map(|p| p.join("stages"));
             if let Some(stages) = beside.filter(|s| s.is_dir()) {
                 let mut files = vec![];
-                for stage in std::fs::read_dir(&stages)? {
-                    let stage = stage?.path();
-                    if !stage.is_dir() {
-                        continue;
-                    }
-                    for file in std::fs::read_dir(&stage)? {
-                        let file = file?.path();
-                        if let (Some(s), Some(f)) = (stage.file_name(), file.file_name()) {
-                            let path = format!("{}/{}", s.to_string_lossy(), f.to_string_lossy());
-                            files.push((path, text(&file)?));
+                // A stage may keep files in folders of its own, such as its shaders.
+                let mut folders = vec![stages.clone()];
+                while let Some(at) = folders.pop() {
+                    for entry in std::fs::read_dir(&at)? {
+                        let path = entry?.path();
+                        if path.is_dir() {
+                            folders.push(path);
+                        } else if at != stages
+                            && let Ok(inside) = path.strip_prefix(&stages)
+                        {
+                            let name = inside.to_string_lossy().replace('\\', "/");
+                            files.push((name, text(&path)?));
                         }
                     }
                 }
+                // The same order on every machine.
+                files.sort();
                 let files = files.iter().map(|(p, t)| (p.as_str(), t.as_str()));
                 look.stages = look.stages.with_files(files);
             }
@@ -186,6 +190,9 @@ mod tests {
                 "[preset.fine]\nsamples = 4\nshadow_views = 20\nshadow_pages = 1\n",
             ),
             ("render/stages/mine/stage.toml", "budget = 0.1\n"),
+            // In a folder of the stage's own: it didn't stop the project from loading.
+            ("render/stages/nested/shaders/nested.wgsl", "// a shader\n"),
+            ("render/stages/nested/stage.toml", "budget = 0.2\n"),
         ];
         for (path, text) in files {
             let path = folder.join(path);
@@ -195,6 +202,7 @@ mod tests {
         let project = kepler_project::load(&folder).unwrap();
         let look = Look::read(&folder, &project.presentation).unwrap();
         assert!(look.stages().names().any(|n| n == "mine"));
+        assert!(look.stages().names().any(|n| n == "nested"));
         let mut settings = Settings::new(look, Platform::Desktop).unwrap();
         assert_eq!(settings.preset(), Some("fine"));
         let gpu = Gpu::noop();

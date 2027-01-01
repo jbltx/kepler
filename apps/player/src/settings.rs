@@ -257,21 +257,79 @@ mod tests {
     use super::*;
     use kepler_render::Canvas;
 
-    /// Arena's presets and its settings screen, a game with two presets and a menu.
-    const GAME: &str = "arena";
+    /// A game of the tests, with two presets and a menu. `low` runs everywhere and keeps the
+    /// post effects but GTAO; `high` runs on the desktop only.
+    const GAME: &str = "two-presets";
+
+    const POST: &str = "[[stage]]\nuse = \"gtao\"\n\n[[stage]]\nuse = \"tone_map\"\n";
+
+    const PRESETS: &str = r#"
+[preset.low]
+platforms = ["desktop", "web"]
+samples = 1
+shadow_views = 12
+shadow_pages = 1
+stage.gtao = { on = false }
+
+[preset.high]
+platforms = ["desktop"]
+samples = 4
+shadow_views = 40
+shadow_pages = 2
+
+[platform.desktop]
+preset = "high"
+
+[platform.web]
+preset = "low"
+"#;
+
+    /// The flags that the screen reads.
+    const FLAGS: [&str; 7] = [
+        SETTINGS, "highHere", "highOn", "atHigh", "lowHere", "lowOn", "atLow",
+    ];
+
+    fn look() -> Look {
+        Look::from_files(&[("post.toml", POST), ("presets.toml", PRESETS)])
+    }
+
+    /// A row of the screen: the preset's name, and `on` beside the one that runs.
+    fn row(name: &str) -> String {
+        let label = label(name);
+        let content = format!(
+            r#""direction": "row", "justify": "stretch", "padding": 6, "gap": 12,
+            "children": [{{"text": "{label}", "size": 20}},
+                         {{"text": "on", "size": 16, "when": "{name}On"}}]"#
+        );
+        format!(
+            r##"{{"when": "{name}Here", "children": [
+                {{"when": "at{label}", "background": "#ffffff30", {content}}},
+                {{"unless": "at{label}", {content}}}]}}"##
+        )
+    }
 
     fn menu() -> Vec<Screen> {
-        crate::hud::read(&kepler_arena::SCREENS, "ui/").unwrap()
+        let text = format!(
+            r#"{{"kind": "Screen", "name": "Settings", "root": {{
+                "when": "settings", "align": "center", "justify": "center", "children": [
+                {{"padding": 24, "gap": 8, "width": 320, "align": "stretch", "children": [
+                    {{"text": "Graphics", "size": 32}}, {}, {}]}}]}}}}"#,
+            row("high"),
+            row("low")
+        );
+        let names = kepler_ui::Names {
+            numbers: &[],
+            flags: &FLAGS,
+        };
+        vec![Screen::read("settings.json", &text, &names).unwrap()]
     }
 
     fn new(platform: Platform) -> Settings {
-        Settings::new(crate::arena::look(), platform)
-            .unwrap()
-            .with_menu(&menu())
+        Settings::new(look(), platform).unwrap().with_menu(&menu())
     }
 
     fn kept_in(store: Store, platform: Platform) -> Settings {
-        Settings::kept_in(crate::arena::look(), store, platform)
+        Settings::kept_in(look(), store, platform)
             .unwrap()
             .with_menu(&menu())
     }
@@ -299,9 +357,14 @@ mod tests {
         let canvas = Canvas::new(&gpu, [320, 200]);
         let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
         let mut settings = kept_in(store(), Platform::Desktop);
-        use crate::show::Controls as _;
-        let setup = kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).unwrap();
-        let view = crate::follow::Follow::new(&setup).view();
+        let view = kepler_render::View {
+            eye: kepler_math::Vec3::new(0.0, 5.0, 10.0),
+            target: kepler_math::Vec3::new(0.0, 0.0, 0.0),
+            angle: 0.8,
+            to_sun: kepler_math::Vec3::new(-0.5, 1.0, 0.35),
+            shadows: 15.0,
+            sight: 80.0,
+        };
         let draw = |renderer: &mut Renderer, settings: &mut Settings| {
             settings.apply(renderer, &gpu, true);
             renderer.draw(&gpu, &canvas.frame(), &view, &[]);
@@ -453,9 +516,9 @@ mod tests {
         assert_eq!(renderer.samples(), plain.0);
     }
 
-    /// Each preset that arena has gets a row in the screen, and flags it may show.
+    /// Each preset gets a row in the screen, and sets only flags that the screen can read.
     #[test]
-    fn each_preset_of_arena_has_its_row_and_flags() {
+    fn each_preset_has_its_row_and_flags() {
         let settings = new(Platform::Desktop);
         assert_eq!(settings.names, ["high", "low"]);
         let mut values = Values::default();
@@ -476,10 +539,7 @@ mod tests {
                 format!("at{}", label(name)),
             ];
             for flag in flags {
-                assert!(
-                    kepler_arena::SCREEN_FLAGS.contains(&flag.as_str()),
-                    "{flag}"
-                );
+                assert!(FLAGS.contains(&flag.as_str()), "{flag}");
             }
         }
         assert_eq!(label(""), "");
@@ -489,7 +549,7 @@ mod tests {
     /// opens nothing, and no key or click goes to it.
     #[test]
     fn without_the_screen_the_menu_never_opens() {
-        let mut settings = Settings::new(crate::arena::look(), Platform::Desktop).unwrap();
+        let mut settings = Settings::new(look(), Platform::Desktop).unwrap();
         settings.toggle();
         assert!(!settings.open);
         assert!(!settings.key("Key.DownArrow") && !settings.key("Key.Enter"));
