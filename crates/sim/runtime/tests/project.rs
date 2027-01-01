@@ -10,7 +10,7 @@ use kepler_physics::Physics;
 use kepler_project::{Project, Step};
 use kepler_replay::{Game, Recorder, play};
 use kepler_rollback::Pads;
-use kepler_runtime::{Actions, Error, Runtime, Seats, Taker};
+use kepler_runtime::{Actions, Error, Outcome, Runtime, Seats, Session, Taker};
 use kepler_script::{Engine, Script};
 use kepler_server::{Player, Rules};
 use kepler_ugas::AttributeId;
@@ -262,18 +262,117 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cook = Cook::new(folder("build"), Store::new(folder("store")));
     let manifest = source().join("blocks/drift/systems/drift/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
-    assert_eq!(cooked.names, ["Drift"]);
+    assert_eq!(cooked.names, ["Drift", "Score"]);
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
-    let project = loaded();
-    let script = Script::wasm(&Engine::new(), &code).unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
-    let scripts = BTreeMap::from([("drift".to_string(), (script, hash))]);
-    let mut wasm = Runtime::new(&project, scripts, SEED).unwrap();
+    let wasm = |project: &Project| {
+        let script = Script::wasm(&Engine::new(), &code).unwrap();
+        let scripts = BTreeMap::from([("drift".to_string(), (script, hash))]);
+        Runtime::new(project, scripts, SEED).unwrap()
+    };
+    let mut drift = wasm(&loaded());
 
-    let hashes = run(&mut wasm);
-    assert!(wasm.take_failures().is_empty());
-    assert_eq!(offset(&wasm), 40.0 + 0.5 * 6.0 - 0.25 * 4.0);
+    let hashes = run(&mut drift);
+    assert!(drift.take_failures().is_empty());
+    assert_eq!(offset(&drift), 40.0 + 0.5 * 6.0 - 0.25 * 4.0);
     assert_eq!(hashes, run(&mut start(&loaded())));
+
+    // A round ends as in native code.
+    let mut scored = wasm(&scoring());
+    let hashes = run(&mut scored);
+    assert!(scored.take_failures().is_empty());
+    assert_eq!(scored.session(), reached(2));
+    assert_eq!(hashes, run(&mut start(&scoring())));
+}
+
+/// The project with `Score` after `Drift`: a round ends when the offset reaches 20.
+fn scoring() -> Project {
+    let mut project = loaded();
+    project.blocks[0].systems.push("Score".into());
+    project.tick.push(kepler_project::SystemRef {
+        block: "drift".into(),
+        system: "Score".into(),
+    });
+    project.order.push(Step::System(1));
+    project
+}
+
+fn reached(resets: u64) -> Session {
+    Session {
+        resets,
+        outcome: Some(Outcome {
+            label: "reached".into(),
+            players: vec![0],
+        }),
+    }
+}
+
+#[test]
+fn a_system_sets_an_outcome_and_restarts() {
+    let mut runtime = start(&scoring());
+    assert_eq!(runtime.session(), Session::default());
+    assert!(runtime.session().flags(Some(0)).is_empty());
+    for _ in 0..19 {
+        runtime.tick().unwrap();
+    }
+    assert_eq!(runtime.session(), Session::default());
+    runtime.tick().unwrap();
+    assert_eq!(offset(&runtime), 0.0, "the round started again");
+    let session = runtime.session();
+    assert_eq!(session, reached(1));
+    // What a HUD names.
+    assert_eq!(Session::NUMBERS, ["session.resets"]);
+    assert_eq!(session.numbers(), [("session.resets", 1.0)]);
+    assert_eq!(runtime.values("session.resets"), Some(vec![1.0]));
+    assert_eq!(
+        session.flags(Some(0)),
+        [
+            "session.outcome",
+            "session.outcome.reached",
+            "session.outcome.mine"
+        ]
+    );
+    assert_eq!(
+        session.flags(Some(1)),
+        ["session.outcome", "session.outcome.reached"]
+    );
+    assert_eq!(session.flags(None).len(), 2);
+    for _ in 0..20 {
+        runtime.tick().unwrap();
+    }
+    assert_eq!(runtime.session(), reached(2));
+    assert!(runtime.take_failures().is_empty());
+}
+
+#[test]
+fn the_replay_holds_the_session() {
+    let project = scoring();
+    let runtime = start(&project);
+    let header = runtime.header();
+    let mut recorder = Recorder::new(runtime, header, 10);
+    for tick in 0..50 {
+        if tick == 30 {
+            recorder.input(push(0, "Push", 1.5)).unwrap();
+        }
+        recorder.advance(1).unwrap();
+    }
+    let (replay, played) = recorder.finish().unwrap();
+    assert_eq!(played.session(), reached(2));
+    let again = play(&replay, start(&project), || start(&project)).unwrap();
+    assert_eq!(again.session(), played.session());
+    assert_eq!(
+        again.world().hash().unwrap(),
+        played.world().hash().unwrap()
+    );
+    // A snapshot from before the first reset, loaded into a runtime that went on.
+    let mut early = start(&project);
+    let snapshot = early.world().save().unwrap();
+    for _ in 0..25 {
+        early.tick().unwrap();
+    }
+    assert_eq!(early.session().resets, 1);
+    early.world_mut().load(&snapshot).unwrap();
+    assert_eq!(early.session(), Session::default());
 }
 
 /// Systems for the tests below, as native code. Each test gives the drift block other systems.
@@ -335,6 +434,77 @@ mod systems {
         fn run(_: &mut Tick) {}
     }
 
+    /// An outcome for a player who can't play, and a count that isn't one.
+    pub struct Cheat;
+    impl System for Cheat {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] =
+            &[kepler_sdk::session::OUTCOME, kepler_sdk::session::RESETS];
+        fn run(tick: &mut Tick) {
+            if tick.resets() == 0 {
+                tick.set_outcome("fair", &[]);
+                tick.reset();
+            } else {
+                tick.set_outcome("unfair", &[99]);
+                tick.set_resource("session.resets", &[0.5]);
+            }
+        }
+    }
+
+    /// An outcome's label must have a byte or more.
+    pub struct Blank;
+    impl System for Blank {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[kepler_sdk::session::OUTCOME];
+        fn run(tick: &mut Tick) {
+            tick.set_outcome("", &[]);
+        }
+    }
+
+    /// An outcome whose label would give every viewer the flag `mine`.
+    pub struct Mine;
+    impl System for Mine {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[kepler_sdk::session::OUTCOME];
+        fn run(tick: &mut Tick) {
+            let label = "mine".bytes().map(f64::from);
+            let value: Vec<f64> = [1.0, 0.0].into_iter().chain(label).collect();
+            tick.set_resource("session.outcome", &value);
+        }
+    }
+
+    /// A count of resets that the next reset can't add one to.
+    pub struct Huge;
+    impl System for Huge {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[kepler_sdk::session::RESETS];
+        fn run(tick: &mut Tick) {
+            tick.set_resource("session.resets", &[9_007_199_254_740_992.0]);
+        }
+    }
+
+    /// The last count of resets, then one reset more.
+    pub struct Last;
+    impl System for Last {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[kepler_sdk::session::RESETS];
+        fn run(tick: &mut Tick) {
+            if tick.resets() == 0 {
+                let last = kepler_sdk::session::MAX_RESETS as f64;
+                tick.set_resource("session.resets", &[last]);
+            } else {
+                tick.reset();
+            }
+        }
+    }
+
+    pub struct Score;
+    impl System for Score {
+        const READS: &'static [Access] = &[component("session.outcome")];
+        const WRITES: &'static [Access] = &[];
+        fn run(_: &mut Tick) {}
+    }
+
     pub struct Clock;
     impl System for Clock {
         const READS: &'static [Access] = &[component("ugas.clock")];
@@ -350,6 +520,12 @@ mod systems {
         system "World" = World;
         system "Actions" = Actions;
         system "Clock" = Clock;
+        system "Cheat" = Cheat;
+        system "Blank" = Blank;
+        system "Score" = Score;
+        system "Mine" = Mine;
+        system "Huge" = Huge;
+        system "Last" = Last;
     }
 }
 
@@ -400,6 +576,71 @@ fn a_part_the_world_has_or_of_two_kinds_is_refused() {
         refused(&["Add", "Each"]),
         Some(Error::TwoKinds("t.x".into()))
     );
+}
+
+#[test]
+fn a_wrong_session_changes_nothing_and_names_its_system() {
+    let mut runtime = with_systems(&["Cheat"]).unwrap();
+    runtime.tick().unwrap();
+    let fair = Session {
+        resets: 1,
+        outcome: Some(Outcome {
+            label: "fair".into(),
+            players: vec![],
+        }),
+    };
+    assert_eq!(runtime.session(), fair);
+    assert!(runtime.take_failures().is_empty());
+    assert!(fair.outcome.as_ref().unwrap().is_for(7), "for every player");
+    runtime.tick().unwrap();
+    assert_eq!(runtime.session(), fair);
+    assert_eq!(
+        runtime.take_failures(),
+        [
+            "tick 1: system Cheat: session.outcome is for player 99, who can't play",
+            "tick 1: system Cheat: session.resets isn't a count: [0.5]",
+        ]
+    );
+    let mut runtime = with_systems(&["Blank"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.session(), Session::default());
+    assert_eq!(runtime.take_failures().len(), 1);
+    assert_eq!(
+        with_systems(&["Score"]).err(),
+        Some(Error::NotAResource("session.outcome".into()))
+    );
+}
+
+#[test]
+fn an_outcome_cant_be_labelled_mine() {
+    let mut runtime = with_systems(&["Mine"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.session(), Session::default());
+    assert!(runtime.session().flags(Some(1)).is_empty());
+    assert_eq!(runtime.take_failures().len(), 1);
+}
+
+#[test]
+fn resets_count_only_as_far_as_each_is_exact() {
+    let mut runtime = with_systems(&["Huge"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.session().resets, 0);
+    assert_eq!(
+        runtime.take_failures(),
+        ["tick 0: system Huge: session.resets isn't a count: [9007199254740992.0]"]
+    );
+    let mut runtime = with_systems(&["Last"]).unwrap();
+    runtime.tick().unwrap();
+    let last = kepler_sdk::session::MAX_RESETS;
+    assert_eq!(runtime.session().resets, last);
+    assert!(runtime.take_failures().is_empty());
+    runtime.tick().unwrap();
+    assert_eq!(
+        runtime.session().resets,
+        last,
+        "the reset past the last fails"
+    );
+    assert_eq!(runtime.take_failures().len(), 1);
 }
 
 #[test]
