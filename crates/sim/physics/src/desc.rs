@@ -148,8 +148,10 @@ impl Body {
         }
     }
 
-    /// What Jolt can't take, and doesn't check itself. `Physics` handles a NaN before this.
-    pub(crate) fn fault(&self) -> Option<&'static str> {
+    /// Why [`Physics::add_body`](crate::Physics::add_body) would panic on this body, if it
+    /// would. A caller that builds bodies from data asks here first. A NaN is out of every range.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
         if self.motion != Motion::Static && matches!(self.shape, Shape::Terrain(_)) {
             Some("terrain can't move")
         } else if !self.shape.has_size(self.motion) {

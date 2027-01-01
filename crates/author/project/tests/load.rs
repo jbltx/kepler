@@ -1,7 +1,8 @@
 //! The neutral example project loads, and each broken copy of it is refused with its file and field.
 
 use kepler_project::{
-    Axis, Control, Drawn, Figure, Problem, Project, Role, SystemRef, figure_of, load,
+    Axis, Body, Control, Drawn, Figure, MAX_BODIES, Motion, Problem, Project, Role, Shape, Step,
+    SystemRef, figure_of, load,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,6 +74,28 @@ fn the_example_loads() {
         system: s.into(),
     };
     assert_eq!(project.tick, [system("Move"), system("Stop")]);
+    assert_eq!(
+        project.order,
+        [
+            Step::Ugas,
+            Step::Physics,
+            Step::Regions,
+            Step::System(0),
+            Step::System(1)
+        ]
+    );
+    assert_eq!(
+        project.bodies,
+        [Body {
+            placement: "mover-1".into(),
+            shape: Shape::Capsule {
+                length: 1.0,
+                radius: 0.4
+            },
+            motion: Motion::Dynamic,
+            velocity: [0.0, 0.0, 2.0],
+        }]
+    );
     assert_eq!(project.presentation.screens, [Path::new("ui/hud.toml")]);
     assert_eq!(
         project.presentation.sounds.as_deref(),
@@ -703,7 +726,7 @@ fn the_tick_order_names_each_system_once() {
             "\"motion/Stop\"]",
             "\"motion/Stop\", \"Stop\"]"
         ),
-        ["project.toml: tick[2]: Stop isn't <block>/<system>"]
+        ["project.toml: tick[2]: Stop isn't <block>/<system>, ugas, physics or regions"]
     );
 }
 
@@ -773,4 +796,184 @@ fn it_refuses_a_file_that_isnt_utf8_or_is_too_long() {
         shown(&problems),
         ["project.toml: has more than 1048576 bytes"]
     );
+}
+
+#[test]
+fn the_tick_can_name_the_engine_steps_each_once() {
+    let mut named = example();
+    let root = std::env::temp_dir().join(format!("kepler-project-{}-steps", std::process::id()));
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    copy(&named, &root);
+    edit(
+        &root,
+        "\"motion/Move\", \"motion/Stop\"",
+        "\"motion/Move\", \"regions\", \"motion/Stop\", \"ugas\"",
+    );
+    named = root.clone();
+    let project = load(&named).unwrap_or_else(|p| panic!("{:#?}", shown(&p)));
+    fs::remove_dir_all(&root).unwrap();
+    // What the tick leaves out comes first.
+    assert_eq!(
+        project.order,
+        [
+            Step::Physics,
+            Step::System(0),
+            Step::Regions,
+            Step::System(1),
+            Step::Ugas
+        ]
+    );
+    assert_eq!(
+        refused(
+            "steps-twice",
+            "\"motion/Stop\"]",
+            "\"motion/Stop\", \"physics\", \"physics\"]"
+        ),
+        ["project.toml: tick[3]: physics runs once in a tick, but is there twice"]
+    );
+}
+
+#[test]
+fn bodies_name_a_placement_and_sizes_of_their_shape() {
+    let body = "placement = \"mover-1\"";
+    assert_eq!(
+        refused("body-unknown", body, "placement = \"mover-9\""),
+        ["project.toml: bodies[0].placement: no placement instance is named mover-9"]
+    );
+    assert_eq!(
+        refused(
+            "body-shape",
+            "length = 1.0",
+            "length = -1.0\nhalf = [1, 1, 1]"
+        ),
+        [
+            "project.toml: bodies[0].length: must be a finite number above zero",
+            "project.toml: bodies[0].half: isn't a size of this shape",
+        ]
+    );
+    assert_eq!(
+        refused("body-radius", "radius = 0.4\n", ""),
+        ["project.toml: bodies[0].radius: is missing for this shape"]
+    );
+    assert_eq!(
+        refused("body-static", "motion = \"dynamic\"", "motion = \"static\""),
+        ["project.toml: bodies[0].velocity: a static body never moves"]
+    );
+    assert_eq!(
+        refused(
+            "body-fast",
+            "velocity = [0, 0, 2]",
+            "velocity = [0, 0, inf]"
+        ),
+        ["project.toml: bodies[0].velocity: must be finite"]
+    );
+    let more = |name: &str, body: &str| {
+        let body = format!("\n[[bodies]]\nplacement = \"mover-1\"\n{body}\n");
+        shown(&broken(name, |root| {
+            let path = root.join("project.toml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text + &body).unwrap();
+        }))
+    };
+    assert_eq!(
+        more(
+            "body-twice",
+            "shape = \"sphere\"\nradius = 1\nmotion = \"static\""
+        ),
+        ["project.toml: bodies[1].placement: mover-1 has a body already"]
+    );
+    assert_eq!(
+        more(
+            "body-box",
+            "shape = \"box\"\nradius = 1\nmotion = \"static\""
+        ),
+        [
+            "project.toml: bodies[1].placement: mover-1 has a body already",
+            "project.toml: bodies[1].half: is missing for this shape",
+            "project.toml: bodies[1].radius: isn't a size of this shape",
+        ]
+    );
+}
+
+/// A body needs one placement to start from: one with a position, in one scene.
+#[test]
+fn a_body_names_one_placement_with_a_position() {
+    let in_scene = |name: &str, change: &dyn Fn(String) -> String| {
+        shown(&broken(name, |root| {
+            let path = root.join("entities/mover.yaml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, change(text)).unwrap();
+        }))
+    };
+    assert_eq!(
+        in_scene("body-no-position", &|text| {
+            assert!(text.contains("    position: [0, 0, 0]\n"));
+            text.replace("    position: [0, 0, 0]\n", "")
+        }),
+        ["project.toml: bodies[0].placement: mover-1 has no position"]
+    );
+    assert_eq!(
+        in_scene("body-two-scenes", &|text| {
+            let scene = text[text.find("kind: Scene").unwrap()..].replace("Field", "Other");
+            format!("{text}\n---\n{scene}")
+        }),
+        ["project.toml: bodies[0].placement: mover-1 is in more than one scene"]
+    );
+}
+
+#[test]
+fn a_project_has_at_most_so_many_bodies() {
+    let problems = broken("body-many", |root| {
+        let path = root.join("project.toml");
+        let body = "[[bodies]]\nplacement=\"mover-1\"\nshape=\"sphere\"\nmotion=\"static\"\n";
+        let text = fs::read_to_string(&path).unwrap() + "\n" + &body.repeat(MAX_BODIES);
+        fs::write(path, text).unwrap();
+    });
+    assert_eq!(
+        shown(&problems),
+        [format!(
+            "project.toml: bodies: has more than {MAX_BODIES} bodies"
+        )]
+    );
+}
+
+/// Adds a region to the scene of the example.
+fn with_region(root: &Path, region: &str) {
+    let path = root.join("entities/mover.yaml");
+    let text = fs::read_to_string(&path).unwrap();
+    let region = format!(
+        "regions:\n  - name: Zone\n    shape: Sphere\n    radius: 2\n    origin: [0, 0, 0]\n    grantedTags: [Zone.In]\n{region}"
+    );
+    let tags = "kind: TagRegistry\ntags:\n  - tag: Zone.In\n  - tag: Zone.Kept";
+    fs::write(path, format!("{text}\n{region}---\n{tags}\n")).unwrap();
+}
+
+/// The runtime doesn't read a region's filter yet (#954). A project with one must not load, or its
+/// region would apply its effects to whoever is inside, even one that the filter leaves out.
+#[test]
+fn a_region_with_a_filter_is_refused() {
+    let root = std::env::temp_dir().join(format!("kepler-project-{}-region", std::process::id()));
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    copy(&example(), &root);
+    with_region(&root, "");
+    let result = load(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let project = result.unwrap_or_else(|problems| panic!("{:#?}", shown(&problems)));
+    assert_eq!(project.game.scenes[0].regions.len(), 1);
+
+    for filter in ["requireTags", "excludeTags"] {
+        let problems = broken(filter, |root| {
+            with_region(root, &format!("    filter: {{{filter}: [Zone.Kept]}}\n"));
+        });
+        let problems = shown(&problems);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("entities/mover.yaml: document 3 /regions/0/filter: "),
+            "{problems:?}"
+        );
+    }
 }

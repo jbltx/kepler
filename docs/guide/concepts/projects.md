@@ -85,6 +85,31 @@ Each block has a unique `name`, a folder with a `block.toml`, and the systems th
 
 `tick` is the order in which the systems run in each tick, as `<block>/<system>`. Each system of each block is there exactly once.
 
+The engine has three steps of its own: `ugas` (effects, abilities and the clock), `physics` (the bodies move) and `regions` (who entered a region gets its effects, who left loses them). `tick` may name each once, to put it between the systems. The steps it doesn't name run first, in that order. So by default a tick runs UGAS, the physics, the regions, then the systems.
+
+### Bodies
+
+A body is the rigid body of a placement. The runtime builds one for each entry of `bodies`, and a region for each region of each scene.
+
+```toml
+[[bodies]]
+placement = "mover-1"
+shape = "capsule"
+length = 1.0
+radius = 0.4
+motion = "dynamic"
+velocity = [0, 0, 2]
+```
+
+| Field | Means |
+|---|---|
+| `placement` | The `instanceId` of a placement with a position, in one scene. One body each |
+| `shape` | `sphere` with `radius`, `box` with `half` (half its size on X, Y and Z), or `capsule` along Y with `length` (of its straight part) and `radius`. In metres |
+| `motion` | `dynamic` falls and is pushed. `static` never moves, such as a floor |
+| `velocity` | Metres per second at the start. Only for a dynamic body |
+
+A region holds whoever's position is inside: that of its placement, or the centre of its body after each physics step. The size doesn't count. The engine refuses a body that it can't simulate, such as one too small or too fast, when the game starts.
+
 ### Roles
 
 A role says who may send which actions, and which entities they control. Nothing about roles is built in: the server's `Rules` and the player's join read them.

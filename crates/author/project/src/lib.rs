@@ -12,7 +12,7 @@ mod paths;
 
 pub use look::{Axis, Camera, Control, Drawn, Figure, figure_of};
 
-use file::{File, Taker};
+use file::{BodyEntry, File, MotionName, ShapeName, Taker};
 use kepler_content::{Game, Kind};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -25,6 +25,9 @@ pub const PROJECT_FILE: &str = "project.toml";
 /// The most bytes of `project.toml`, and of each other TOML file that the loader reads.
 pub const MAX_PROJECT_FILE: u64 = 1 << 20;
 
+/// The most bodies of a project: as many as the physics of one world takes.
+pub const MAX_BODIES: usize = 16384;
+
 /// A project whose names all resolve.
 #[derive(Clone, Debug)]
 pub struct Project {
@@ -36,6 +39,11 @@ pub struct Project {
     pub blocks: Vec<Block>,
     /// The systems that run in each tick, in this order. Each system of each block is here once.
     pub tick: Vec<SystemRef>,
+    /// The whole tick: the engine's steps, each once, and the systems of [`tick`](Self::tick) in
+    /// their order. The steps that `tick` doesn't name come first, in the order of [`Step`].
+    pub order: Vec<Step>,
+    /// The rigid bodies of placements, in the order of the file.
+    pub bodies: Vec<Body>,
     pub presentation: Presentation,
     /// In the order of the file: a newcomer gets the first role that still has a seat.
     pub roles: Vec<Role>,
@@ -62,6 +70,65 @@ pub struct Block {
 pub struct SystemRef {
     pub block: String,
     pub system: String,
+}
+
+/// One step of a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// UGAS: effects, abilities and the clock. `ugas` in the tick.
+    Ugas,
+    /// The rigid bodies move. `physics` in the tick.
+    Physics,
+    /// Who entered a region gets its effects, who left loses them. `regions` in the tick.
+    Regions,
+    /// The system of [`Project::tick`] at this index.
+    System(usize),
+}
+
+impl Step {
+    /// The engine's steps, by their names in the tick, in the order they run unless the tick says
+    /// otherwise.
+    pub const ENGINE: [(&str, Step); 3] = [
+        ("ugas", Step::Ugas),
+        ("physics", Step::Physics),
+        ("regions", Step::Regions),
+    ];
+}
+
+/// A rigid body of a placement. The engine checks the sizes and speeds it can simulate when the
+/// game starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Body {
+    /// The instance name of a placement with a position, in exactly one scene.
+    pub placement: String,
+    pub shape: Shape,
+    pub motion: Motion,
+    /// Metres per second when the game starts. Zero for a static body.
+    pub velocity: [f64; 3],
+}
+
+/// Centred on the body. Lengths in metres, each finite and above zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Sphere {
+        radius: f64,
+    },
+    Box {
+        half: [f64; 3],
+    },
+    /// Along Y. `length` is that of the straight part.
+    Capsule {
+        length: f64,
+        radius: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// Never moves: a floor or a wall.
+    Static,
+    /// Falls, and is pushed.
+    Dynamic,
 }
 
 /// What shows the game and plays its sounds. Every path is relative to the project and exists.
@@ -210,7 +277,7 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
     }
 
     let blocks = blocks(folder, &file, &mut problems);
-    let tick = tick(&file, &blocks, &mut problems);
+    let (tick, order) = tick(&file, &blocks, &mut problems);
     let presentation = presentation(folder, &file.presentation, &mut problems);
     let look = look::read(
         folder,
@@ -236,6 +303,7 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
         return Err(problems.0);
     };
     let roles = roles(&file, &game, &mut problems);
+    let bodies = bodies(&file.bodies, &game, &mut problems);
     let (figures, cameras) = seen(look, &game, &mut problems);
     if !problems.0.is_empty() {
         return Err(problems.0);
@@ -246,6 +314,8 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
         notes,
         blocks,
         tick,
+        order,
+        bodies,
         presentation,
         roles,
         figures,
@@ -355,13 +425,24 @@ fn check_manifest(folder: &Path, manifest: &Path, name: Option<&str>, problems: 
     }
 }
 
-fn tick(file: &File, blocks: &[Block], problems: &mut Problems) -> Vec<SystemRef> {
+fn tick(file: &File, blocks: &[Block], problems: &mut Problems) -> (Vec<SystemRef>, Vec<Step>) {
     let mut seen = BTreeSet::new();
     let mut tick = Vec::new();
+    let mut order = Vec::new();
     for (i, entry) in file.tick.iter().enumerate() {
         let field = format!("tick[{i}]");
         let Some((block, system)) = entry.split_once('/') else {
-            problems.add(field, format!("{entry} isn't <block>/<system>"));
+            match Step::ENGINE.iter().find(|(name, _)| name == entry) {
+                Some(_) if !seen.insert(entry.as_str()) => problems.add(
+                    field,
+                    format!("{entry} runs once in a tick, but is there twice"),
+                ),
+                Some((_, step)) => order.push(*step),
+                None => problems.add(
+                    field,
+                    format!("{entry} isn't <block>/<system>, ugas, physics or regions"),
+                ),
+            }
             continue;
         };
         let Some(found) = blocks.iter().find(|b| b.name == block) else {
@@ -376,6 +457,7 @@ fn tick(file: &File, blocks: &[Block], problems: &mut Problems) -> Vec<SystemRef
                 format!("{entry} runs once in a tick, but is there twice"),
             );
         } else {
+            order.push(Step::System(tick.len()));
             tick.push(SystemRef {
                 block: block.into(),
                 system: system.into(),
@@ -393,7 +475,121 @@ fn tick(file: &File, blocks: &[Block], problems: &mut Problems) -> Vec<SystemRef
             }
         }
     }
-    tick
+    let unnamed = Step::ENGINE
+        .iter()
+        .filter(|(name, _)| !seen.contains(name))
+        .map(|(_, step)| *step);
+    let order = unnamed.chain(order).collect();
+    (tick, order)
+}
+
+/// Checks each body against the placements of the scenes. Whether the engine can simulate its
+/// sizes is for the engine to say.
+fn bodies(entries: &[BodyEntry], game: &Game, problems: &mut Problems) -> Vec<Body> {
+    if entries.len() > MAX_BODIES {
+        problems.add("bodies", format!("has more than {MAX_BODIES} bodies"));
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    let mut bodies = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let field = format!("bodies[{i}]");
+        let count = problems.0.len();
+        let placements: Vec<_> = game
+            .scenes
+            .iter()
+            .flat_map(|s| &s.placements)
+            .filter(|p| p.instance.as_deref() == Some(entry.placement.as_str()))
+            .collect();
+        let placement = format!("{field}.placement");
+        match placements[..] {
+            [] => problems.add(
+                placement,
+                format!("no placement instance is named {}", entry.placement),
+            ),
+            [one] if one.position.is_none() => {
+                problems.add(placement, format!("{} has no position", entry.placement))
+            }
+            [_] => {
+                if !seen.insert(entry.placement.as_str()) {
+                    problems.add(placement, format!("{} has a body already", entry.placement));
+                }
+            }
+            _ => problems.add(
+                placement,
+                format!("{} is in more than one scene", entry.placement),
+            ),
+        }
+        let mut size = |name: &str, value: Option<f64>| {
+            let value = value.unwrap_or_else(|| {
+                problems.add(format!("{field}.{name}"), "is missing for this shape");
+                1.0
+            });
+            if !(value.is_finite() && value > 0.0) {
+                problems.add(
+                    format!("{field}.{name}"),
+                    "must be a finite number above zero",
+                );
+            }
+            value
+        };
+        let shape = match entry.shape {
+            ShapeName::Sphere => Shape::Sphere {
+                radius: size("radius", entry.radius),
+            },
+            ShapeName::Box => {
+                let half = entry.half.unwrap_or([1.0; 3]);
+                for value in half {
+                    size("half", Some(value));
+                }
+                if entry.half.is_none() {
+                    size("half", None);
+                }
+                Shape::Box { half }
+            }
+            ShapeName::Capsule => Shape::Capsule {
+                length: size("length", entry.length),
+                radius: size("radius", entry.radius),
+            },
+        };
+        let unused = [
+            (
+                "radius",
+                entry.radius.is_some() && entry.shape == ShapeName::Box,
+            ),
+            (
+                "half",
+                entry.half.is_some() && entry.shape != ShapeName::Box,
+            ),
+            (
+                "length",
+                entry.length.is_some() && entry.shape != ShapeName::Capsule,
+            ),
+        ];
+        for (name, _) in unused.iter().filter(|(_, unused)| *unused) {
+            problems.add(format!("{field}.{name}"), "isn't a size of this shape");
+        }
+        let velocity = entry.velocity.unwrap_or_default();
+        if !velocity.iter().all(|v| v.is_finite()) {
+            problems.add(format!("{field}.velocity"), "must be finite");
+        }
+        let motion = match entry.motion {
+            MotionName::Static => Motion::Static,
+            MotionName::Dynamic => Motion::Dynamic,
+        };
+        if motion == Motion::Static && entry.velocity.is_some() {
+            problems.add(format!("{field}.velocity"), "a static body never moves");
+        }
+        if problems.0.len() == count {
+            bodies.push(Body {
+                placement: entry.placement.clone(),
+                shape,
+                motion,
+                velocity,
+            });
+        }
+    }
+    bodies
 }
 
 fn presentation(folder: &Path, file: &file::Presentation, problems: &mut Problems) -> Presentation {

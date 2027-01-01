@@ -7,6 +7,7 @@ mod arena;
 mod effects;
 mod falling;
 mod physics;
+mod runtime;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
@@ -62,7 +63,7 @@ impl Play for Systems {
 pub struct Scene(Box<dyn Play>);
 
 /// The names that [`Scene::new`] knows.
-pub const NAMES: [&str; 7] = [
+pub const NAMES: [&str; 8] = [
     "stack",
     "ragdolls",
     "characters",
@@ -70,6 +71,7 @@ pub const NAMES: [&str; 7] = [
     "regions",
     "effects",
     "arena",
+    "runtime",
 ];
 
 impl Scene {
@@ -105,6 +107,8 @@ impl Scene {
             "regions" => Self(Box::new(Regions::new(full))),
             "effects" => systems(effects::empty(), effects::fill, effects::values),
             "arena" => Self(Box::new(Playtests::new())),
+            // A snapshot replaces its whole world.
+            "runtime" => Self(Box::new(runtime::Neutral::new())),
             _ => {
                 let kind = NAMES[..3].iter().position(|n| *n == name);
                 let kind = kind.unwrap_or_else(|| panic!("no scene `{name}`"));
