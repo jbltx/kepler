@@ -1,0 +1,34 @@
+# What a driver sends to decide for the unit it drives. An action that it doesn't send is 0.
+kind: InputAction
+name: MindDecide
+# 1 walks, 2 chases, 3 stands. 0 decides nothing new.
+valueType: Axis1D
+---
+kind: InputAction
+name: MindWalkX
+# Along X of the world, from -1 to 1, with MindDecide 1.
+valueType: Axis1D
+---
+kind: InputAction
+name: MindWalkZ
+# Along Z of the world, from -1 to 1, with MindDecide 1.
+valueType: Axis1D
+---
+kind: InputAction
+name: MindTarget
+# The entity to chase, as a number, with MindDecide 2.
+valueType: Axis1D
+---
+kind: InputAction
+name: MindSay
+# A line that the game holds, from 1. -1 ends the line that shows. 0 says nothing new.
+valueType: Axis1D
+---
+kind: InputActionSet
+name: Minding
+actions:
+  - MindDecide
+  - MindWalkX
+  - MindWalkZ
+  - MindTarget
+  - MindSay

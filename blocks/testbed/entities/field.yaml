@@ -8,6 +8,7 @@ kind: Controller
 name: Walker
 attributeSets:
   - name: ChaseAttributeSet
+  - name: MindAttributeSet
 ---
 kind: Controller
 name: Mark
