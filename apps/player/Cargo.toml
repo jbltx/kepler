@@ -37,6 +37,8 @@ kepler-netsim = { workspace = true }
 kepler-server = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# A project is a folder on disk, and `kepler-blocks` under it reads and writes files.
+kepler-project = { workspace = true }
 lexopt = { workspace = true }
 png = { workspace = true }
 pollster = { workspace = true }
