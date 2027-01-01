@@ -8,7 +8,7 @@ use kepler_sdk::abi::{Action, Ask, Declare, Gameplay, Host, Operation, Reason};
 use crate::{
     Error,
     call::{Call, Effect, failure},
-    system::numbers,
+    system::{numbers, tick},
 };
 
 /// Runs a part of a script that is compiled into this program.
@@ -123,45 +123,47 @@ impl Host for Native {
         });
     }
     fn entities(&self, part: u32) -> Vec<u64> {
-        let bytes = self.with(|call| call.tick.entities(part, &mut call.budget));
+        let bytes = self.with(|call| tick(&mut call.tick)?.entities(part, &mut call.budget));
         let (each, _) = bytes.as_chunks::<8>();
         each.iter().map(|b| u64::from_le_bytes(*b)).collect()
     }
     fn has(&self, part: u32, entity: u64) -> bool {
-        self.with(|call| call.tick.has(part, entity))
+        self.with(|call| tick(&mut call.tick)?.has(part, entity))
     }
     fn get(&self, part: u32, entity: u64) -> Vec<f64> {
-        let bytes = self.with(|call| call.tick.get(part, entity, &mut call.budget));
+        let bytes = self.with(|call| tick(&mut call.tick)?.get(part, entity, &mut call.budget));
         self.with(|_| numbers(&bytes))
     }
     fn put(&self, part: u32, entity: u64, value: &[f64]) {
         self.take(value.len() * 8, |call| {
-            call.tick.put(part, entity, value.to_vec())
+            tick(&mut call.tick)?.put(part, entity, value.to_vec())
         });
     }
     fn remove(&self, part: u32, entity: u64) {
-        self.with(|call| call.tick.remove(part, entity));
+        self.with(|call| tick(&mut call.tick)?.remove(part, entity));
     }
     fn spawn(&self) -> u64 {
-        self.with(|call| call.tick.spawn(&mut call.budget))
+        self.with(|call| tick(&mut call.tick)?.spawn(&mut call.budget))
     }
     fn despawn(&self, entity: u64) -> bool {
-        self.with(|call| call.tick.despawn(entity))
+        self.with(|call| tick(&mut call.tick)?.despawn(entity))
     }
     fn players(&self) -> u32 {
-        self.with(|call| call.tick.players())
+        self.with(|call| tick(&mut call.tick)?.players())
     }
     fn action(&self, player: u32, name: &str) -> f64 {
-        self.take(name.len(), |call| call.tick.action(player, name))
+        self.take(name.len(), |call| {
+            tick(&mut call.tick)?.action(player, name)
+        })
     }
     fn ask(&self, ask: Ask, entity: u64, other: u64, numbers: &[f64]) -> Vec<u8> {
         self.take(numbers.len() * 8, |call| {
-            call.tick.ask(ask, entity, other, numbers, &mut call.budget)
+            tick(&mut call.tick)?.ask(ask, entity, other, numbers, &mut call.budget)
         })
     }
     fn gameplay(&self, what: Gameplay, entity: u64, name: &str) -> Vec<u8> {
         self.take(name.len(), |call| {
-            call.tick.gameplay(what, entity, name, &mut call.budget)
+            tick(&mut call.tick)?.gameplay(what, entity, name, &mut call.budget)
         })
     }
     fn fail(&self, reason: Reason, text: &str) -> ! {

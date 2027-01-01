@@ -5,6 +5,8 @@ members = [
     "crates/*/*",
     "crates/author/cook/tests/scripts/*",
     "crates/sim/runtime/tests/project/blocks/*/systems/*",
+    "blocks/*/systems/*",
+    "blocks/testbed",
     "gates/scenes",
     "gates/scripts",
     "games/*",
