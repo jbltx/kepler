@@ -173,7 +173,8 @@ fn cone(physics: &Physics, n: &[f64]) -> Result<Vec<Entity>, Error> {
             to[0] * direction[1] - to[1] * direction[0],
         ];
         let off = atan2(sqrt(dot(cross, cross)), dot(to, direction));
-        if far <= length && off <= half_angle {
+        // A centre at the apex has no angle: its dot can be -0, and atan2(0, -0) is π.
+        if far <= length && (far == 0.0 || off <= half_angle) {
             found.push(entity);
         }
     }
@@ -216,5 +217,16 @@ mod tests {
         let n = [0.0, 0.0, 0.0, 1.0, 1.001, 0.0, 5.0, 0.0];
         let found = answer(&world, Ask::OverlapCone, e[0], e[0], &n).unwrap();
         assert_eq!(found, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_body_at_the_apex_is_in_a_cone_along_any_direction() {
+        let (world, e) = world(&[[1.0, 2.0, 3.0]]);
+        for direction in [[1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]] {
+            let [x, y, z] = direction;
+            let n = [1.0, 2.0, 3.0, x, y, z, 5.0, 0.0];
+            let found = answer(&world, Ask::OverlapCone, e[0], e[0], &n).unwrap();
+            assert_eq!(found, entities(&e), "direction {direction:?}");
+        }
     }
 }
