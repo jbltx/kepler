@@ -1,0 +1,13 @@
+# The balls only roll or rest.
+rest = "still"
+
+[[state]]
+name = "moving"
+when = "moving"
+clips = ["roll"]
+loops = true
+
+[[state]]
+name = "still"
+clips = ["still"]
+loops = true

@@ -1,0 +1,62 @@
+# A neutral playground that plays: a floor, a ball that a player rolls with two input actions, and
+# three balls that roll toward it. The block `seek` holds the logic: `Drive` moves each body by the
+# actions of the player in its seat, `Seek` moves the others toward the nearest driven body and
+# counts each one that reaches it in the resource `seek_caught`.
+name = "playground"
+documents = ["entities", "blocks/seek/entities"]
+input = ["input"]
+tick = ["seek/Drive", "seek/Seek"]
+
+[[blocks]]
+name = "seek"
+path = "blocks/seek"
+# `kepler play` and `kepler serve-game` cook the crate: no built wasm is kept in git.
+code = "blocks/seek/systems/seek/Cargo.toml"
+systems = ["Drive", "Seek"]
+
+[presentation]
+screens = ["ui/hud.json"]
+sounds = "sounds.toml"
+states = "states.toml"
+models = ["models"]
+figures = "figures.toml"
+cameras = "cameras.toml"
+
+[[roles]]
+name = "driver"
+seats = 1
+sets = ["Driving"]
+controls = ["driven"]
+
+[[roles]]
+name = "watcher"
+
+[[bodies]]
+placement = "floor"
+shape = "box"
+half = [30, 1, 30]
+motion = "static"
+
+[[bodies]]
+placement = "driven"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+[[bodies]]
+placement = "seeker-1"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+[[bodies]]
+placement = "seeker-2"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+[[bodies]]
+placement = "seeker-3"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
