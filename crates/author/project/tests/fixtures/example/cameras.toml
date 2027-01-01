@@ -1,0 +1,20 @@
+# A camera that goes along with the mover, and that someone can turn and bring closer.
+
+[[camera]]
+name = "along"
+follow = "mover-1"
+position = [0, 2, -6]
+rotation = [0, -10, 0]
+
+[[camera.control]]
+axis = "yaw"
+action = "Look"
+rate = 90
+smoothing = 0.1
+
+[[camera.control]]
+axis = "zoom"
+action = "Zoom"
+rate = 0.5
+min = 0.5
+max = 2

@@ -3,11 +3,14 @@
 //!
 //! A `project.toml` at its root names, in general terms only, the UGAS documents and scenes, the
 //! blocks and the order of their systems in each tick, the input documents, the presentation and
-//! the roles. [`load`] reads it, loads the documents with `kepler-content`, and checks that every
+//! the roles, the figure map and the camera rigs. [`load`] reads it, loads the documents with `kepler-content`, and checks that every
 //! name resolves. `docs/guide/concepts/projects.md` describes the format.
 
 mod file;
+mod look;
 mod paths;
+
+pub use look::{Axis, Camera, Control, Drawn, Figure, figure_of};
 
 use file::{File, Taker};
 use kepler_content::{Game, Kind};
@@ -19,7 +22,7 @@ use std::path::{Path, PathBuf};
 /// The name of the file at the root of a project.
 pub const PROJECT_FILE: &str = "project.toml";
 
-/// The most bytes of `project.toml`.
+/// The most bytes of `project.toml`, and of each other TOML file that the loader reads.
 pub const MAX_PROJECT_FILE: u64 = 1 << 20;
 
 /// A project whose names all resolve.
@@ -36,6 +39,10 @@ pub struct Project {
     pub presentation: Presentation,
     /// In the order of the file: a newcomer gets the first role that still has a seat.
     pub roles: Vec<Role>,
+    /// What draws the entities, from `presentation.figures`.
+    pub figures: Vec<Figure>,
+    /// From `presentation.cameras`, in the order of the file.
+    pub cameras: Vec<Camera>,
 }
 
 /// A block of a project.
@@ -70,6 +77,10 @@ pub struct Presentation {
     pub models: Vec<PathBuf>,
     /// Files or folders.
     pub textures: Vec<PathBuf>,
+    /// The figure map: which model draws which entities.
+    pub figures: Option<PathBuf>,
+    /// The camera rigs.
+    pub cameras: Option<PathBuf>,
 }
 
 /// Who may send which actions, and which entities they control. A newcomer with no role watches.
@@ -201,6 +212,14 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
     let blocks = blocks(folder, &file, &mut problems);
     let tick = tick(&file, &blocks, &mut problems);
     let presentation = presentation(folder, &file.presentation, &mut problems);
+    let look = look::read(
+        folder,
+        presentation.figures.as_deref(),
+        presentation.cameras.as_deref(),
+        presentation.states.as_deref(),
+        &presentation.models,
+        &mut problems.0,
+    );
 
     let loaded = kepler_content::load(reports);
     let content = |p: kepler_content::Problem| Problem {
@@ -217,6 +236,7 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
         return Err(problems.0);
     };
     let roles = roles(&file, &game, &mut problems);
+    let (figures, cameras) = seen(look, &game, &mut problems);
     if !problems.0.is_empty() {
         return Err(problems.0);
     }
@@ -228,6 +248,8 @@ pub fn load(folder: &Path) -> Result<Project, Vec<Problem>> {
         tick,
         presentation,
         roles,
+        figures,
+        cameras,
     })
 }
 
@@ -400,28 +422,57 @@ fn presentation(folder: &Path, file: &file::Presentation, problems: &mut Problem
         states: one(&file.states, "states", problems),
         models: many(&file.models, "models", true, problems),
         textures: many(&file.textures, "textures", true, problems),
+        figures: one(&file.figures, "figures", problems),
+        cameras: one(&file.cameras, "cameras", problems),
     }
 }
 
-fn roles(file: &File, game: &Game, problems: &mut Problems) -> Vec<Role> {
-    let named = |kind: Kind| -> BTreeSet<&str> {
-        game.documents
-            .iter()
-            .filter(|d| d.kind == kind)
-            .filter_map(|d| d.name())
-            .collect()
+/// The names of the documents of `kind`.
+fn named(game: &Game, kind: Kind) -> BTreeSet<&str> {
+    game.documents
+        .iter()
+        .filter(|d| d.kind == kind)
+        .filter_map(|d| d.name())
+        .collect()
+}
+
+/// The instance names of the placements of all scenes.
+fn instances(game: &Game) -> BTreeSet<&str> {
+    game.scenes
+        .iter()
+        .flat_map(|scene| &scene.placements)
+        .filter_map(|p| p.instance.as_deref())
+        .collect()
+}
+
+/// Checks the figure map and the camera rigs against the documents.
+fn seen(look: look::Read, game: &Game, problems: &mut Problems) -> (Vec<Figure>, Vec<Camera>) {
+    let instances = instances(game);
+    let controllers = named(game, Kind::GameplayController);
+    let entities = instances.union(&controllers).copied().collect();
+    let tags = game
+        .documents
+        .iter()
+        .filter(|d| d.kind == Kind::GameplayTag)
+        .filter_map(|d| d.value.as_map()?.get("tags")?.as_list())
+        .flatten()
+        .filter_map(|t| t.as_map()?.get("tag")?.as_text())
+        .collect();
+    let names = look::Names {
+        entities: &entities,
+        instances: &instances,
+        controllers: &controllers,
+        tags: &tags,
+        actions: &named(game, Kind::InputAction),
     };
-    let sets = named(Kind::InputActionSet);
-    let actions = named(Kind::InputAction);
-    let mut entities = named(Kind::GameplayController);
-    for scene in &game.scenes {
-        entities.extend(
-            scene
-                .placements
-                .iter()
-                .filter_map(|p| p.instance.as_deref()),
-        );
-    }
+    look::check(look, &names, &mut problems.0)
+}
+
+fn roles(file: &File, game: &Game, problems: &mut Problems) -> Vec<Role> {
+    let sets = named(game, Kind::InputActionSet);
+    let actions = named(game, Kind::InputAction);
+    let mut entities = named(game, Kind::GameplayController);
+    entities.extend(instances(game));
 
     let mut names = BTreeSet::new();
     let mut roles = Vec::new();
