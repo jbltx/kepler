@@ -89,7 +89,8 @@ impl Game for Played {
     }
 }
 
-/// Shows a project. The person plays as player 0, with the first role.
+/// Shows a project. The person plays as player 0, with the first role, or as the player that a
+/// server gives.
 pub struct ProjectShow {
     project: Project,
     scripts: Scripts,
@@ -105,6 +106,8 @@ pub struct ProjectShow {
     /// The events of UGAS at the last [`see`](Show::see). UGAS keeps the events of the last
     /// moment into the next tick, and a cue is heard once.
     events: Vec<kepler_ugas::Event>,
+    /// The player whose outcome is the person's own, `None` while they watch.
+    viewer: Option<u32>,
 }
 
 impl ProjectShow {
@@ -123,7 +126,14 @@ impl ProjectShow {
             animators: BTreeMap::new(),
             heard: vec![],
             events: vec![],
+            viewer: Some(0),
         })
+    }
+
+    /// The player whose outcome is the person's own.
+    #[cfg(test)]
+    pub fn viewer(&self) -> Option<u32> {
+        self.viewer
     }
 
     /// Draws the figures of the figure map with `models`.
@@ -514,6 +524,16 @@ impl Show for ProjectShow {
         )
     }
 
+    fn seat(&mut self, player: Option<u32>) {
+        self.viewer = player;
+    }
+
+    /// The runtime forgets the actions after each tick. [`Played`] sends them again, and so must a
+    /// player of a server's run.
+    fn forgets_inputs(&self) -> bool {
+        true
+    }
+
     fn forget(&mut self) {
         self.animators.clear();
         self.heard.clear();
@@ -690,7 +710,7 @@ impl Show for ProjectShow {
         for (name, number) in session.numbers() {
             values.set_number(name, number);
         }
-        let flags = session.flags(Some(0));
+        let flags = session.flags(self.viewer);
         values.set_flag(OUTCOME, flags.iter().any(|f| f == OUTCOME));
         values.set_flag(MINE, flags.iter().any(|f| f == MINE));
         values
@@ -1074,6 +1094,13 @@ mod tests {
         );
         assert_eq!(values.number(kepler_runtime::RESETS), Some(1.0));
         assert_eq!(values.number("drift.offset"), Some(0.0));
+        show.seat(Some(1));
+        let values = show.values(&runtime);
+        assert!(values.flag(OUTCOME));
+        assert!(!values.flag(MINE), "player 1 didn't reach it");
+        show.seat(None);
+        assert!(!show.values(&runtime).flag(MINE), "nobody's while watching");
+        show.seat(Some(0));
         assert_eq!(
             show.status(&runtime),
             "drift-field | tick 20 | started again 1"

@@ -78,6 +78,11 @@ pub struct Player<S: Show> {
     /// hero was shown before, and how far the correction moved the hero at that same tick.
     /// [`predict`](Self::predict) shows it.
     corrected: Option<Corrected>,
+    /// What the person holds now, which goes to the server again for each tick if the game
+    /// [forgets its inputs](Show::forgets_inputs).
+    held: Vec<Input<S>>,
+    /// The last tick that [`held`](Self::held) went to the server for.
+    held_sent: Option<u64>,
 }
 
 /// Who owns a run that the player only shows.
@@ -134,6 +139,8 @@ impl<S: Show> Player<S> {
             rewind_due: false,
             snapshot: None,
             corrected: None,
+            held: vec![],
+            held_sent: None,
         }
     }
 
@@ -276,6 +283,13 @@ impl<S: Show> Player<S> {
         };
         let newest = server.newest();
         let ahead = server.ahead();
+        // The person's own outcome is the seat's, and nobody's while they watch.
+        let viewer = if server.watches() {
+            None
+        } else {
+            Some(server.seat().map_or(0, |(player, _)| player))
+        };
+        self.show.seat(viewer);
         let was_predicting = self.predicting;
         self.predicting = ahead.is_some() && (self.loaded || newest.is_some());
         if was_predicting && !self.predicting {
@@ -307,8 +321,12 @@ impl<S: Show> Player<S> {
         if !was_predicting && self.predicting && newest.is_none() {
             self.others.snapshot(self.ticks(), self.places_now());
         }
+        let due = self.clock.advance(elapsed);
+        if let (true, Some(ahead)) = (self.predicting, ahead) {
+            self.send_held(ahead, due);
+        }
         // A tick went by without a new one: show it as it is, without blending.
-        if self.clock.advance(elapsed) > 0 || self.predicting {
+        if due > 0 || self.predicting {
             self.before.clear();
         }
         if self.predicting {
@@ -602,6 +620,34 @@ impl<S: Show> Player<S> {
         self.inputs.clear();
         self.clock = Clock::default();
         self.rest();
+    }
+
+    /// What the person holds now, such as the keys that are down. A game that
+    /// [forgets its inputs](Show::forgets_inputs) gets them from the server at each tick.
+    pub fn hold(&mut self, held: Vec<Input<S>>) {
+        self.held = held;
+    }
+
+    /// Sends what the person holds for each tick from `ahead`, the first that it still arrives in
+    /// time for, through the ticks that go by before the next frame: as many as this frame's `due`,
+    /// and one more for a next frame that comes a tick later. A tick before `ahead` is too late.
+    /// Each tick once.
+    fn send_held(&mut self, ahead: u64, due: u32) {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        if self.held.is_empty() || !self.show.forgets_inputs() || server.over().is_some() {
+            return;
+        }
+        for tick in ahead..=ahead + u64::from(due.max(1)) {
+            if self.held_sent.is_some_and(|sent| tick <= sent) {
+                continue;
+            }
+            match server.send(self.held.clone(), Some(tick)) {
+                Some(sent) => self.held_sent = Some(sent),
+                None => return,
+            }
+        }
     }
 
     /// The next tick applies them.

@@ -195,14 +195,18 @@ impl Controls<Played> for Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::join::Server;
+    use crate::player::{Owner, Player};
     use crate::project::{ProjectShow, Scripts};
     use crate::show::Show;
     use kepler_content::Format;
     use kepler_project::{Axis, Camera, Control};
     use kepler_replay::Game;
     use kepler_script::Script;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::path::Path;
+    use std::rc::Rc;
 
     /// K pushes in the runtime's neutral test project, whose block adds what player 0 pushes to an
     /// offset at each tick, besides one.
@@ -319,6 +323,92 @@ bindings:
             drive.actions().values.is_empty(),
             "a role the project lacks sends nothing"
         );
+    }
+
+    /// A server of a project, played by the test: it gives the person player 1 as the pilot, and
+    /// keeps what it gets by tick.
+    #[derive(Clone)]
+    struct Seating {
+        sent: Rc<RefCell<BTreeMap<u64, Vec<Actions>>>>,
+        ahead: Rc<RefCell<u64>>,
+        state: Rc<RefCell<Option<Vec<u8>>>>,
+    }
+
+    impl Server<Actions> for Seating {
+        fn send(&mut self, inputs: Vec<Actions>, tick: Option<u64>) -> Option<u64> {
+            let tick = tick.unwrap_or(0).max(*self.ahead.borrow());
+            self.sent
+                .borrow_mut()
+                .entry(tick)
+                .or_default()
+                .extend(inputs);
+            Some(tick)
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.state.borrow_mut().take()
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn ahead(&mut self) -> Option<u64> {
+            Some(*self.ahead.borrow())
+        }
+
+        fn seat(&self) -> Option<(u32, String)> {
+            Some((1, "pilot".into()))
+        }
+    }
+
+    /// The server's runtime forgets the actions after each tick, as the player's does, so a key
+    /// held on a joined project goes to the server for each tick, also for those between two
+    /// frames, until it goes up. Frames come at most a tick slower than the one before.
+    #[test]
+    fn a_held_key_goes_to_the_server_for_each_tick() {
+        const TICK: Duration = Duration::from_micros(16_667);
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut show = show(project);
+        let state = show.start().world().save().unwrap();
+        let server = Seating {
+            sent: Rc::default(),
+            ahead: Rc::new(RefCell::new(3)),
+            state: Rc::new(RefCell::new(Some(state))),
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(server.clone()))));
+        player.advance(TICK).unwrap();
+        assert_eq!(
+            player.show().viewer(),
+            Some(1),
+            "the screens show player 1's own"
+        );
+        drive.seat(1, "pilot");
+        player.input(drive.key("Key.K", true));
+        let frames = [1, 0, 1, 2, 3, 2, 1];
+        for ticks in frames {
+            player.hold(drive.held());
+            *server.ahead.borrow_mut() += u64::from(ticks);
+            player.advance(TICK * ticks).unwrap();
+        }
+        let last = 3 + frames.iter().sum::<u32>();
+        let sent = server.sent.borrow().clone();
+        for tick in 3..=u64::from(last) {
+            let actions = sent
+                .get(&tick)
+                .unwrap_or_else(|| panic!("nothing for tick {tick}"));
+            let last = actions.last().unwrap();
+            assert_eq!(last.player, 1);
+            assert_eq!(last.values["Push"], 1.0, "tick {tick}");
+        }
+        let released = drive.key("Key.K", false);
+        player.input(released);
+        player.hold(drive.held());
+        let before = server.sent.borrow().len();
+        *server.ahead.borrow_mut() += 5;
+        player.advance(TICK * 5).unwrap();
+        assert_eq!(server.sent.borrow().len(), before, "nothing is held");
     }
 
     /// The project's camera turns by the action that its control names, with the key bound to it,

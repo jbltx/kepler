@@ -587,6 +587,8 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
             WindowEvent::Occluded(true) => self.player.rest(),
             WindowEvent::RedrawRequested => {
+                // A server that forgets the actions after each tick gets them again for each one.
+                self.player.hold(self.controls.held());
                 let heard = open.draw(&mut self.player, &mut self.controls, self.post)?;
                 let window = open.window.clone();
                 seat(&self.player, &mut self.controls, &mut self.seated);
