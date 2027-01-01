@@ -280,3 +280,186 @@ fn a_project_brings_its_own_documents() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("leave out --documents"), "{stderr}");
 }
+
+/// Plays the push playtest on the neutral project into `out`.
+fn play_push(folder: &Folder, out: &str) {
+    let script = folder.write("push.json", &playtest("Push"));
+    let project = still();
+    let project = project.to_str().unwrap();
+    let (code, _, stderr) = kepler(&["play", project, "--script", &script, "--out", out]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+/// Plays `steps` on the neutral project: exit code and standard error.
+fn play_steps(folder: &Folder, steps: &Value) -> (i32, String) {
+    let script = folder.write("steps.json", &json!({ "steps": steps }));
+    let project = still();
+    let (code, _, stderr) = kepler(&["play", project.to_str().unwrap(), "--script", &script]);
+    (code, stderr)
+}
+
+#[test]
+fn a_branch_of_a_project_runs_new_steps() {
+    let folder = Folder::new();
+    let out = folder.path("push.replay");
+    play_push(&folder, &out);
+    let steps = folder.write(
+        "more.json",
+        &json!([{"set": {"Push": 1}}, {"advance": 0.5}, {"observe": "again"}]),
+    );
+    let branched = folder.path("branched.replay");
+    let project = still();
+    let (code, stdout, stderr) = kepler(&[
+        "replay",
+        "branch",
+        &out,
+        "@30",
+        "--project",
+        project.to_str().unwrap(),
+        "--steps",
+        &steps,
+        "--out",
+        &branched,
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("@60 again"), "{stdout}");
+    assert!(stdout.contains("the same content"), "{stdout}");
+    let (code, stdout, stderr) = kepler(&[
+        "replay",
+        "check",
+        &branched,
+        "--project",
+        project.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+}
+
+#[test]
+fn a_branch_into_another_project_fails() {
+    let folder = Folder::new();
+    let out = folder.path("push.replay");
+    play_push(&folder, &out);
+    let other = folder.project("other-field");
+    let project = still();
+    let (code, stdout, stderr) = kepler(&[
+        "replay",
+        "branch",
+        &out,
+        "@30",
+        "--project",
+        project.to_str().unwrap(),
+        "--scene",
+        &other,
+        "--out",
+        &folder.path("branched.replay"),
+    ]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("other-field") && stderr.contains("still-field"),
+        "{stderr}"
+    );
+}
+
+/// The entities of a project have no names yet, so no question can name one.
+#[test]
+fn a_question_about_a_project_names_no_entity() {
+    let folder = Folder::new();
+    let out = folder.path("push.replay");
+    play_push(&folder, &out);
+    let project = still();
+    let (code, stdout, stderr) = kepler(&[
+        "replay",
+        "why",
+        &out,
+        "thing-1.Speed",
+        "@30",
+        "--project",
+        project.to_str().unwrap(),
+    ]);
+    assert_ne!(code, 0, "{stdout}{stderr}");
+    assert!(stderr.contains("thing-1"), "{stderr}");
+}
+
+#[test]
+fn an_action_takes_one_number() {
+    let folder = Folder::new();
+    let (code, stderr) = play_steps(&folder, &json!([{"set": {"Push": [1, 2]}}]));
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("step 1") && stderr.contains("one number"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_project_takes_only_the_steps_it_knows() {
+    let folder = Folder::new();
+    let (code, stderr) = play_steps(&folder, &json!([{"advance": 0.5}, {"save": "here"}]));
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("step 2") && stderr.contains("only takes"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_project_game_without_a_project_asks_for_one() {
+    let folder = Folder::new();
+    let script = folder.write("push.json", &playtest("Push"));
+    let (code, _, stderr) = kepler(&["play", "--game", "kepler-runtime", "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("which project"), "{stderr}");
+}
+
+#[test]
+fn a_project_with_problems_names_them() {
+    let folder = Folder::new();
+    let project = folder.project("broken");
+    let toml = Path::new(&project).join("project.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    fs::write(&toml, text.replace("name = \"broken\"", "name = \" \"")).unwrap();
+    let script = folder.write("push.json", &playtest("Push"));
+    let (code, _, stderr) = kepler(&["play", &project, "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("name: is empty"), "{stderr}");
+}
+
+/// A copy of the neutral project with one block of systems, whose code is `code`.
+fn with_block(folder: &Folder, code: &[u8]) -> String {
+    let project = folder.project("coded");
+    let block = Path::new(&project).join("blocks/spin");
+    fs::create_dir_all(block.join("entities")).unwrap();
+    fs::write(
+        block.join("block.toml"),
+        "name = \"spin\"\nversion = \"1.0.0\"\nabout = \"Spins.\"\nlicense = \"MIT\"\nadds = [\"entities/tags.yaml\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        block.join("entities/tags.yaml"),
+        "tags:\n  - tag: State.Spinning\n    description: Spins this tick\n",
+    )
+    .unwrap();
+    fs::write(block.join("spin.wasm"), code).unwrap();
+    let toml = Path::new(&project).join("project.toml");
+    let mut text = fs::read_to_string(&toml).unwrap();
+    text = text.replace(
+        "input = [\"input\"]",
+        "input = [\"input\"]\ntick = [\"spin/Spin\"]",
+    );
+    text.push_str(
+        "\n[[blocks]]\nname = \"spin\"\npath = \"blocks/spin\"\n\
+         code = \"blocks/spin/spin.wasm\"\nsystems = [\"Spin\"]\n",
+    );
+    fs::write(&toml, text).unwrap();
+    project
+}
+
+#[test]
+fn block_code_that_is_no_module_fails() {
+    let folder = Folder::new();
+    let project = with_block(&folder, b"not wasm");
+    let script = folder.write("push.json", &playtest("Push"));
+    let (code, _, stderr) = kepler(&["play", &project, "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("the code of the block `spin`"), "{stderr}");
+}
