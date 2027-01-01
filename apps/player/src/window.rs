@@ -100,23 +100,25 @@ pub fn play(
     )
 }
 
-/// Plays a project in a window until somebody closes it, with its screens.
+/// Plays a project in a window until somebody closes it, with its screens. With a `server`, it
+/// shows the server's run, and the keys send for the seat that the server gives. `restored` is
+/// where the hashes restored from that server go when the window closes.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn play_project(
-    show: crate::project::ProjectShow,
-    controls: crate::drive::Drive,
-    screens: Vec<Shown>,
-    table: crate::presented::Table,
+    (show, controls): (crate::project::ProjectShow, crate::drive::Drive),
+    (screens, table): (Vec<Shown>, crate::presented::Table),
     (look, post): (crate::look::Look, bool),
+    server: Option<Box<dyn crate::join::Server<kepler_runtime::Actions>>>,
+    restored: Option<PathBuf>,
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_title(NAME)
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
     let settings = Settings::kept(look, &show.project().name, PLATFORM)?.with_menu(&screens);
     open(
-        Player::new(show),
+        Player::owned(show, server.map(Owner::Server)),
         controls,
-        None,
+        restored,
         (attributes, post),
         (screens, (table.sounds, table.files)),
         settings,
@@ -242,6 +244,21 @@ pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>
     }
 }
 
+/// Hands the controls the seat that the server gave, once it gave it or another one.
+pub fn seat<S: Show>(
+    player: &Player<S>,
+    controls: &mut impl Controls<S::Game>,
+    seated: &mut Option<(u32, String)>,
+) {
+    let seat = player.seat();
+    if seat != *seated {
+        if let Some((number, role)) = &seat {
+            controls.seat(*number, role);
+        }
+        *seated = seat;
+    }
+}
+
 /// Starts a new round, as Enter does. A key held through it goes on in the new round at once.
 pub fn again<S: Show>(player: &mut Player<S>, controls: &mut impl Controls<S::Game>) {
     player.restart();
@@ -299,6 +316,8 @@ fn save<S: Show>(player: &Player<S>, path: Option<&Path>) {
 struct App<S: Show, C> {
     player: Player<S>,
     controls: C,
+    /// The seat that the controls send for, once the server of a project gave one.
+    seated: Option<(u32, String)>,
     /// The file for a replay, or for the hashes restored from the server of a joined run, if
     /// somebody named one.
     replay: Option<PathBuf>,
@@ -498,6 +517,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         let mut app = Self {
             player,
             controls,
+            seated: None,
             replay: None,
             attributes: Some(attributes),
             screens: vec![],
@@ -573,8 +593,11 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
             WindowEvent::Occluded(true) => self.player.rest(),
             WindowEvent::RedrawRequested => {
+                // A server that forgets the actions after each tick gets them again for each one.
+                self.player.hold(self.controls.held());
                 let heard = open.draw(&mut self.player, &mut self.controls, self.post)?;
                 let window = open.window.clone();
+                seat(&self.player, &mut self.controls, &mut self.seated);
                 self.listen(heard.as_ref());
                 if heard.is_none() {
                     events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN));

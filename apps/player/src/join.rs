@@ -17,6 +17,14 @@ pub trait Server<I> {
     /// tick that they went to, if they went.
     fn send(&mut self, inputs: Vec<I>, tick: Option<u64>) -> Option<u64>;
 
+    /// To the server for `tick` itself, as what the person holds then, though an input already
+    /// went to a later tick. The server of a project takes the last input of a tick, so the player
+    /// can send held keys ahead, and send a key that changes again for each tick it sent them for.
+    /// Returns the tick that they went to, if they went.
+    fn hold(&mut self, inputs: Vec<I>, tick: u64) -> Option<u64> {
+        self.send(inputs, Some(tick))
+    }
+
     /// The state of the newest snapshot that came since the last call, if one did.
     fn newest(&mut self) -> Option<Vec<u8>>;
 
@@ -32,6 +40,12 @@ pub trait Server<I> {
     /// runs its game up to it. `None` while it watches or doesn't know the server's tick yet: then
     /// the player only shows the snapshots.
     fn ahead(&mut self) -> Option<u64> {
+        None
+    }
+
+    /// The player's number in the project's actions and its role, once the server of a project
+    /// gave it a seat.
+    fn seat(&self) -> Option<(u32, String)> {
         None
     }
 }
@@ -62,6 +76,22 @@ const LEAD: u64 = 2;
 /// `kepler serve-game` when the driver left. A player that watches sends no inputs.
 pub const WATCH: &[u8] = b"watch";
 pub const DRIVE: &[u8] = b"drive";
+/// As `kepler serve-game <project>`: a player asks reliably for a seat with this and `person`, and
+/// the server answers with [`SEAT`], its number and its role, such as `seat 0 pilot`, or with
+/// [`WATCH`] if no role of the project takes it.
+// The page loads no project yet, so it asks for no seat.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub const TAKE: &str = "take ";
+pub const SEAT: &str = "seat ";
+
+/// The number and the role of a [`SEAT`] answer, if `bytes` is one.
+fn seat_of(bytes: &[u8]) -> Option<(u32, String)> {
+    let (number, role) = std::str::from_utf8(bytes)
+        .ok()?
+        .strip_prefix(SEAT)?
+        .split_once(' ')?;
+    Some((number.parse().ok()?, role.to_owned()))
+}
 
 /// How long a snapshot counts for the estimate of the server's tick, in microseconds. Long enough
 /// for several that came without delay, short enough to follow a server that fell behind.
@@ -136,6 +166,10 @@ pub struct Remote<T> {
     ticks: Option<Ticks>,
     /// Whether the server said that this player watches.
     watches: bool,
+    /// What it asks the server reliably once welcomed, such as [`TAKE`] for a seat.
+    asks: Option<Vec<u8>>,
+    /// The seat that the server gave it, see [`Server::seat`].
+    seat: Option<(u32, String)>,
     /// The tick of the last input. The next never goes earlier, though the estimate may drop:
     /// a release that the server ran before its press would leave the key held.
     last_tick: u64,
@@ -159,9 +193,24 @@ impl<T: Closes> Remote<T> {
             over: None,
             ticks: None,
             watches: false,
+            asks: None,
+            seat: None,
             last_tick: 0,
             trace: None,
         })
+    }
+
+    /// Says hello to the server of a project, such as `kepler serve-game <project>`, and asks it
+    /// for a seat as a person once welcomed. It watches until the server gives it a role.
+    ///
+    /// # Errors
+    /// If the connection refuses the hello.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn take_seat(connection: T) -> crate::Result<Self> {
+        let mut remote = Self::join(connection)?;
+        remote.asks = Some(format!("{TAKE}person").into_bytes());
+        remote.watches = true;
+        Ok(remote)
     }
 
     /// Measures the delay of the inputs and the frame time, and hands `write` a line about them
@@ -225,6 +274,21 @@ impl<T: Closes> Remote<T> {
             .max(at.unwrap_or(0))
             .max(self.last_tick);
         self.last_tick = tick;
+        self.queue(inputs, tick, now)
+    }
+
+    /// As [`Server::hold`], at the client's time `now`. It doesn't move
+    /// [`last_tick`](Self::last_tick): the player sends a change again for each later tick that
+    /// held keys went to, so the server never ends on a press after its release.
+    fn hold_at<I: Serialize>(&mut self, inputs: &[I], tick: u64, now: Time) -> Option<u64> {
+        if self.watches || self.client.clock().is_none() {
+            return None;
+        }
+        self.queue(inputs, tick, now)
+    }
+
+    /// Queues `inputs` for `tick`, and sends what the server doesn't have yet.
+    fn queue<I: Serialize>(&mut self, inputs: &[I], tick: u64, now: Time) -> Option<u64> {
         for input in inputs {
             let bytes = serde_json::to_vec(input).expect("inputs are JSON");
             if let Err(e) = self.client.input(tick, bytes) {
@@ -280,8 +344,21 @@ impl<T: Closes> Remote<T> {
                 }
                 ClientEvent::Reliable(bytes) if bytes == WATCH => self.watches = true,
                 ClientEvent::Reliable(bytes) if bytes == DRIVE => self.watches = false,
+                ClientEvent::Reliable(bytes) => {
+                    if let Some(seat) = seat_of(&bytes) {
+                        self.seat = Some(seat);
+                        self.watches = false;
+                    }
+                }
+                ClientEvent::Welcome(_) => {
+                    if let Some(ask) = self.asks.take()
+                        && let Err(e) = self.client.send_reliable(&mut self.connection, ask)
+                    {
+                        self.end(format!("can't ask the server for a seat: {e}"));
+                    }
+                }
                 ClientEvent::Refused(why) => self.end(format!("the server refused us: {why:?}")),
-                ClientEvent::Welcome(_) | ClientEvent::Reliable(_) | ClientEvent::Dropped(_) => {}
+                ClientEvent::Dropped(_) => {}
             }
         }
         // The pings keep the clock right, and the inputs go again until the server has them.
@@ -308,6 +385,11 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
         self.send_for(&inputs, tick, now)
     }
 
+    fn hold(&mut self, inputs: Vec<I>, tick: u64) -> Option<u64> {
+        let now = self.now();
+        self.hold_at(&inputs, tick, now)
+    }
+
     fn newest(&mut self) -> Option<Vec<u8>> {
         let now = self.now();
         self.newest_at(now)
@@ -324,6 +406,10 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
     fn ahead(&mut self) -> Option<u64> {
         let now = self.now();
         self.ahead_at(now)
+    }
+
+    fn seat(&self) -> Option<(u32, String)> {
+        self.seat.clone()
     }
 }
 
@@ -986,6 +1072,54 @@ pub(crate) mod tests {
         assert!(queued[1] >= queued[0], "the release went first: {queued:?}");
     }
 
+    /// Held keys go to the tick they are for, though a press already went to a later one, and
+    /// they don't hold back the next press or release.
+    #[test]
+    fn held_keys_go_to_their_own_tick() {
+        let network = Rc::new(RefCell::new(Network::symmetric(701, Impairments::NONE)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let player = host.connect();
+        let mut remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
+        assert_eq!(remote.hold_at(&[ball()], 5, 0), None, "not welcomed yet");
+        let mut sent = None;
+        let mut queued = vec![];
+        let mut due = 0;
+        for t in (0..SECOND).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            if t >= due {
+                due += TICK;
+                for note in host.receive(player, &mut theirs, t).unwrap() {
+                    if let Note::Queued { tick, .. } = note {
+                        queued.push(tick);
+                    }
+                }
+                host.tick(t).unwrap();
+                if host.players().next().is_some() {
+                    host.send(player, &mut theirs).unwrap();
+                }
+            }
+            remote.newest_at(t);
+            if t == SECOND / 2 {
+                let press = remote.send_at(&[ball()], t).expect("welcomed");
+                let held = remote.hold_at(&[ball()], press + 20, t);
+                let earlier = remote.hold_at(&[ball()], press + 10, t);
+                let release = remote.send_at(&[ball()], t).unwrap();
+                sent = Some((press, held, earlier, release));
+            }
+        }
+        let (press, held, earlier, release) = sent.unwrap();
+        assert_eq!((held, earlier), (Some(press + 20), Some(press + 10)));
+        assert!(release < press + 10, "the held keys held the release back");
+        assert_eq!(queued, [press, press + 20, press + 10, release]);
+    }
+
     /// The player says that it waits for the driver while the server says it watches.
     #[test]
     fn a_remote_knows_whether_it_watches() {
@@ -1019,6 +1153,53 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(said, [false, true, false]);
+    }
+
+    /// The server of a project: the player asks it for a seat as a person once welcomed, watches
+    /// until the answer, and then sends for the player and role that it gives.
+    #[test]
+    fn a_remote_takes_the_seat_that_the_server_gives() {
+        let network = Rc::new(RefCell::new(Network::symmetric(700, Impairments::NONE)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let player = host.connect();
+        let mut remote = Remote::take_seat(Sim(network.clone(), Side::B)).unwrap();
+        assert!(Server::<Throw>::watches(&remote), "no seat yet");
+        let mut asked = vec![];
+        let mut answered = false;
+        for t in (0..SECOND).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            for note in host.receive(player, &mut theirs, t).unwrap() {
+                if let Note::Reliable(bytes) = note {
+                    asked.push(String::from_utf8(bytes).unwrap());
+                }
+            }
+            if !asked.is_empty() && !answered {
+                host.send_reliable(player, &mut theirs, b"seat 1 helper".to_vec())
+                    .unwrap();
+                answered = true;
+            }
+            remote.newest_at(t);
+        }
+        assert_eq!(asked, ["take person"], "it asks once");
+        assert_eq!(Server::<Throw>::seat(&remote), Some((1, "helper".into())));
+        assert!(!Server::<Throw>::watches(&remote));
+    }
+
+    /// Only a `seat` with a number and a role is one.
+    #[test]
+    fn a_seat_takes_a_number_and_a_role() {
+        assert_eq!(seat_of(b"seat 0 pilot"), Some((0, "pilot".into())));
+        assert_eq!(seat_of(b"seat x pilot"), None);
+        assert_eq!(seat_of(b"seat 0"), None);
+        assert_eq!(seat_of(b"watch"), None);
+        assert_eq!(seat_of(&[0xff]), None);
     }
 
     /// The lines of `--trace` of 16 s of a run 150 ms away each way, as `kepler serve-game --lag
