@@ -107,6 +107,29 @@ numbered! {
 }
 
 numbered! {
+    /// What a system asks about the bodies that physics moves, and about what is where. The engine
+    /// answers from the body of an entity, not from a part that the system declares.
+    Ask {
+        /// Of `entity`: `[x, y, z, qx, qy, qz, qw]`.
+        Transform,
+        /// Of `entity`: `[x, y, z]`, per second.
+        Velocity,
+        /// `[x, y, z, radius]`: the entities whose bodies touch it, as numbers of 8 bytes.
+        OverlapSphere,
+        /// `[x, y, z, half x, half y, half z, qx, qy, qz, qw]`, as `OverlapSphere`.
+        OverlapBox,
+        /// `[x, y, z, direction x, y, z, length, half angle]`: the entities whose bodies' centres
+        /// are in the cone, as `OverlapSphere`.
+        OverlapCone,
+        /// `[x, y, z, motion x, y, z]`: what the ray meets, nearest first. Each hit is the entity,
+        /// then the distance, the point and the normal as numbers.
+        Ray,
+        /// Whether a ray from the centre of `entity` meets `other` first: 1 or 0, as one byte.
+        Sight,
+    }
+}
+
+numbered! {
     /// How the result of a calculation changes the base value (UGAS 9.5).
     Operation { Add, Multiply, AddPost, Override }
 }
@@ -158,6 +181,9 @@ pub trait Host {
     fn despawn(&self, entity: u64) -> bool;
     fn players(&self) -> u32;
     fn action(&self, player: u32, name: &str) -> f64;
+    /// `entity` and `other` are 0 where the question has none. The answer's bytes are as [`Ask`]
+    /// says.
+    fn ask(&self, ask: Ask, entity: u64, other: u64, numbers: &[f64]) -> Vec<u8>;
 
     fn fail(&self, reason: Reason, text: &str) -> !;
 }

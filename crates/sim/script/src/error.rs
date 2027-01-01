@@ -48,6 +48,11 @@ pub enum Error {
     NoComponent(String, String),
     /// A system gives a component to an entity that isn't alive.
     NoEntity(String),
+    /// A system asks about the body of an entity that has none.
+    NoBody(String),
+    /// A system asks a question about space that has no answer, such as one with a negative
+    /// radius. It says why.
+    Query(String),
     /// The world can't be saved, so a failed system couldn't be undone. It's not the script's
     /// fault: the world was wrong before.
     World(String),
@@ -113,6 +118,8 @@ impl fmt::Display for Error {
                 write!(f, "entity {entity} has no `{name}`")
             }
             Self::NoEntity(entity) => write!(f, "entity {entity} isn't alive"),
+            Self::NoBody(entity) => write!(f, "entity {entity} has no body"),
+            Self::Query(why) => write!(f, "the question has no answer: {why}"),
             Self::World(why) => write!(f, "the world can't be saved before the system: {why}"),
         }
     }

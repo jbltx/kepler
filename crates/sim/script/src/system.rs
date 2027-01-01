@@ -7,7 +7,14 @@ use kepler_ecs::{
     codec::{CodecError, Reader, Writer},
 };
 
+use kepler_sdk::abi::Ask;
+
 use crate::{Error, call::Budget};
+
+/// How a game answers what a system asks about bodies and space: an [`Ask`], the entity and the
+/// other one that it names or 0, and its numbers, which are finite. The bytes are as [`Ask`] says.
+/// The world is the game's, during the call.
+pub type Space = fn(&World, Ask, Entity, Entity, &[f64]) -> Result<Vec<u8>, Error>;
 
 /// The components of one name that scripts use: a list of numbers for each entity that has one.
 /// A game adds it to the world with [`World::add_part`] under that name.
@@ -98,6 +105,8 @@ pub struct Tick {
     pub actions: Vec<BTreeMap<String, f64>>,
     /// The game's world, for the time of the call.
     pub world: Option<World>,
+    /// `None` if the game has no bodies.
+    pub space: Option<Space>,
 }
 
 fn no_world() -> Error {
@@ -222,6 +231,38 @@ impl Tick {
     }
 }
 
+impl Tick {
+    /// Pays for the answer before the script gets it, as [`Tick::get`] does.
+    pub fn ask(
+        &mut self,
+        ask: Ask,
+        entity: u64,
+        other: u64,
+        numbers: &[f64],
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>, Error> {
+        let world = self.world.as_ref().ok_or_else(no_world)?;
+        if numbers.iter().any(|v| v.is_nan()) {
+            return Err(Error::NotANumber);
+        }
+        if numbers.iter().any(|v| v.is_infinite()) {
+            return Err(Error::Query("a number is infinite".into()));
+        }
+        let space = self
+            .space
+            .ok_or_else(|| Error::Query("the game has no bodies".into()))?;
+        let answer = space(
+            world,
+            ask,
+            Entity::from_bits(entity),
+            Entity::from_bits(other),
+            numbers,
+        )?;
+        budget.pay(answer.len())?;
+        Ok(answer)
+    }
+}
+
 /// Reads the numbers that a script handed over.
 pub fn numbers(bytes: &[u8]) -> Result<Vec<f64>, Error> {
     let (each, rest) = bytes.as_chunks::<8>();
@@ -247,6 +288,7 @@ mod tests {
             parts,
             actions: vec![],
             world: Some(world),
+            space: None,
         }
     }
 
@@ -587,6 +629,57 @@ mod tests {
         crashed(empty.has(0, bits), "only a system");
         crashed(super::numbers(&[0; 9]), "a part of a number");
         assert_eq!(super::numbers(&1.5_f64.to_le_bytes()).unwrap(), vec![1.5]);
+    }
+
+    #[test]
+    fn a_question_is_checked_and_its_answer_paid_for() {
+        use kepler_sdk::abi::Ask;
+        fn answer(
+            _: &World,
+            ask: Ask,
+            entity: kepler_ecs::Entity,
+            _: kepler_ecs::Entity,
+            n: &[f64],
+        ) -> Result<Vec<u8>, Error> {
+            match ask {
+                Ask::Velocity => Err(Error::NoBody(entity.to_string())),
+                _ => Ok(vec![0; n.len()]),
+            }
+        }
+        let mut budget = Budget::default();
+        let mut tick = tick(World::new(), vec![]);
+        let asked = tick.ask(Ask::Ray, 0, 0, &[1.0], &mut budget);
+        assert!(matches!(asked, Err(Error::Query(why)) if why.contains("no bodies")));
+        tick.space = Some(answer);
+        assert!(matches!(
+            tick.ask(Ask::Ray, 0, 0, &[f64::NAN], &mut budget),
+            Err(Error::NotANumber)
+        ));
+        assert!(matches!(
+            tick.ask(Ask::Ray, 0, 0, &[f64::INFINITY], &mut budget),
+            Err(Error::Query(_))
+        ));
+        assert!(matches!(
+            tick.ask(Ask::Velocity, 0, 0, &[], &mut budget),
+            Err(Error::NoBody(_))
+        ));
+        assert_eq!(
+            tick.ask(Ask::Ray, 0, 0, &[1.0; 3], &mut budget)
+                .unwrap()
+                .len(),
+            3
+        );
+        budget.pay(MAX_BYTES - 2 * ITEM_COST - 3 - 2).unwrap();
+        assert!(matches!(
+            tick.ask(Ask::Ray, 0, 0, &[1.0; 3], &mut budget),
+            Err(Error::TooMuch)
+        ));
+        let mut empty = Tick::default();
+        crashed_without_world(empty.ask(Ask::Ray, 0, 0, &[], &mut budget));
+    }
+
+    fn crashed_without_world<T>(result: Result<T, Error>) {
+        assert!(matches!(result, Err(Error::Crashed(why)) if why.contains("only a system")));
     }
 
     #[test]
