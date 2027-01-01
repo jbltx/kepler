@@ -115,47 +115,88 @@ fn build(options: Options) -> Result<u8, Failure> {
 }
 
 /// Puts the staged data in place, with the player cargo `built`. Without one, an earlier player
-/// goes: it was linked for the data it replaced, and would run its old systems on the new. The new
-/// player is staged before the earlier pair goes, so a failed copy leaves that pair as it was.
+/// goes: it was linked for the data it replaced, and would run its old systems on the new. Only
+/// the player that the record names is an earlier player: another file at the new player's path
+/// stops the build. The earlier player, data and record are moved aside, not removed, until the
+/// new ones are in place, so a failed step puts them back as they were.
 fn install(out: &Path, name: &str, built: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let player = out.join(&file);
     let staged = out.join(STAGED);
     let staged_player = out.join(format!("{file}.next"));
+    let record = out.join(PLAYER);
+    let give_up = |why: String| {
+        let _ = std::fs::remove_file(&staged_player);
+        let _ = std::fs::remove_dir_all(&staged);
+        Err(why)
+    };
+    // The earlier player may have had another name: the project's name changed since.
+    let earlier = std::fs::read_to_string(&record)
+        .ok()
+        .filter(|earlier| player_file(earlier))
+        .map(|earlier| out.join(earlier))
+        .filter(|earlier| earlier.symlink_metadata().is_ok_and(|m| m.is_file()));
+    if built.is_some() && earlier.as_ref() != Some(&player) && player.symlink_metadata().is_ok() {
+        return give_up(format!(
+            "{}: no earlier build made it, so the player can't take its place; move it away",
+            player.display()
+        ));
+    }
     if let Some(built) = built
         && let Err(e) = std::fs::copy(built, &staged_player)
     {
-        let _ = std::fs::remove_file(&staged_player);
-        let _ = std::fs::remove_dir_all(&staged);
-        return Err(failed(built, e));
-    }
-    // The earlier player may have had another name: the project's name changed since.
-    let record = out.join(PLAYER);
-    let earlier = std::fs::read_to_string(&record)
-        .ok()
-        .filter(|earlier| player_file(earlier));
-    for old in earlier.iter().map(|e| out.join(e)).chain([player.clone()]) {
-        match std::fs::remove_file(&old) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&old, e)),
-            _ => {}
-        }
-    }
-    match std::fs::remove_file(&record) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&record, e)),
-        _ => {}
+        return give_up(failed(built, e));
     }
     let data = out.join(DATA);
-    if data.exists() {
-        std::fs::remove_dir_all(&data).map_err(|e| failed(&data, e))?;
+    // Each rename done, to undo in reverse order.
+    let mut moved: Vec<(PathBuf, PathBuf)> = vec![];
+    let mut step = |from: &Path, to: &Path| -> Result<(), String> {
+        std::fs::rename(from, to).map_err(|e| failed(from, e))?;
+        moved.push((from.to_owned(), to.to_owned()));
+        Ok(())
+    };
+    let aside = |path: &Path| {
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(".old");
+        path.with_file_name(name)
+    };
+    let mut steps = || -> Result<(), String> {
+        for old in earlier.iter().chain([&record, &data]) {
+            if old.symlink_metadata().is_ok() {
+                let to = aside(old);
+                // A run that stopped halfway left this; it was ours.
+                let _ = std::fs::remove_file(&to);
+                let _ = std::fs::remove_dir_all(&to);
+                step(old, &to)?;
+            }
+        }
+        step(&staged, &data)?;
+        if built.is_some() {
+            step(&staged_player, &player)?;
+            std::fs::write(&record, &file).map_err(|e| failed(&record, e))?;
+        }
+        Ok(())
+    };
+    let result = steps();
+    if let Err(why) = result {
+        // The record was moved aside first: one here now is a new one, maybe cut short.
+        let _ = std::fs::remove_file(&record);
+        for (from, to) in moved.iter().rev() {
+            let _ = std::fs::rename(to, from);
+        }
+        return give_up(why);
     }
-    std::fs::rename(&staged, &data).map_err(|e| failed(&staged, e))?;
-    if built.is_none() {
-        return Ok(None);
+    for (from, to) in &moved {
+        if *from != staged && *from != staged_player {
+            if to.is_dir() {
+                let _ = std::fs::remove_dir_all(to);
+            } else {
+                let _ = std::fs::remove_file(to);
+            }
+        }
     }
-    std::fs::rename(&staged_player, &player).map_err(|e| failed(&staged_player, e))?;
-    std::fs::write(&record, &file).map_err(|e| failed(&record, e))?;
-    Ok(Some(player))
+    Ok(built.map(|_| player))
 }
 
 /// Whether `file`, read from the record of an earlier build, names a player beside it: a crate
@@ -729,6 +770,7 @@ mod tests {
         let name = crate_name(&loaded(&project).name);
         let player = out.join(&name);
         std::fs::write(&player, "the old player").unwrap();
+        std::fs::write(out.join(PLAYER), &name).unwrap();
         std::fs::write(out.join(DATA).join("old"), "").unwrap();
         std::fs::write(project.join("new"), "").unwrap();
 
@@ -868,6 +910,11 @@ mod tests {
         std::fs::write(out.join(DATA).join("old"), "").unwrap();
         let player = out.join(format!("game{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&player, "the old player").unwrap();
+        std::fs::write(
+            out.join(PLAYER),
+            player.file_name().unwrap().as_encoded_bytes(),
+        )
+        .unwrap();
         std::fs::create_dir_all(out.join(STAGED)).unwrap();
 
         let said = install(&out, "game", Some(&scratch.join("missing"))).unwrap_err();
@@ -880,7 +927,106 @@ mod tests {
             .flatten()
             .map(|e| e.file_name())
             .collect();
-        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names.len(), 3, "{names:?}");
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A step that fails after the earlier export was moved aside puts it back: the player, its
+    /// data and the record.
+    #[test]
+    fn a_failed_install_puts_the_earlier_export_back() {
+        let scratch =
+            std::env::temp_dir().join(format!("kepler-build-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let out = scratch.join("out");
+        std::fs::create_dir_all(out.join(DATA)).unwrap();
+        std::fs::write(out.join(DATA).join("old"), "").unwrap();
+        let file = format!("alpha{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(out.join(&file), "the old player").unwrap();
+        std::fs::write(out.join(PLAYER), &file).unwrap();
+        let built = scratch.join("built");
+        std::fs::write(&built, "the new player").unwrap();
+
+        // No staged data: moving it in fails once the earlier export is aside.
+        let said = install(&out, "beta", Some(&built)).unwrap_err();
+        assert!(said.contains(STAGED), "{said}");
+        let read = |path: &str| std::fs::read_to_string(out.join(path)).unwrap();
+        assert_eq!(read(&file), "the old player");
+        assert_eq!(read(PLAYER), file);
+        assert!(out.join(DATA).join("old").exists());
+        let mut names: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut expected = vec![file.clone(), DATA.to_owned(), PLAYER.to_owned()];
+        expected.sort();
+        assert_eq!(names, expected);
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// Only the player that the record names goes: a file of someone else at the new player's
+    /// path is left as it is, and a new player doesn't take its place.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_recorded_player_is_replaced() {
+        let project = neutral("not-ours");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        let built = scratch.join("elsewhere/player");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, "a player").unwrap();
+        let compiled = |name: &str| {
+            build(Options {
+                project: Some(project.clone()),
+                out: Some(out.clone()),
+                cargo: Some(cargo_for(&scratch, name, &built)),
+                ..Options::default()
+            })
+        };
+        let rename = |from: &str, to: &str| {
+            let manifest = project.join("project.toml");
+            let text = std::fs::read_to_string(&manifest).unwrap();
+            let text = text.replace(&format!("name = \"{from}\""), &format!("name = \"{to}\""));
+            std::fs::write(&manifest, text).unwrap();
+        };
+        rename("drift-field", "Alpha");
+        assert_eq!(compiled("alpha").ok(), Some(DONE));
+        std::fs::write(out.join(DATA).join("old"), "").unwrap();
+        std::fs::write(out.join("license"), "the terms").unwrap();
+        std::fs::create_dir_all(out.join("beta")).unwrap();
+
+        rename("Alpha", "Beta");
+        let Err(Failure(code, said)) = compiled("beta") else {
+            panic!("a player took the place of a folder");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.contains("no earlier build made it"), "{said}");
+        assert!(out.join("alpha").is_file());
+        assert!(out.join("beta").is_dir());
+        assert!(out.join(DATA).join("old").exists());
+        assert!(!out.join(STAGED).exists());
+
+        rename("Beta", "License");
+        let Err(Failure(_, said)) = compiled("license") else {
+            panic!("a player took the place of a file");
+        };
+        assert!(said.contains("no earlier build made it"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(out.join("license")).unwrap(),
+            "the terms"
+        );
+        assert!(out.join("alpha").is_file());
+
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        assert_eq!(
+            std::fs::read_to_string(out.join("license")).unwrap(),
+            "the terms"
+        );
+        assert!(!out.join("alpha").exists());
+        assert!(!out.join(PLAYER).exists());
+        assert!(!out.join(DATA).join("old").exists());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
