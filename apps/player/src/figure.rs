@@ -65,12 +65,20 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// A part without a skin moves with its node: [`Model::rig`] gives it the one matrix of its
+    /// node, so each vertex goes with joint 0 alone.
     fn of(part: &kepler_anim::Part) -> Self {
+        let (joints, weights) = if part.joints.is_empty() {
+            let count = part.positions.len();
+            (vec![[0; 4]; count], vec![[1.0, 0.0, 0.0, 0.0]; count])
+        } else {
+            (part.joints.clone(), part.weights.clone())
+        };
         Self {
             positions: part.positions.as_slice().into(),
             normals: part.normals.as_slice().into(),
-            joints: part.joints.as_slice().into(),
-            weights: part.weights.as_slice().into(),
+            joints: joints.into(),
+            weights: weights.into(),
         }
     }
 }
@@ -83,7 +91,19 @@ impl Character {
     /// # Errors
     /// If the engine can't read `glb` or `markers`, or `glb` has no triangles.
     pub fn new(glb: &[u8], markers: Option<&str>, states: &States) -> Result<Self, String> {
-        let mut model = Model::from_glb(glb).map_err(|e| e.to_string())?;
+        let model = Model::from_glb(glb).map_err(|e| e.to_string())?;
+        Self::of_model(model, markers, states)
+    }
+
+    /// As [`Character::new`], for a model that is read already, such as from a `.gltf` file.
+    ///
+    /// # Errors
+    /// If the engine can't read `markers`, or `model` has no triangles.
+    pub fn of_model(
+        mut model: Model,
+        markers: Option<&str>,
+        states: &States,
+    ) -> Result<Self, String> {
         let clips = Clips::fit(&mut model, states);
         for clip in 0..model.clips.len() {
             if model.loops(clip) {

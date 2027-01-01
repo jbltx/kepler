@@ -351,10 +351,10 @@ const PROJECT_SEED: u64 = 7;
 
 /// Plays the project in `folder`, in a window or for `--frames` without one.
 fn play_project(folder: &Path, options: &Options) -> Result {
-    let (show, screens) = crate::project::open(folder, PROJECT_SEED)?;
+    let (show, screens, table) = crate::project::open(folder, PROJECT_SEED)?;
     let controls = crate::drive::Drive::new(show.project());
     let Some(frames) = options.frames else {
-        return window::play_project(show, controls, screens, !options.no_post);
+        return window::play_project(show, controls, screens, table, !options.no_post);
     };
     let presses = options.script.as_deref().map(script::read).transpose()?;
     let gpu = pollster::block_on(Gpu::new())?;
