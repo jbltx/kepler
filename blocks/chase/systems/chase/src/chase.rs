@@ -51,24 +51,29 @@ impl System for Chase {
                 continue;
             };
             let along = math::sqrt(x * x + z * z);
-            // Right above or below: there is no way to face.
-            if along == 0.0 {
-                tick.remove(REACHED, chaser);
-                tick.set_velocity(chaser, stand);
-                continue;
-            }
-            let (x, z) = (x / along, z / along);
-            tick.set(FACING, chaser, &[x, z]);
             let reach = tick.attribute(chaser, REACH);
-            if along > reach {
-                // No further than its reach in this tick, and a little inside it.
-                let left = (along - reach + INSIDE) / TICK;
-                let speed = math::max(math::min(tick.attribute(chaser, SPEED), left), 0.0);
-                tick.remove(REACHED, chaser);
-                tick.set_velocity(chaser, [x * speed, velocity[1], z * speed]);
-            } else {
-                tick.set(REACHED, chaser, &[number(target)]);
-                tick.set_velocity(chaser, stand);
+            // Right above or below, there is no way to turn or walk: it keeps the way it faced,
+            // and stands. It still reaches whom it stands under or on.
+            let way = (along > 0.0).then(|| [x / along, z / along]);
+            if let Some(way) = way {
+                tick.set(FACING, chaser, &way);
+            }
+            match way {
+                Some([x, z]) if along > reach => {
+                    // No further than its reach in this tick, and a little inside it.
+                    let left = (along - reach + INSIDE) / TICK;
+                    let speed = math::max(math::min(tick.attribute(chaser, SPEED), left), 0.0);
+                    tick.remove(REACHED, chaser);
+                    tick.set_velocity(chaser, [x * speed, velocity[1], z * speed]);
+                }
+                _ if along <= reach => {
+                    tick.set(REACHED, chaser, &[number(target)]);
+                    tick.set_velocity(chaser, stand);
+                }
+                _ => {
+                    tick.remove(REACHED, chaser);
+                    tick.set_velocity(chaser, stand);
+                }
             }
         }
     }

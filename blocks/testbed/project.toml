@@ -39,3 +39,9 @@ placement = "mark-2"
 shape = "sphere"
 radius = 0.4
 motion = "dynamic"
+
+[[bodies]]
+placement = "lamp"
+shape = "sphere"
+radius = 0.4
+motion = "static"

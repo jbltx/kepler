@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kepler_cook::{Cook, Store};
 use kepler_ecs::{Entity, Part, World};
@@ -39,6 +40,11 @@ fn copy(from: &Path, to: &Path) {
 /// The testbed with a copy of the block, as a game that adds it has one: in a folder of the test's
 /// own, so that tests that run at once don't meet.
 fn project(test: &str) -> Project {
+    kepler_project::load(&folder(test)).unwrap_or_else(|problems| panic!("{problems:#?}"))
+}
+
+/// The folder of [`project`].
+fn folder(test: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("testbed")
         .join(test);
@@ -47,7 +53,28 @@ fn project(test: &str) -> Project {
     fs::copy(here().join("project.toml"), root.join("project.toml")).unwrap();
     copy(&here().join("entities"), &root.join("entities"));
     copy(&here().join("../chase"), &root.join("blocks/chase"));
-    kepler_project::load(&root).unwrap_or_else(|problems| panic!("{problems:#?}"))
+    root
+}
+
+/// Makes `root` a Cargo workspace of its own with the blocks' crates, as a game that adds the block
+/// has one: it gives `kepler-sdk` and lints, and nothing of the engine's workspace.
+fn workspace(root: &Path) {
+    let sdk = fs::canonicalize(here().join("../../sdk")).unwrap();
+    let text = format!(
+        "[workspace]\nmembers = [\"blocks/*/systems/*\"]\nresolver = \"3\"\n\n\
+         [workspace.dependencies]\nkepler-sdk = {{ path = {sdk:?} }}\n\n\
+         [workspace.lints.rust]\n"
+    );
+    fs::write(root.join("Cargo.toml"), text).unwrap();
+    // The engine's versions, less the crates that the blocks don't need.
+    fs::copy(here().join("../../Cargo.lock"), root.join("Cargo.lock")).unwrap();
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--offline"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
 }
 
 fn start(script: Script, test: &str) -> Runtime {
@@ -221,12 +248,31 @@ fn numbers_that_are_no_entity_are_skipped() {
     assert!(off < 0.01, "{facing:?}");
 }
 
+#[test]
+fn whom_it_stands_right_under_it_reaches_and_keeps_its_facing() {
+    let mut runtime = native("under");
+    perceive(&mut runtime, "walker-2", &["lamp"]);
+    seconds(&mut runtime, 1);
+    let lamp = number(entity(&runtime, "lamp"));
+    assert_eq!(
+        component(&runtime, "chase_reached", "walker-2"),
+        Some(vec![lamp])
+    );
+    // There was no way to turn to.
+    assert_eq!(component(&runtime, "chase_facing", "walker-2"), None);
+    let [x, z] = at(&runtime, "walker-2");
+    assert!(x.abs() < 0.01 && (z + 10.0).abs() < 0.01, "{x}, {z}");
+}
+
 /// The block's crate cooked to wasm gives the bits of the native one.
 #[test]
 fn wasm_and_native_agree() {
     let store = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("testbed-cook");
     let cook = Cook::new(store.join("build"), Store::new(store.join("store")));
-    let manifest = here().join("../chase/systems/chase/Cargo.toml");
+    // The copy that the project holds, in the project's workspace, not the engine's.
+    let root = folder("agree-cook");
+    workspace(&root);
+    let manifest = root.join("blocks/chase/systems/chase/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
     assert_eq!(cooked.names, ["Chase"]);
     let code = cook.store().get(cooked.hash).unwrap().unwrap();

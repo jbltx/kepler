@@ -43,3 +43,7 @@ placements:
   - controller: Mark
     instanceId: mark-2
     position: [0, 0.4, 6]
+  # Right above walker-2, out of its way.
+  - controller: Mark
+    instanceId: lamp
+    position: [0, 3, -10]

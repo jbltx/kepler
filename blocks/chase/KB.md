@@ -7,6 +7,7 @@ It doesn't decide whom an agent perceives. Something else writes that: a percept
 ## Use it
 
 1. Add the block, and put `chase/Chase` into `tick` of `project.toml`. The runtime's defaults run it after the physics.
+   Its crate, `systems/chase`, is a member of the project's Cargo workspace. That workspace gives `kepler-sdk` in `[workspace.dependencies]` and has a `[workspace.lints]` table. The crate needs nothing else from it.
 2. Give the controller of each agent that chases the attribute set `ChaseAttributeSet`.
 3. Give each agent and each one it may chase a dynamic body in `bodies`.
 4. Write whom each agent perceives into its component `chase_targets`.
@@ -35,6 +36,7 @@ Both are attributes, so each controller, level or effect can change them.
 ## Good to know
 
 - Of all it perceives, an agent walks to the nearest one. Of two as near, to the lower entity.
+- Whom it stands right under or on it reaches, and it keeps the way it last faced.
 - Whoever has the tag `State.Dead` neither chases nor is chased. A dead agent stands.
 - The agent walks by setting the velocity of its body along X and Z, and keeps how fast it falls. It stops a little inside its reach, and never walks past it in one tick.
 - A number in `chase_targets` that is no entity is skipped. An entity there without a body or a controller fails the system for that tick.
@@ -42,7 +44,7 @@ Both are attributes, so each controller, level or effect can change them.
 
 ## The tests
 
-`blocks/testbed` copies the block into a small project of its own and plays it through `kepler-runtime`: walkers walk to the nearest mark, stop within reach, skip the dead, and the block cooked to wasm gives the same state hashes as native code. Run them with `cargo test -p kepler-blocks-testbed`.
+`blocks/testbed` copies the block into a small project of its own and plays it through `kepler-runtime`: walkers walk to the nearest mark, stop within reach, skip the dead, and the copy of the block, cooked to wasm in the project's own workspace, gives the same state hashes as native code. Run them with `cargo test -p kepler-blocks-testbed`.
 
 ## If the game has these tags already
 
