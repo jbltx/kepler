@@ -8,17 +8,17 @@
 
 use std::{fmt::Write, sync::Arc};
 
-use kepler_ecs::{Entity, Resource, Schedule, World};
+use kepler_ecs::{Entity, Resource, World};
 use kepler_math::Pcg32;
-use kepler_script::{Ask, Error, Gameplay, Script, Space, SystemHost};
+use kepler_script::{Error, Gameplay, Play, Script};
 use kepler_ugas::content::{
     AttributeDef, AttributeSet, Content, ControllerDef, Definitions, Duration, EffectDef,
     Magnitude, Modifier, Operation,
 };
-use kepler_ugas::{Anchor, AttributeId, ControllerId, EffectId, view};
+use kepler_ugas::{AttributeId, ControllerId, EffectId, view};
 use serde::{Deserialize, Serialize};
 
-use crate::warm::play;
+use crate::warm::{Position, near, play, run};
 
 #[path = "../../../../crates/sim/runtime/src/crossing.rs"]
 mod crossing;
@@ -65,47 +65,23 @@ impl Rooms for Fixed {
     }
 }
 
-fn near(at: [f64; 3], centre: [f64; 3], radius: f64) -> bool {
-    let squared: f64 = (0..3)
-        .map(|i| (at[i] - centre[i]) * (at[i] - centre[i]))
-        .sum();
-    squared <= radius * radius
-}
-
 /// Finds who is inside each region, and applies or takes back `Warmth`, as the runtime's scenes
 /// do.
 fn regions(world: &mut World) {
     for (place, (centre, radius)) in (0..).zip(REGIONS) {
         let inside = {
-            let anchors = world.read::<Anchor>();
+            let positions = world.read::<Position>();
             let applied = world.resource::<Applied>();
-            anchors
+            positions
                 .iter()
                 .filter(|(entity, _)| !applied.keeps_out(*entity))
-                .filter(|(_, anchor)| near(anchor.position, centre, radius))
+                .filter(|(_, at)| near(at.0, centre, radius))
                 .map(|(entity, _)| entity)
                 .collect()
         };
         crossing::enter::<Fixed>(world, place, inside, &[EffectId::of("Warmth")]);
     }
     crossing::settle::<Fixed>(world);
-}
-
-struct Host(Pcg32);
-
-impl SystemHost for Host {
-    fn actions(&self) -> Vec<std::collections::BTreeMap<String, f64>> {
-        vec![]
-    }
-    fn random(&mut self) -> &mut Pcg32 {
-        &mut self.0
-    }
-    fn space(&self) -> Option<Space> {
-        Some(space)
-    }
-    fn play(&self) -> Option<kepler_script::Play> {
-        Some(gameplay)
-    }
 }
 
 /// As the runtime's: the regions answer for themselves, UGAS for the rest.
@@ -121,18 +97,6 @@ fn gameplay(
         }
         _ => play::answer(world, what, entity, name),
     }
-}
-
-/// Finds each body whose anchor is in a sphere, in the order of the entities.
-fn space(world: &World, ask: Ask, _: Entity, _: Entity, n: &[f64]) -> Result<Vec<u8>, Error> {
-    if ask != Ask::OverlapSphere {
-        return Err(Error::Query(format!("{ask:?}")));
-    }
-    let anchors = world.read::<Anchor>();
-    let found = anchors
-        .iter()
-        .filter(|(_, at)| near(at.position, [n[0], n[1], n[2]], n[3]));
-    Ok(found.flat_map(|(e, _)| e.to_bits().to_le_bytes()).collect())
 }
 
 /// The content of the drift project: `Warmth` adds 1 to a `Speed` of 1.
@@ -171,13 +135,14 @@ fn world() -> (World, Vec<Entity>) {
     kepler_ugas::install(&mut world, Arc::new(Content::new(definitions).unwrap()));
     world.set_resource(Applied::default());
     world.set_resource(Inside(vec![vec![]; REGIONS.len()]));
+    world.register::<Position>();
     let mut random = Pcg32::new(7, 1);
     let mut bodies = vec![];
     for position in BODIES {
         let entity = world.spawn();
         let seed = u64::from(random.next_u32());
         kepler_ugas::add_controller(&mut world, entity, ControllerId::of("Body"), seed).unwrap();
-        world.insert(entity, Anchor { position });
+        world.insert(entity, Position(position));
         bodies.push(entity);
     }
     (world, bodies)
@@ -185,25 +150,17 @@ fn world() -> (World, Vec<Entity>) {
 
 /// Runs UGAS, the regions, then `Shun`, for `ticks` ticks, with a line for the state hash after
 /// each. At the end, a line gives the `Speed` of each body. Then the regions update once more,
-/// without `Shun`, and a line gives who is inside each: whom `Shun` keeps out doesn't enter.
+/// without `Shun`, and a line gives who is inside each: whom `Shun` keeps out doesn't enter. Each
+/// line starts with `Shun`.
 pub fn shun(drift: &mut Script, ticks: u32) -> String {
     let mut log = String::new();
     let (mut world, bodies) = world();
-    let mut host = Host(Pcg32::new(9, 3));
-    for tick in 0..ticks {
-        kepler_ugas::tick(&mut world);
-        regions(&mut world);
-        if let Err(failure) = drift.run_system("Shun", &mut world, &mut host) {
-            writeln!(log, "tick {tick}: {failure}").unwrap();
-        }
-        Schedule::new().tick(&mut world).unwrap();
-        let hash = world.hash().unwrap();
-        writeln!(log, "tick {tick}: {hash:016x}").unwrap();
-    }
+    let hooks = (gameplay as Play, regions as fn(&mut World));
+    run(drift, "Shun", &mut world, hooks, ticks, &mut log);
     let speed =
         |body: &Entity| view(&world, *body).and_then(|v| v.current(AttributeId::of("Speed")));
     let speeds: Vec<_> = bodies.iter().map(speed).collect();
-    writeln!(log, "speeds: {speeds:?}").unwrap();
+    writeln!(log, "Shun speeds: {speeds:?}").unwrap();
     regions(&mut world);
     let inside = &world.resource::<Inside>().0;
     let index = |e: &Entity| bodies.iter().position(|b| b == e).unwrap();
@@ -211,6 +168,6 @@ pub fn shun(drift: &mut Script, ticks: u32) -> String {
         .iter()
         .map(|r| r.iter().map(index).collect())
         .collect();
-    writeln!(log, "inside: {inside:?}").unwrap();
+    writeln!(log, "Shun inside: {inside:?}").unwrap();
     log
 }

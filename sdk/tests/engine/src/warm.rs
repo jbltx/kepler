@@ -23,7 +23,7 @@ pub(crate) mod play;
 
 /// Where a body is.
 #[derive(Serialize, Deserialize)]
-struct Position([f64; 3]);
+pub(crate) struct Position(pub(crate) [f64; 3]);
 
 impl Component for Position {
     const NAME: &str = "warm.position";
@@ -37,7 +37,8 @@ const BODIES: [(&str, [f64; 3]); 3] = [
     ("Slow", [0.0, 40.0, 0.0]),
 ];
 
-struct Host(Pcg32);
+/// The world's stream for systems, and how the game answers what they ask of gameplay.
+struct Host(Pcg32, Play);
 
 impl SystemHost for Host {
     fn actions(&self) -> Vec<std::collections::BTreeMap<String, f64>> {
@@ -50,7 +51,7 @@ impl SystemHost for Host {
         Some(space)
     }
     fn play(&self) -> Option<Play> {
-        Some(play::answer)
+        Some(self.1)
     }
 }
 
@@ -61,12 +62,41 @@ fn space(world: &World, ask: Ask, _: Entity, _: Entity, n: &[f64]) -> Result<Vec
         return Err(Error::Query(format!("{ask:?}")));
     }
     let positions = world.read::<Position>();
-    let inside = |at: &Position| {
-        let squared: f64 = (0..3).map(|i| (at.0[i] - n[i]) * (at.0[i] - n[i])).sum();
-        squared <= n[3] * n[3]
-    };
-    let found = positions.iter().filter(|(_, at)| inside(at));
+    let found = positions
+        .iter()
+        .filter(|(_, at)| near(at.0, [n[0], n[1], n[2]], n[3]));
     Ok(found.flat_map(|(e, _)| e.to_bits().to_le_bytes()).collect())
+}
+
+/// Whether `at` is in the sphere of `centre` and `radius`.
+pub(crate) fn near(at: [f64; 3], centre: [f64; 3], radius: f64) -> bool {
+    let squared: f64 = (0..3)
+        .map(|i| (at[i] - centre[i]) * (at[i] - centre[i]))
+        .sum();
+    squared <= radius * radius
+}
+
+/// Runs UGAS, `before`, then `system`, for `ticks` ticks, with a line for the state hash after
+/// each. Each line starts with the name of the system, and a system that fails says so on it.
+pub(crate) fn run(
+    drift: &mut Script,
+    system: &str,
+    world: &mut World,
+    (play, before): (Play, fn(&mut World)),
+    ticks: u32,
+    log: &mut String,
+) {
+    let mut host = Host(Pcg32::new(9, 3), play);
+    for tick in 0..ticks {
+        kepler_ugas::tick(world);
+        before(world);
+        if let Err(failure) = drift.run_system(system, world, &mut host) {
+            writeln!(log, "{system} tick {tick}: {failure}").unwrap();
+        }
+        Schedule::new().tick(world).unwrap();
+        let hash = world.hash().unwrap();
+        writeln!(log, "{system} tick {tick}: {hash:016x}").unwrap();
+    }
 }
 
 fn controller(name: &str, speed: f64) -> ControllerDef {
@@ -127,16 +157,8 @@ pub fn warm(drift: &mut Script, ticks: u32) -> String {
     let mut log = String::new();
     for system in ["Warm", "Twice"] {
         let (mut world, bodies) = world();
-        let mut host = Host(Pcg32::new(9, 3));
-        for tick in 0..ticks {
-            kepler_ugas::tick(&mut world);
-            if let Err(failure) = drift.run_system(system, &mut world, &mut host) {
-                writeln!(log, "{system} tick {tick}: {failure}").unwrap();
-            }
-            Schedule::new().tick(&mut world).unwrap();
-            let hash = world.hash().unwrap();
-            writeln!(log, "{system} tick {tick}: {hash:016x}").unwrap();
-        }
+        let hooks = (play::answer as Play, (|_| {}) as fn(&mut World));
+        run(drift, system, &mut world, hooks, ticks, &mut log);
         let speed =
             |body: &Entity| view(&world, *body).and_then(|v| v.current(AttributeId::of("Speed")));
         let speeds: Vec<_> = bodies.iter().map(speed).collect();

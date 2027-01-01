@@ -428,16 +428,19 @@ fn warm_and_shun_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
             format!("{system} speeds: [Some(2.0), Some(1.5), Some(1.0)], effects: [1, 0, 0]");
         assert!(native.lines().any(|l| l == speeds), "{native}");
     }
-    let ticks = native.lines().filter(|l| l.starts_with("tick"));
+    let ticks = native.lines().filter(|l| l.starts_with("Shun tick"));
     assert_eq!(
         ticks.count(),
         WARM_TICKS as usize,
         "no system failed: {native}"
     );
     // Shunned, in a region too far away for `Shun`, in no region.
-    let speeds = "speeds: [Some(1.0), Some(2.0), Some(1.0)]";
+    let speeds = "Shun speeds: [Some(1.0), Some(2.0), Some(1.0)]";
     assert!(native.lines().any(|l| l == speeds), "{native}");
-    assert!(native.lines().any(|l| l == "inside: [[], [1]]"), "{native}");
+    assert!(
+        native.lines().any(|l| l == "Shun inside: [[], [1]]"),
+        "{native}"
+    );
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`
