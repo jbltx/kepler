@@ -1,0 +1,18 @@
+kind: InputAction
+name: Zap
+valueType: Digital
+---
+kind: InputAction
+name: Hum
+valueType: Digital
+triggerBehavior: WhileHeld
+---
+kind: InputAction
+name: Let
+valueType: Digital
+triggerBehavior: OnReleased
+---
+kind: InputAction
+name: Tap
+valueType: Digital
+triggerBehavior: OnTap
