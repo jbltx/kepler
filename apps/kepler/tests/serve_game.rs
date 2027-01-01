@@ -1025,6 +1025,55 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
     }
 }
 
+/// A burst longer than the ticks the server takes early: each action has its own tick, so the last
+/// ones would run ahead of the server. They wait instead, and every tick the agent gave holds its
+/// push in the replay.
+#[test]
+fn a_burst_longer_than_the_early_window_reaches_the_replay() {
+    const PUSHES: u64 = 200;
+    const { assert!(PUSHES > kepler_server::Config::DEFAULT.early) };
+
+    let folder = support::Project::new(&[]);
+    let still = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
+    let still = still.to_str().unwrap();
+    let out = folder.root.join("run.replay");
+    let server = Server::start(&[still, "--port", "0", "--out", out.to_str().unwrap()]);
+    let first = server.line_with("still-field runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = said.rsplit(' ').next().unwrap();
+
+    let requests: Vec<String> = (1..=PUSHES)
+        .map(|i| json!({ "type": "act", "action": { "Push": i } }).to_string())
+        .collect();
+    let requests: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let answers = project_agent(still, url, hash, &requests);
+    assert_eq!(answers.len(), requests.len(), "{answers:?}");
+
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+
+    let bytes = std::fs::read(&out).unwrap();
+    let replay: Replay<kepler_runtime::Actions> = Replay::from_bytes(&bytes).unwrap();
+    for (answer, value) in answers.iter().zip(1..=PUSHES) {
+        let tick = answer["tick"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{answer}"));
+        let push = kepler_runtime::Actions {
+            player: 0,
+            values: [("Push".to_owned(), value as f64)].into(),
+        };
+        let pushed: Vec<_> = replay.inputs_at(tick).collect();
+        assert_eq!(pushed, [&push], "push {value} at tick {tick}");
+    }
+}
+
 /// The agent of a project, with its requests on stdin: what it answered, a line each.
 fn project_agent(folder: &str, url: &str, hash: &str, requests: &[&str]) -> Vec<Value> {
     use std::io::Write;

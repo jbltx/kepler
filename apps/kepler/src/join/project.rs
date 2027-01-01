@@ -22,7 +22,7 @@ use kepler_runtime::Actions;
 use kepler_wire::{Client, ClientEvent, Transport, socket};
 use serde_json::{Value, json};
 
-use super::{LOOK, Options, Request, fits, lead, newer, read_lines, settled};
+use super::{LOOK, MARGIN, Options, Request, fits, lead, newer, read_lines, settled};
 use crate::{
     games::Start,
     play::{DONE, FAILED, Failure, wrong},
@@ -300,7 +300,11 @@ impl Player {
             .clock()
             .ok_or("the server hasn't welcomed it yet")?;
         let lead = lead(clock.round_trip(), clock.tick_micros());
-        let tick = next_tick(clock.server_tick(now) + lead, self.last_tick);
+        let server_tick = clock.server_tick(now);
+        let tick = next_tick(server_tick + lead, self.last_tick);
+        if !in_window(tick, server_tick, clock.round_trip(), clock.tick_micros()) {
+            return Ok(None);
+        }
         self.client
             .input(tick, bytes.clone())
             .map_err(|e| e.to_string())?;
@@ -317,9 +321,40 @@ fn next_tick(wanted: u64, last_tick: u64) -> u64 {
     wanted.max(last_tick + 1)
 }
 
+/// Whether an action for `tick` reaches the server within the ticks it takes early. It gets there
+/// half a round trip after `server_tick`, less [`MARGIN`] for the estimate of the clock. A burst
+/// gives each action its own tick, so it can run ahead of the server: the next one waits.
+fn in_window(tick: u64, server_tick: u64, round_trip: u64, tick_micros: u32) -> bool {
+    let transit = (round_trip / 2) / u64::from(tick_micros.max(1));
+    let early = kepler_server::Config::DEFAULT.early;
+    tick <= (server_tick + transit + early).saturating_sub(MARGIN)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_waits_for_the_servers_early_window() {
+        let early = kepler_server::Config::DEFAULT.early;
+        assert!(in_window(10 + early - MARGIN, 10, 0, 16_667));
+        assert!(
+            !in_window(10 + early - MARGIN + 1, 10, 0, 16_667),
+            "too far ahead"
+        );
+        // 100 ms each way is 5 whole ticks on the way, which the server runs before it reads it.
+        assert!(in_window(10 + early - MARGIN + 5, 10, 200_000, 16_667));
+        assert!(!in_window(10 + early - MARGIN + 6, 10, 200_000, 16_667));
+        // Whatever the lag, the tick that a lone action wants is in the window.
+        for round_trip in [0, 150_000, 4_000_000] {
+            assert!(in_window(
+                10 + lead(round_trip, 16_667),
+                10,
+                round_trip,
+                16_667
+            ));
+        }
+    }
 
     #[test]
     fn each_action_has_its_own_tick() {
