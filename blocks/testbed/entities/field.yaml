@@ -27,6 +27,41 @@ attributeSets:
   - name: RoundsAttributeSet
   - name: ThingSet
 ---
+kind: Controller
+name: Strider
+attributeSets:
+  - name: WalkAttributeSet
+---
+kind: GameplayEffect
+name: Slow
+durationPolicy: Infinite
+modifiers:
+  - attribute: WalkSpeed
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayEffect
+name: Rush
+durationPolicy: Infinite
+modifiers:
+  - attribute: WalkSpeed
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 900.0
+---
+kind: GameplayEffect
+name: Backward
+durationPolicy: Infinite
+modifiers:
+  - attribute: WalkSpeed
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: -2.0
+---
 kind: GameplayEffect
 name: Wound
 durationPolicy: Instant
@@ -118,6 +153,10 @@ placements:
   - controller: Fighter
     instanceId: foe-2
     position: [-28, 0.4, 0]
+  # Far from the others, for the walk: a strider on open ground.
+  - controller: Strider
+    instanceId: strider
+    position: [0, 0.4, 30]
 regions:
   - name: Hearth
     shape: Box
