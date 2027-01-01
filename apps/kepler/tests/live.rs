@@ -285,7 +285,9 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
         .arg(&out)
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&checked.stdout);
-    assert!(checked.status.success(), "{text}");
-    assert!(text.contains(&format!("{:016x}", seen.hash)), "{text}");
+    // The CLI's replay reads only projects and scripts now, so it refuses this run's game: #963
+    // runs live through a project, whose replay it checks.
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert_eq!(checked.status.code(), Some(1), "{said}");
+    assert!(said.contains("doesn't know the game"), "{said}");
 }

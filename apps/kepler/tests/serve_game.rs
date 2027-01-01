@@ -279,10 +279,7 @@ fn an_agent_that_no_role_takes_watches_a_project() {
         .unwrap();
     assert_eq!(refused.status.code(), Some(2));
     let said = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        said.contains("--hub doesn't host a project's run"),
-        "{said}"
-    );
+    assert!(said.starts_with("invalid option '--hub'"), "{said}");
 
     let server = Server::start(&[folder, "--port", "0", "--lag", "50"]);
     let first = server.line_with("still-field runs on");

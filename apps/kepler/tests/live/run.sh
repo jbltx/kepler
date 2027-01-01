@@ -71,9 +71,8 @@ fi
 cat "$work/shared/host.log"
 echo "page: $(cat "$work/shared/page.json")"
 echo "session: $(cat "$work/shared/session.json")"
-checked=$(docker run --rm -v "$kepler:/usr/local/bin/kepler:ro" -v "$work/shared:/shared" \
-    "$image" kepler replay check /shared/live.replay)
-echo "$checked"
+# `kepler replay` reads only projects and scripts now, not this run's game. `tests/live.rs` plays
+# the replay in process. #963 runs live through a project, and its check comes back here.
 
 hash=$(sed -n 's/.*"hash":"\([0-9a-f]*\)".*/\1/p' "$work/shared/page.json")
 tick=$(sed -n 's/.*"tick":\([0-9]*\).*/\1/p' "$work/shared/page.json")
@@ -83,8 +82,7 @@ fail() {
     exit 1
 }
 [ "$tick" = "$ticks" ] || fail "the page ended at tick $tick, and the host at $ticks"
-grep -q "state hash $hash at the end" <<< "$checked" || fail "the replay ends with another hash than the page"
 grep -q "hash at the end is $hash" "$work/shared/host.log" || fail "the host ended with another hash than the page"
 grep -Eq "with [1-9][0-9]* inputs for the hero and [1-9][0-9]* decisions" "$work/shared/host.log" \
     || fail "the hero or the goblin didn't play"
-echo "the page, the host and the replay agree on tick $tick: $hash, in $(( $(date +%s) - started )) s"
+echo "the page and the host agree on tick $tick: $hash, in $(( $(date +%s) - started )) s"
