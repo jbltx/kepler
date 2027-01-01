@@ -1,0 +1,113 @@
+kind: TagRegistry
+tags:
+  - tag: Cooldown.Zap
+    description: Zap is on cooldown
+    allowMultiple: false
+---
+kind: AttributeSet
+name: Counts
+attributes:
+  - name: Energy
+    defaultBaseValue: 3.0
+  - name: Zaps
+    defaultBaseValue: 0.0
+  - name: Hums
+    defaultBaseValue: 0.0
+  - name: Lets
+    defaultBaseValue: 0.0
+---
+kind: GameplayEffect
+name: Spend
+durationPolicy: Instant
+modifiers:
+  - attribute: Energy
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -1.0
+---
+kind: GameplayEffect
+name: Rest
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 0.1
+grantedTags:
+  - Cooldown.Zap
+---
+kind: GameplayEffect
+name: Zapped
+durationPolicy: Instant
+modifiers:
+  - attribute: Zaps
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayEffect
+name: Hummed
+durationPolicy: Instant
+modifiers:
+  - attribute: Hums
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayEffect
+name: Let
+durationPolicy: Instant
+modifiers:
+  - attribute: Lets
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayAbility
+name: ZapAbility
+cost: Spend
+cooldown: Rest
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Zapped
+---
+kind: GameplayAbility
+name: HumAbility
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Hummed
+---
+kind: GameplayAbility
+name: LetAbility
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Let
+---
+kind: GameplayController
+name: Bound
+attributeSets:
+  - name: Counts
+abilities:
+  - abilityClass: ZapAbility
+    inputId: Zap
+  - abilityClass: HumAbility
+    inputId: Hum
+  - abilityClass: LetAbility
+    inputId: Let
+  # Taps aren't timed yet: this grant never runs.
+  - abilityClass: HumAbility
+    inputId: Tap
+---
+kind: Scene
+name: Bench
+placements:
+  - controller: Bound
+    instanceId: mine
+    playerIndex: 0
+  - controller: Bound
+    instanceId: free

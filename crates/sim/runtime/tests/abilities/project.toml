@@ -1,0 +1,5 @@
+# A neutral project for the runtime's tests of abilities bound to input actions: one entity that
+# player 0 controls, and one that nobody controls, with the same grants.
+name = "bound-abilities"
+documents = ["entities"]
+input = ["input"]
