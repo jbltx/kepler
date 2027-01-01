@@ -6,3 +6,11 @@ kind: InputActionSet
 name: Moving
 actions:
   - Push
+---
+kind: InputAction
+name: Look
+valueType: Axis1D
+---
+kind: InputAction
+name: Zoom
+valueType: Axis1D
