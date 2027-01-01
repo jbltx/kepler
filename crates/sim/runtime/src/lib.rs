@@ -17,6 +17,8 @@
 //! - A block system may read an entity's attributes and tags, apply and remove an effect by name,
 //!   remove one instance of it by the handle that applying it gave, and grant and revoke a tag that
 //!   an effect of the game grants, through the UGAS runtime.
+//! - A block system may take an entity out of every region at once, with what those regions
+//!   applied, and keep it out of all regions until it lets it in again.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
@@ -29,6 +31,7 @@
 //! The runtime reads no file: the caller makes each block's [`Script`] from its `code`, as wasm in
 //! the sandbox or as native code. All state is in the world, as the rules of `crates/sim` ask.
 
+mod crossing;
 mod play;
 mod roles;
 mod scene;
@@ -162,7 +165,22 @@ impl SystemHost for Host {
         Some(space::answer)
     }
     fn play(&self) -> Option<kepler_script::Play> {
-        Some(play::answer)
+        Some(gameplay)
+    }
+}
+
+/// The [`kepler_script::Play`] of the runtime: the scenes answer for their regions, UGAS for the
+/// rest.
+fn gameplay(
+    world: &mut World,
+    what: kepler_script::Gameplay,
+    entity: Entity,
+    name: &str,
+) -> Result<Vec<u8>, kepler_script::Error> {
+    use kepler_script::Gameplay::{KeepOut, LeaveRegions, LetIn};
+    match what {
+        LeaveRegions | KeepOut | LetIn => crossing::answer::<scene::Scenes>(world, what, entity),
+        _ => play::answer(world, what, entity, name),
     }
 }
 
@@ -526,7 +544,7 @@ impl Pads for Runtime {
 fn culprit(part: &str) -> &'static str {
     if part == kepler_physics::Physics::NAME {
         "physics"
-    } else if part == kepler_spatial::Regions::NAME || part == scene::Applied::NAME {
+    } else if part == kepler_spatial::Regions::NAME || part == crossing::Applied::NAME {
         "regions"
     } else if part.starts_with("ugas.") {
         "ugas"

@@ -2,7 +2,7 @@
 
 use kepler_script::{Engine, Error, Loading, Script};
 
-use crate::{DAMAGE, Game, Run, fight, loaded, play, systems, warm};
+use crate::{DAMAGE, Game, Run, fight, loaded, play, shun, systems, warm};
 
 /// Two scripts to play with, then others that are only loaded.
 #[derive(Default)]
@@ -60,7 +60,7 @@ fn first_two(player: &mut Player) -> [&mut Script; 2] {
 
 /// Plays, and returns the length of the text. With `ticks`, the first two scripts are systems
 /// instead, which run for that many ticks. With `ticks` and one script, that script is the drift
-/// block, whose `Warm` runs with real UGAS.
+/// block, whose `Warm` runs with real UGAS, then its `Shun` with the runtime's regions too.
 ///
 /// # Safety
 /// `player` is from [`player`].
@@ -68,7 +68,7 @@ fn first_two(player: &mut Player) -> [&mut Script; 2] {
 unsafe extern "C" fn run(player: &mut Player, ticks: u32) -> usize {
     if ticks > 0 && player.scripts.len() == 1 {
         let drift = player.scripts[0].as_mut().unwrap_or_else(|e| panic!("{e}"));
-        player.text = warm(drift, ticks);
+        player.text = warm(drift, ticks) + &shun(drift, ticks);
         player.scripts.clear();
         return player.text.len();
     }

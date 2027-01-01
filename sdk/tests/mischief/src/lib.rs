@@ -563,6 +563,10 @@ impl kepler_sdk::System for SystemPlays {
         answers.push(yes(tick.grant_tag(6, "Cold")));
         answers.push(yes(tick.revoke_tag(5, "Cold")));
         answers.push(yes(tick.revoke_tag(6, "Cold")));
+        answers.push(tick.leave_regions(5) as f64);
+        answers.push(yes(tick.keep_out_of_regions(5, true)));
+        answers.push(yes(tick.keep_out_of_regions(5, false)));
+        answers.push(yes(tick.keep_out_of_regions(6, false)));
         tick.set_resource("played.answers", &answers);
     }
 }

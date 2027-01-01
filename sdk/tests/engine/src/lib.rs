@@ -5,6 +5,7 @@
 
 mod game;
 mod play;
+mod shun;
 mod systems;
 mod warm;
 #[cfg(target_arch = "wasm32")]
@@ -12,5 +13,6 @@ mod wasm;
 
 pub use game::{DAMAGE, Game, THRESHOLD, fight};
 pub use play::{Run, loaded, play};
+pub use shun::shun;
 pub use systems::{ORDER, systems};
 pub use warm::warm;

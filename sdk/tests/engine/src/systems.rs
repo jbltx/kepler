@@ -67,6 +67,9 @@ fn play(_: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec
         Gameplay::RemoveHandle if name == "9" => vec![],
         Gameplay::RemoveHandle => return Err(Error::NoHandle(name.into(), entity.to_string())),
         Gameplay::Revoke => vec![u8::from(bits == 5)],
+        Gameplay::LeaveRegions => (bits + 1).to_le_bytes().to_vec(),
+        Gameplay::KeepOut => vec![u8::from(bits == 5)],
+        Gameplay::LetIn => vec![u8::from(bits == 6)],
     })
 }
 

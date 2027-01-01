@@ -20,7 +20,7 @@ use std::{
 
 use build::build;
 use kepler_script::{Engine, FUEL, Script};
-use kepler_test_engine::{Run, loaded, play, systems, warm};
+use kepler_test_engine::{Run, loaded, play, shun, systems, warm};
 
 /// Runs `play.mjs` and returns what it prints.
 fn javascript(what: &str, files: &[PathBuf]) -> String {
@@ -381,6 +381,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         11.0, -6.0, 10.0, 1.0, // attribute, base, tag count, has tag
         9.0, -1.0, 3.0, // the handle of one applied, one refused, removed
         1.0, 1.0, 0.0, // granted, revoked, none to revoke
+        6.0, 1.0, 0.0, 1.0, // regions left, kept out, not let in, let in
     ];
     let line = format!("SystemPlays: Ok(()), answers: {played:?}");
     assert!(native.lines().any(|l| l == line), "{native}");
@@ -389,10 +390,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         .find(|l| l.starts_with("SystemPlaysUnknown: "));
     let line = line.unwrap_or_else(|| panic!("{native}"));
     assert!(line.contains("the game has no effect `Nothing`"), "{line}");
-    assert!(
-        line.ends_with("answers: [11.0, -6.0, 10.0, 1.0, 9.0, -1.0, 3.0, 1.0, 1.0, 0.0]"),
-        "{line}"
-    );
+    assert!(line.ends_with(&format!("answers: {played:?}")), "{line}");
 }
 
 /// As many as `run.mjs` asks for.
@@ -400,17 +398,19 @@ const WARM_TICKS: u32 = 40;
 
 /// The example of #943 with real UGAS: `Warm` of the runtime's drift block warms each slow body
 /// near the origin. `Twice`, the example of #975, warms it twice and removes one by its handle.
+/// Then the example of #976 with the runtime's regions too: `Shun` takes a body that a region
+/// warmed out of the regions, and keeps it out.
 #[test]
-fn warm_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
+fn warm_and_shun_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let drift = build("kepler-runtime-test-drift");
     let browser = javascript("warm", &files("warm", std::slice::from_ref(&drift)));
 
     let mut script = Script::wasm(&Engine::new(), &drift).unwrap();
-    let wasmtime = warm(&mut script, WARM_TICKS);
+    let wasmtime = warm(&mut script, WARM_TICKS) + &shun(&mut script, WARM_TICKS);
     same(&browser, &wasmtime);
 
     let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
-    let native = warm(&mut script, WARM_TICKS);
+    let native = warm(&mut script, WARM_TICKS) + &shun(&mut script, WARM_TICKS);
     same(&native, &wasmtime);
 
     for system in ["Warm", "Twice"] {
@@ -428,6 +428,19 @@ fn warm_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
             format!("{system} speeds: [Some(2.0), Some(1.5), Some(1.0)], effects: [1, 0, 0]");
         assert!(native.lines().any(|l| l == speeds), "{native}");
     }
+    let ticks = native.lines().filter(|l| l.starts_with("Shun tick"));
+    assert_eq!(
+        ticks.count(),
+        WARM_TICKS as usize,
+        "no system failed: {native}"
+    );
+    // Shunned, in a region too far away for `Shun`, in no region.
+    let speeds = "Shun speeds: [Some(1.0), Some(2.0), Some(1.0)]";
+    assert!(native.lines().any(|l| l == speeds), "{native}");
+    assert!(
+        native.lines().any(|l| l == "Shun inside: [[], [1]]"),
+        "{native}"
+    );
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`

@@ -365,6 +365,29 @@ impl Tick<'_> {
     }
 }
 
+/// The regions of the game's scenes, which apply their effects to who is inside. An entity that
+/// isn't alive is an error.
+impl Tick<'_> {
+    /// Takes an entity out of every region it is in, now, as if it walked out: each region takes
+    /// back what it applied. Says how many regions it left. Where its anchor is still inside, it
+    /// enters again at the next update of the regions, unless [`Tick::keep_out_of_regions`].
+    pub fn leave_regions(&mut self, entity: Entity) -> u64 {
+        self.count_of(Gameplay::LeaveRegions, entity, "")
+    }
+
+    /// With `out`, the entity is in no region from the next update of the regions on: it leaves
+    /// those it is in, and enters none. Without, it takes part again. Says whether that changed
+    /// anything.
+    pub fn keep_out_of_regions(&mut self, entity: Entity, out: bool) -> bool {
+        let what = if out {
+            Gameplay::KeepOut
+        } else {
+            Gameplay::LetIn
+        };
+        self.host.gameplay(what, entity, "") == [1]
+    }
+}
+
 /// Finds the declared name that equals `name`, so that [`Access`] can hold it. A name that no part
 /// has fails as undeclared.
 fn leak(name: &str, tick: &Tick) -> &'static str {
