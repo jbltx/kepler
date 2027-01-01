@@ -21,6 +21,12 @@
 //!   applied, and keep it out of all regions until it lets it in again.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
+//! - Before UGAS ticks, a player's input actions activate the abilities granted with their
+//!   `inputId` on the entities that the player's role `controls`, as [`Runtime::seat`] gave it. In a
+//!   project where no role `controls` anything, on the entity of the placement with that player's
+//!   `playerIndex` (UGAS §11.9). An action activates them at the
+//!   press of an `OnPressed` action, the release of an `OnReleased` one, and at each tick that a
+//!   `WhileHeld` one is on. An action is on while its value isn't 0.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
 //!   an input. A server's `Rules` is a closure over it.
 //! - [`Runtime::session`] says how many times the world started again, and the outcome that the
@@ -52,8 +58,8 @@ use kepler_project::{Body, Motion, Project, Shape, Step as Planned};
 use kepler_replay::{Game, Header};
 use kepler_rollback::Pads;
 use kepler_script::{Access, Script, SystemHost, Table, Values};
-use kepler_ugas::EffectId;
 use kepler_ugas::content::Content;
+use kepler_ugas::{EffectId, InputId};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -139,6 +145,46 @@ impl Resource for Pending {
     const NAME: &str = "runtime.actions";
 }
 
+/// The actions that were on at the last tick, for each player, to tell a press from a hold. Only in
+/// a world where a placement has a player: nobody else receives input.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct On(Vec<BTreeSet<String>>);
+
+impl Resource for On {
+    const NAME: &str = "runtime.on";
+}
+
+/// The role of each player, by [`Runtime::seat`]: `None` for one who holds none. In the world, so
+/// that a snapshot and a rollback keep who controls what. Only in a world where a role `controls`
+/// an entity, and some ability is granted with an `inputId`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Seated(Vec<Option<String>>);
+
+impl Resource for Seated {
+    const NAME: &str = "runtime.seated";
+}
+
+/// When an action activates the abilities granted with it: its `triggerBehavior` (UGAS §11.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Pressed,
+    Released,
+    Held,
+    /// `OnTap` and `OnDoubleTap`, which the runtime doesn't time yet.
+    Never,
+}
+
+impl Trigger {
+    fn fires(self, was: bool, is: bool) -> bool {
+        match self {
+            Self::Pressed => !was && is,
+            Self::Released => was && !is,
+            Self::Held => is,
+            Self::Never => false,
+        }
+    }
+}
+
 /// The stream that block systems draw from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Stream(Pcg32);
@@ -213,6 +259,15 @@ pub struct Runtime {
     /// The entity of each placement instance.
     instances: BTreeMap<String, Entity>,
     actions: BTreeSet<String>,
+    /// How each action triggers abilities, by its name.
+    triggers: BTreeMap<String, Trigger>,
+    /// The entity that each player controls: the first placement with their `playerIndex`. Only
+    /// when no role `controls` anything.
+    controlled: BTreeMap<u32, Entity>,
+    /// The entities that each role controls, in the order of the placements, by the role's name.
+    roles: BTreeMap<String, Vec<Entity>>,
+    /// Whether some role `controls` an entity: then input goes by role, never by `playerIndex`.
+    by_role: bool,
     content: u64,
     scripts_hash: u64,
     seed: u64,
@@ -290,6 +345,12 @@ impl Runtime {
         let mut random = Pcg32::new(seed, 1);
         let mut entities = Vec::new();
         let mut instances = BTreeMap::new();
+        let mut controlled = BTreeMap::new();
+        let mut roles: BTreeMap<String, Vec<Entity>> = project
+            .roles
+            .iter()
+            .map(|role| (role.name.clone(), Vec::new()))
+            .collect();
         for scene in &project.game.scenes {
             for placement in &scene.placements {
                 let entity = world.spawn();
@@ -300,6 +361,19 @@ impl Runtime {
                 if let Some(instance) = &placement.instance {
                     instances.entry(instance.clone()).or_insert(entity);
                 }
+                if let Some(player) = placement.player {
+                    controlled.entry(player).or_insert(entity);
+                }
+                for role in &project.roles {
+                    let named = |name: &String| {
+                        placement.instance.as_ref() == Some(name) || placement.controller == *name
+                    };
+                    if role.controls.iter().any(named)
+                        && let Some(entities) = roles.get_mut(&role.name)
+                    {
+                        entities.push(entity);
+                    }
+                }
             }
         }
         // UGAS §18.3: the regions, then the placements, then who is inside.
@@ -307,6 +381,28 @@ impl Runtime {
         scene::regions(&mut world, &regions);
         world.set_resource(Pending::default());
         world.set_resource(Stream(Pcg32::new(seed, 2)));
+        // Without a grant bound to an input, no input activates anything: the world holds no state
+        // for it.
+        if !project.game.documents.iter().any(|d| binds_input(&d.value)) {
+            controlled.clear();
+            roles.values_mut().for_each(Vec::clear);
+        }
+        let by_role = roles.values().any(|entities| !entities.is_empty());
+        if by_role {
+            controlled.clear();
+        }
+        if by_role {
+            world.set_resource(Seated::default());
+        }
+        if by_role || !controlled.is_empty() {
+            world.set_resource(On::default());
+        }
+        let mut content = content_hash(&project.name, &project.game.documents, &project.bodies);
+        if by_role {
+            // Which entities a role controls decides where input goes: a replay of other roles
+            // can't match.
+            content = roles_hash(content, &roles);
+        }
         // Each part that a system declares, once, before the first tick. All are checked first,
         // since the world panics on a name it already has.
         let mut parts: BTreeMap<&str, &Access> = BTreeMap::new();
@@ -352,7 +448,11 @@ impl Runtime {
             regions,
             instances,
             actions: input_actions(&project.game.documents),
-            content: content_hash(&project.name, &project.game.documents, &project.bodies),
+            triggers: triggers(&project.game.documents),
+            controlled,
+            roles,
+            by_role,
+            content,
             scripts_hash: if scripts_bytes.is_empty() {
                 0
             } else {
@@ -427,8 +527,99 @@ impl Runtime {
             .collect()
     }
 
+    /// Gives `player` the role named `role`, or none, in the world: their input actions then
+    /// activate abilities on the entities that the role `controls`. A server calls it as
+    /// [`Seats::join`] gives roles. Returns `false`, and changes nothing, for a player who can't play
+    /// or a role the project lacks.
+    pub fn seat(&mut self, player: u32, role: Option<&str>) -> bool {
+        let Some(index) = usize::try_from(player)
+            .ok()
+            .filter(|_| player < MAX_PLAYERS)
+        else {
+            return false;
+        };
+        if role.is_some_and(|role| !self.roles.contains_key(role)) {
+            return false;
+        }
+        if !self.by_role {
+            // Input goes by `playerIndex`: a role changes nothing that the world holds.
+            return true;
+        }
+        let mut seated = self.world.resource_mut::<Seated>();
+        if seated.0.len() <= index {
+            seated.0.resize(index + 1, None);
+        }
+        let role = role.map(str::to_owned);
+        if seated.0[index] == role {
+            return true;
+        }
+        seated.0[index] = role;
+        drop(seated);
+        // The edges of the last role end with it: the new one sees held actions as pressed now,
+        // and never the release of a press it didn't get.
+        if let Some(on) = self.world.resource_mut::<On>().0.get_mut(index) {
+            on.clear();
+        }
+        true
+    }
+
+    /// The entities whose abilities the input of `player` activates.
+    fn controlled_by(&self, player: usize) -> Vec<Entity> {
+        if !self.by_role {
+            return u32::try_from(player)
+                .ok()
+                .and_then(|player| self.controlled.get(&player))
+                .into_iter()
+                .copied()
+                .collect();
+        }
+        let seated = self.world.resource::<Seated>();
+        seated
+            .0
+            .get(player)
+            .and_then(Option::as_ref)
+            .and_then(|role| self.roles.get(role))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Activates the abilities that the actions of this tick trigger, for each player in order, and
+    /// each action by name. Every grant of the action is tried, as UGAS §11.9 says: one that fails
+    /// its checks says so in the events of UGAS, like any other activation.
+    fn trigger_abilities(&mut self) {
+        if !self.by_role && self.controlled.is_empty() {
+            return;
+        }
+        let pending = self.world.resource::<Pending>().0.clone();
+        let before = std::mem::take(&mut self.world.resource_mut::<On>().0);
+        let players = pending.len().max(before.len());
+        let mut now = Vec::with_capacity(players);
+        let none = BTreeSet::new();
+        for player in 0..players {
+            let on: BTreeSet<String> = pending
+                .get(player)
+                .into_iter()
+                .flatten()
+                .filter(|(_, value)| **value != 0.0)
+                .map(|(name, _)| name.clone())
+                .collect();
+            let was = before.get(player).unwrap_or(&none);
+            for entity in self.controlled_by(player) {
+                for name in on.union(was) {
+                    let trigger = self.triggers.get(name).copied().unwrap_or(Trigger::Never);
+                    if trigger.fires(was.contains(name), on.contains(name)) {
+                        kepler_ugas::trigger(&mut self.world, entity, InputId::of(name), None);
+                    }
+                }
+            }
+            now.push(on);
+        }
+        self.world.resource_mut::<On>().0 = now;
+    }
+
     /// Runs each step of the tick in its order.
     fn run_steps(&mut self) {
+        self.trigger_abilities();
         let actions = self.world.resource::<Pending>().0.clone();
         let random = self.world.resource::<Stream>().0.clone();
         let mut host = Host { actions, random };
@@ -572,6 +763,36 @@ fn input_actions(documents: &[Document]) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether `value` holds an `inputId` anywhere, such as in an ability that a controller or an effect
+/// grants.
+fn binds_input(value: &Value) -> bool {
+    match value {
+        Value::Map(map) => map
+            .iter()
+            .any(|(key, value)| key == "inputId" || binds_input(value)),
+        Value::List(list) => list.iter().any(binds_input),
+        _ => false,
+    }
+}
+
+/// The trigger of each `InputAction` document, by its name. `OnPressed` if it names none.
+fn triggers(documents: &[Document]) -> BTreeMap<String, Trigger> {
+    documents
+        .iter()
+        .filter(|d| d.kind == Kind::InputAction)
+        .filter_map(|d| {
+            let trigger = d.value.as_map()?.get("triggerBehavior");
+            let trigger = match trigger.and_then(Value::as_text) {
+                None | Some("OnPressed") => Trigger::Pressed,
+                Some("OnReleased") => Trigger::Released,
+                Some("WhileHeld") => Trigger::Held,
+                Some(_) => Trigger::Never,
+            };
+            Some((d.name()?.to_owned(), trigger))
+        })
+        .collect()
+}
+
 /// The actions of an `InputActionSet` document.
 pub(crate) fn set_actions<'a>(documents: &'a [Document], set: &str) -> Vec<&'a str> {
     documents
@@ -597,6 +818,20 @@ fn content_hash(name: &str, documents: &[Document], bodies: &[Body]) -> u64 {
     bytes.extend((bodies.len() as u64).to_le_bytes());
     for body in bodies {
         write_body(body, &mut bytes);
+    }
+    xxh3_64(&bytes)
+}
+
+/// `content` with the entities of each role, by name, in the order of the placements.
+fn roles_hash(content: u64, roles: &BTreeMap<String, Vec<Entity>>) -> u64 {
+    let mut bytes = content.to_le_bytes().to_vec();
+    write_text("roles", &mut bytes);
+    for (name, entities) in roles {
+        write_text(name, &mut bytes);
+        bytes.extend((entities.len() as u64).to_le_bytes());
+        for entity in entities {
+            bytes.extend(entity.to_bits().to_le_bytes());
+        }
     }
     xxh3_64(&bytes)
 }
