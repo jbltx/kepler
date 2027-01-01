@@ -58,12 +58,12 @@ fn counts(runtime: &Runtime, instance: &str) -> [f64; 4] {
 }
 
 /// What player 0 presses at each tick: `Zap` pressed and let go, pressed again within the cooldown,
-/// and held; `Hum` held for 3 ticks; `Let` pressed for 2 ticks and let go; a `Tap`; and `Zap`
+/// and held for longer than the cooldown; `Hum` held for 3 ticks; `Let` pressed for 2 ticks and let go; a `Tap`; and `Zap`
 /// pressed by player 1, who controls nothing.
 fn script(tick: u32) -> Vec<Actions> {
     match tick {
         1 | 3 => vec![press(0, &["Zap"])],
-        20..=23 => vec![press(0, &["Zap"])],
+        20..=29 => vec![press(0, &["Zap"])],
         30..=32 => vec![press(0, &["Hum"])],
         40 | 41 => vec![press(0, &["Let"])],
         50 => vec![press(0, &["Tap"])],
@@ -113,8 +113,8 @@ fn pressed_released_and_held_follow_the_trigger_of_the_action() {
     }
     // Two presses within the cooldown of 0.1 s: one zap.
     assert_eq!(at[&3], [2.0, 1.0, 0.0, 0.0]);
-    // A press held for 4 ticks is one press.
-    assert_eq!(at[&23], [1.0, 2.0, 0.0, 0.0]);
+    // A press held for 10 ticks, past the cooldown, is one press.
+    assert_eq!(at[&29], [1.0, 2.0, 0.0, 0.0]);
     // `WhileHeld` runs at each tick that the action is on.
     assert_eq!(at[&29][2], 0.0);
     assert_eq!(at[&32][2], 3.0);
