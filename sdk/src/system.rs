@@ -179,8 +179,9 @@ pub struct Hit {
     pub normal: [f64; 3],
 }
 
-/// The bodies that physics moves, and what is where. A system needs to declare nothing for these:
-/// the engine holds the bodies. Asking about an entity without a body is an error.
+/// The bodies that physics moves, and what is where. A system needs to declare nothing for these,
+/// also to move a body: the engine holds the bodies. Asking about an entity without a body is an
+/// error.
 impl Tick<'_> {
     fn ask(&self, ask: Ask, entity: Entity, other: Entity, numbers: &[f64]) -> Vec<f64> {
         let bytes = self.host.ask(ask, entity, other, numbers);
@@ -257,6 +258,19 @@ impl Tick<'_> {
             }
         };
         each.iter().map(hit).collect()
+    }
+
+    /// Moves the body of an entity there at once. It keeps its velocity, and joints pull it back on
+    /// the next step. `rotation` needs length one.
+    pub fn set_pose(&mut self, entity: Entity, pose: Pose) {
+        let ([x, y, z], [qx, qy, qz, qw]) = (pose.position, pose.rotation);
+        self.host
+            .ask(Ask::SetTransform, entity, 0, &[x, y, z, qx, qy, qz, qw]);
+    }
+
+    /// Sets how fast the body of an entity moves, in metres per second. Only a dynamic body moves.
+    pub fn set_velocity(&mut self, entity: Entity, velocity: [f64; 3]) {
+        self.host.ask(Ask::SetVelocity, entity, 0, &velocity);
     }
 
     /// Whether a ray from the centre of the body of `from` meets the body of `to` before any other.

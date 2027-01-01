@@ -12,6 +12,8 @@ pub const ORDER: [&str; 2] = ["Move", "Countdown"];
 
 /// Where `SystemAsks` of `kepler-test-mischief` writes each answer that it gets, in order.
 const ANSWERS: &str = "asked.answers";
+/// Where the space writes what `SystemAsks` sets: the entity, then the numbers, for each call.
+const SETS: &str = "asked.sets";
 
 struct Players {
     tick: u32,
@@ -34,9 +36,16 @@ impl SystemHost for Players {
 }
 
 /// A space without physics, whose answers come from the question alone, so that a test can tell
-/// each one apart. An overlap finds the entity whose bits are the count of its numbers.
+/// each one apart. An overlap finds the entity whose bits are the count of its numbers. A setter
+/// writes down what it got.
 #[expect(clippy::unnecessary_wraps, reason = "a `Space` can fail")]
-fn space(_: &World, ask: Ask, entity: Entity, other: Entity, n: &[f64]) -> Result<Vec<u8>, Error> {
+fn space(
+    world: &World,
+    ask: Ask,
+    entity: Entity,
+    other: Entity,
+    n: &[f64],
+) -> Result<Vec<u8>, Error> {
     let numbers = |values: &[f64]| values.iter().flat_map(|v| v.to_le_bytes()).collect();
     let bits = f64::from(u32::try_from(entity.to_bits()).unwrap_or(u32::MAX));
     Ok(match ask {
@@ -51,6 +60,12 @@ fn space(_: &World, ask: Ask, entity: Entity, other: Entity, n: &[f64]) -> Resul
             hit
         }
         Ask::Sight => vec![u8::from(entity.to_bits() < other.to_bits())],
+        Ask::SetTransform | Ask::SetVelocity => {
+            let mut sets = world.part_mut::<Values>(SETS);
+            sets.0.push(bits);
+            sets.0.extend(n);
+            vec![]
+        }
     })
 }
 
@@ -82,7 +97,8 @@ fn world() -> (World, Vec<Entity>) {
 /// Runs the systems for `ticks` ticks, with a line for the state hash after each, then each
 /// failing system once, with the hash before and after. After the first tick, a line gives the
 /// position of the first entity, and after the last, how many of the first five are alive. At the
-/// end, a line gives what `SystemAsks` got for its questions about bodies and space.
+/// end, a line gives what `SystemAsks` got for its questions about bodies and space, and what it
+/// set.
 pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String {
     let mut log = String::new();
     let (mut world, first) = world();
@@ -125,9 +141,15 @@ pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String
     }
     // Added only now, so the hashes above don't change.
     world.add_part(ANSWERS, Values(vec![]));
+    world.add_part(SETS, Values(vec![]));
     let result = mischief.run_system("SystemAsks", &mut world, &mut players);
     let answers = world.part::<Values>(ANSWERS).0.clone();
+    let sets = world.part::<Values>(SETS).0.clone();
     let result = result.map_err(|f| f.to_string());
-    writeln!(log, "SystemAsks: {result:?}, answers: {answers:?}").unwrap();
+    writeln!(
+        log,
+        "SystemAsks: {result:?}, answers: {answers:?}, sets: {sets:?}"
+    )
+    .unwrap();
     log
 }

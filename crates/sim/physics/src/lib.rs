@@ -10,13 +10,14 @@
 //! See `docs/decisions/0001-physics.md`.
 //!
 //! [`Physics::cast_ray`], [`Physics::cast_shape`] and [`Physics::overlap`] ask what is where.
+//! [`Physics::set_transform`] and [`Physics::set_velocity`] move a body from outside.
 
 mod desc;
 mod jolt;
 pub mod limits;
 
 pub use desc::{Body, Ground, Heights, Joint, JointId, Motion, Shape};
-pub use jolt::{Hit, Physics, QueryError};
+pub use jolt::{Hit, Physics, QueryError, SetError};
 
 /// The fixed step, in seconds.
 pub const TICK: f32 = 1.0 / 60.0;
