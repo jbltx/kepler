@@ -12,7 +12,8 @@
 //!   the order of its `tick`. A `tick` that names `ugas`, `physics` or `regions` puts that step
 //!   there instead.
 //! - A block system may ask where a body is, how fast it moves, what touches a sphere, a box or a
-//!   cone, what a ray meets and whether one body sees another, with no part to declare.
+//!   cone, what a ray meets and whether one body sees another, with no part to declare. It may set
+//!   where a body is and how fast it moves, in the same way.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send

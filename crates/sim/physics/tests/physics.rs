@@ -1,7 +1,7 @@
 use kepler_ecs::codec::{Reader, Writer};
 use kepler_ecs::{Entity, Error, Part, Schedule, World};
-use kepler_math::Vec3;
-use kepler_physics::{Body, Ground, Heights, Joint, Motion, Physics, Shape};
+use kepler_math::{Transform, Vec3};
+use kepler_physics::{Body, Ground, Heights, Joint, Motion, Physics, SetError, Shape};
 use std::collections::BTreeMap;
 
 struct Game(World);
@@ -639,4 +639,187 @@ mod threads {
         let there = std::thread::spawn(move || moved.run(60));
         assert_eq!(there.join().unwrap(), expected);
     }
+}
+
+fn cube(motion: Motion, at: Vec3) -> Body {
+    let half = Vec3::new(0.5, 0.5, 0.5);
+    Body::new(Shape::Box { half }, motion, at)
+}
+
+#[test]
+fn a_set_pose_moves_a_body_keeps_its_velocity_and_survives_a_restore() {
+    let mut g = Game::new();
+    let ball = g.ball(0.0, 3.0);
+    g.run(10);
+    let falling = g.physics().velocity(ball).unwrap();
+    let turned = kepler_math::Quat {
+        x: 0.0,
+        y: 0.6,
+        z: 0.0,
+        w: 0.8,
+    };
+    let at = Transform {
+        position: Vec3::new(5.0, 7.0, -2.0),
+        rotation: turned,
+    };
+    assert_eq!(g.physics().set_transform(ball, at), Ok(()));
+    assert_eq!(g.physics().transform(ball), Some(at));
+    assert_eq!(g.physics().velocity(ball), Some(falling));
+    let snapshot = g.0.save().unwrap();
+    let expected: Vec<u64> = (0..60).map(|_| g.run(1)).collect();
+    assert!(g.height(ball) < 7.0, "it falls on from there");
+    g.0.load(&snapshot).unwrap();
+    assert_eq!((0..60).map(|_| g.run(1)).collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_set_velocity_wakes_a_body() {
+    let mut g = Game::new();
+    let ball = g.ball(0.0, 0.5);
+    g.run(300);
+    assert_eq!(g.physics().is_asleep(ball), Some(true));
+    let fast = Vec3::new(3.0, 4.0, 0.0);
+    assert_eq!(g.physics().set_velocity(ball, fast), Ok(()));
+    assert_eq!(g.physics().velocity(ball), Some(fast));
+    assert_eq!(g.physics().is_asleep(ball), Some(false));
+    g.run(10);
+    let x = g.physics().transform(ball).unwrap().position.x;
+    assert!(x > 0.4, "it moved to {x}");
+}
+
+/// Jolt would cut a faster one to 500 m/s without a word.
+#[test]
+fn a_set_velocity_is_kept_whole_or_refused() {
+    let mut g = Game::new();
+    let ball = g.ball(0.0, 0.5);
+    let fastest = Vec3::new(300.0, 400.0, 0.0);
+    assert_eq!(g.physics().set_velocity(ball, fastest), Ok(()));
+    assert_eq!(g.physics().velocity(ball), Some(fastest));
+    let faster = Vec3::new(1000.0, 0.0, 0.0);
+    assert_eq!(
+        g.physics().set_velocity(ball, faster),
+        Err(SetError::Invalid("a body is too fast"))
+    );
+    assert_eq!(g.physics().velocity(ball), Some(fastest));
+}
+
+#[test]
+fn what_rested_on_a_moved_body_falls() {
+    let mut g = Game::new();
+    let (low, high) = (
+        g.add(cube(Motion::Dynamic, Vec3::Y * 0.5)),
+        g.add(cube(Motion::Dynamic, Vec3::Y * 1.5)),
+    );
+    g.run(300);
+    assert_eq!(g.physics().is_asleep(high), Some(true));
+    let away = Transform {
+        position: Vec3::new(10.0, 0.5, 0.0),
+        rotation: kepler_math::Quat::IDENTITY,
+    };
+    g.physics().set_transform(low, away).unwrap();
+    assert_eq!(
+        [low, high].map(|e| g.physics().is_asleep(e)),
+        [Some(false); 2]
+    );
+    g.run(100);
+    assert!(g.height(high) < 0.6);
+}
+
+#[test]
+fn a_static_body_moves_but_stays_asleep() {
+    let mut g = Game::new();
+    let wall = g.add(cube(Motion::Static, Vec3::new(3.0, 0.5, 0.0)));
+    let at = Transform {
+        position: Vec3::new(-3.0, 0.5, 0.0),
+        rotation: kepler_math::Quat::IDENTITY,
+    };
+    assert_eq!(g.physics().set_transform(wall, at), Ok(()));
+    assert_eq!(g.physics().transform(wall), Some(at));
+    assert_eq!(g.physics().is_asleep(wall), Some(true));
+    // A snapshot checks that a static body never wakes.
+    let snapshot = g.0.save().unwrap();
+    g.0.load(&snapshot).unwrap();
+}
+
+#[test]
+fn a_static_body_moved_onto_a_sleeping_one_wakes_it() {
+    let mut g = Game::new();
+    let wall = g.add(cube(Motion::Static, Vec3::new(-10.0, 0.5, 0.0)));
+    let ball = g.ball(10.0, 0.5);
+    g.run(300);
+    assert_eq!(g.physics().is_asleep(ball), Some(true));
+    let onto = Transform {
+        position: Vec3::new(10.3, 0.5, 0.0),
+        rotation: kepler_math::Quat::IDENTITY,
+    };
+    g.physics().set_transform(wall, onto).unwrap();
+    assert_eq!(g.physics().is_asleep(ball), Some(false));
+    g.run(60);
+    let x = g.physics().transform(ball).unwrap().position.x;
+    assert!(x < 9.4, "it was pushed out, to {x}");
+}
+
+#[test]
+fn a_refused_set_changes_nothing() {
+    let mut g = Game::new();
+    let ball = g.ball(0.0, 3.0);
+    let floor = g.physics().entities()[0];
+    let walker = g.0.spawn();
+    g.physics().add_character(walker, Vec3::new(5.0, 0.0, 0.0));
+    let nobody = g.0.spawn();
+    let before = g.0.save().unwrap();
+    let here = |position| Transform {
+        position,
+        rotation: kepler_math::Quat::IDENTITY,
+    };
+    let bent = Transform {
+        position: Vec3::ZERO,
+        rotation: kepler_math::Quat {
+            x: 0.5,
+            y: 0.0,
+            z: 0.0,
+            w: 0.5,
+        },
+    };
+    let mut p = g.physics();
+    assert_eq!(
+        p.set_transform(nobody, here(Vec3::ZERO)),
+        Err(SetError::NoBody)
+    );
+    assert_eq!(
+        p.set_transform(walker, here(Vec3::ZERO)),
+        Err(SetError::NoBody)
+    );
+    assert_eq!(p.set_velocity(nobody, Vec3::ZERO), Err(SetError::NoBody));
+    assert_eq!(
+        p.set_transform(ball, here(Vec3::X * f32::NAN)),
+        Err(SetError::NonFinite)
+    );
+    assert!(matches!(
+        p.set_transform(ball, bent),
+        Err(SetError::Invalid(_))
+    ));
+    assert!(matches!(
+        p.set_transform(ball, here(Vec3::X * 100_001.0)),
+        Err(SetError::Invalid(_))
+    ));
+    assert_eq!(
+        p.set_velocity(ball, Vec3::Y * f32::INFINITY),
+        Err(SetError::NonFinite)
+    );
+    assert!(matches!(
+        p.set_velocity(ball, Vec3::Y * 10_001.0),
+        Err(SetError::Invalid(_))
+    ));
+    assert!(matches!(
+        p.set_velocity(floor, Vec3::Y),
+        Err(SetError::Invalid(_))
+    ));
+    drop(p);
+    assert_eq!(g.0.save().unwrap(), before);
+    assert_eq!(
+        SetError::Invalid("why").to_string(),
+        "why",
+        "the reason is the message"
+    );
 }
