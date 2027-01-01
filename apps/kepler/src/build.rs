@@ -151,16 +151,12 @@ fn install_with(
         let _ = std::fs::remove_dir_all(staged);
         Err(why)
     };
-    // Checked before too, but the folder may have changed since.
-    if let Err(why) = record_is_a_file(out) {
-        return give_up(why);
-    }
-    // The earlier player may have had another name: the project's name changed since.
-    let earlier = std::fs::read_to_string(&record)
-        .ok()
-        .filter(|earlier| player_file(earlier))
-        .map(|earlier| out.join(earlier))
-        .filter(|earlier| earlier.symlink_metadata().is_ok_and(|m| m.is_file()));
+    // Checked before too, but the folder may have changed since. The earlier player may have
+    // had another name: the project's name changed since.
+    let earlier = match recorded_player(out) {
+        Ok(earlier) => earlier,
+        Err(why) => return give_up(why),
+    };
     if built.is_some() && earlier.as_ref() != Some(&player) && player.symlink_metadata().is_ok() {
         return give_up(format!(
             "{}: no earlier build made it, so the player can't take its place; move it away",
@@ -395,7 +391,7 @@ fn writable(folder: &Path, out: &Path) -> Result<(), String> {
     }
     let made = std::fs::read_to_string(out.join("Cargo.toml")).is_ok_and(|t| t.starts_with(MADE));
     if made {
-        record_is_a_file(out)
+        recorded_player(out).map(|_| ())
     } else {
         Err(format!(
             "{}: holds files that `kepler build` didn't write; choose an empty or new --out",
@@ -404,16 +400,35 @@ fn writable(folder: &Path, out: &Path) -> Result<(), String> {
     }
 }
 
-/// Whether the record at `out`, if there is one, is a plain file. A folder or a link there is
-/// someone else's: a rebuild moves the record aside and removes it, with all it holds.
-fn record_is_a_file(out: &Path) -> Result<(), String> {
+/// The earlier player that the record at `out` names, if there is a record and that player is
+/// still there. A record that isn't a plain file, can't be read or names no player, or a player
+/// that isn't a plain file, is someone else's: a rebuild would move it aside and remove it, or
+/// leave an earlier player beside new data, so the build stops instead.
+fn recorded_player(out: &Path) -> Result<Option<PathBuf>, String> {
     let record = out.join(PLAYER);
+    let theirs = |what: &str| Err(format!("{}: {what}; move it away", record.display()));
     match record.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", record.display())),
+        Ok(meta) if !meta.is_file() => return theirs("not a file that `kepler build` wrote"),
+        Ok(_) => {}
+    }
+    let Ok(file) = std::fs::read_to_string(&record) else {
+        return theirs("can't be read as a file that `kepler build` wrote");
+    };
+    if !player_file(&file) {
+        return theirs("names no player, so `kepler build` didn't write it");
+    }
+    let player = out.join(&file);
+    match player.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", player.display())),
         Ok(meta) if !meta.is_file() => Err(format!(
-            "{}: not a file that `kepler build` wrote; move it away",
-            record.display()
+            "{}: the record names it, but it isn't a player that `kepler build` wrote; move it \
+             away",
+            player.display()
         )),
-        _ => Ok(()),
+        Ok(_) => Ok(Some(player)),
     }
 }
 
@@ -1350,6 +1365,60 @@ mod tests {
         let kept = std::fs::read_to_string(out.join(PLAYER).join("mine.txt")).unwrap();
         assert_eq!(kept, "kept");
         assert!(!staged.exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A record that `kepler build` didn't write, such as notes at its path or a file it can't
+    /// read as text, stops the build: it is never moved aside or removed, and nothing else is.
+    #[test]
+    fn a_record_of_someone_else_is_kept() {
+        let project = neutral("record-notes");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        no_compile(&project, &out).unwrap();
+        std::fs::write(out.join(DATA).join("old"), "").unwrap();
+        for (notes, said_part) in [
+            (b"personal notes".to_vec(), "names no player"),
+            (vec![0xff, 0xfe, 0x00], "can't be read"),
+        ] {
+            std::fs::write(out.join(PLAYER), &notes).unwrap();
+            let Err(Failure(code, said)) = no_compile(&project, &out) else {
+                panic!("rebuilt over a record of someone else");
+            };
+            assert_eq!(code, FAILED);
+            assert!(said.contains(said_part), "{said}");
+            assert_eq!(std::fs::read(out.join(PLAYER)).unwrap(), notes);
+            assert!(out.join(DATA).join("old").exists());
+
+            // The check in the install too, for a record written after the first one.
+            let staged = fresh_folder(&out, STAGED).unwrap();
+            let said = install(&out, "alpha", None, &staged).unwrap_err();
+            assert!(said.contains(said_part), "{said}");
+            assert_eq!(std::fs::read(out.join(PLAYER)).unwrap(), notes);
+            assert!(out.join(DATA).join("old").exists());
+            assert!(!staged.exists());
+        }
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A folder at the path of the recorded player is someone else's: the build stops, and the
+    /// record and the folder stay.
+    #[test]
+    fn a_recorded_folder_is_kept() {
+        let project = neutral("record-folder-player");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        no_compile(&project, &out).unwrap();
+        std::fs::create_dir_all(out.join("alpha")).unwrap();
+        std::fs::write(out.join("alpha").join("mine.txt"), "kept").unwrap();
+        std::fs::write(out.join(PLAYER), "alpha").unwrap();
+        let Err(Failure(_, said)) = no_compile(&project, &out) else {
+            panic!("rebuilt beside a recorded folder");
+        };
+        assert!(said.contains("the record names it"), "{said}");
+        assert_eq!(std::fs::read_to_string(out.join(PLAYER)).unwrap(), "alpha");
+        let kept = std::fs::read_to_string(out.join("alpha").join("mine.txt")).unwrap();
+        assert_eq!(kept, "kept");
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
