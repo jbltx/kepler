@@ -23,6 +23,35 @@ pub(crate) struct File {
     pub presentation: Presentation,
     #[serde(default)]
     pub roles: Vec<RoleEntry>,
+    #[serde(default)]
+    pub bodies: Vec<BodyEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BodyEntry {
+    pub placement: String,
+    pub shape: ShapeName,
+    pub radius: Option<f64>,
+    pub half: Option<[f64; 3]>,
+    pub length: Option<f64>,
+    pub motion: MotionName,
+    pub velocity: Option<[f64; 3]>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ShapeName {
+    Sphere,
+    Box,
+    Capsule,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum MotionName {
+    Static,
+    Dynamic,
 }
 
 #[derive(Deserialize)]
