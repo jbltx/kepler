@@ -1,11 +1,7 @@
 //! The keys that the player changed, kept for the next run (UGAS §11.8). They stay here: the
 //! simulation gets the same actions, from other keys, so no state hash changes.
 
-use kepler_arena::Setup;
 use kepler_input::{DeviceInput, Mapper, Mapping, Mode, Remapped, Store};
-
-/// The game whose keys these are, for the place where they are kept.
-pub const GAME: &str = "arena";
 
 /// The platform of the player's mapping.
 const PLATFORM: &str = "PC";
@@ -15,26 +11,29 @@ pub struct Remaps {
     mapper: Mapper,
     store: Option<Store>,
     action_set: String,
+    /// The platform of the project's mapping: a remap is kept under it, `None` included.
+    platform: Option<String>,
 }
 
 impl Remaps {
-    /// The keys of the documents, and nothing kept: so a playtest presses the keys it names.
-    pub fn new(setup: &Setup) -> Self {
-        let mapping = Mapping::from_value(setup.input_mapping()).expect("arena checked it");
+    /// The keys of the project's `mapping`, and nothing kept: so a playtest presses the keys it
+    /// names.
+    pub fn new(mapping: Mapping) -> Self {
         Self {
             action_set: mapping.action_set.clone(),
+            platform: mapping.platform.clone(),
             mapper: Mapper::new(vec![mapping], Some(PLATFORM)),
             store: None,
         }
     }
 
-    /// The keys of the last run.
-    pub fn kept(setup: &Setup) -> Self {
-        Self::kept_in(setup, Store::new(GAME, 0))
+    /// The keys of the last run of the project named `game`.
+    pub fn kept(mapping: Mapping, game: &str) -> Self {
+        Self::kept_in(mapping, Store::new(game, 0))
     }
 
-    pub fn kept_in(setup: &Setup, store: Store) -> Self {
-        let mut remaps = Self::new(setup);
+    pub fn kept_in(mapping: Mapping, store: Store) -> Self {
+        let mut remaps = Self::new(mapping);
         remaps
             .mapper
             .load_mappings(&store.read().unwrap_or_default());
@@ -49,7 +48,7 @@ impl Remaps {
         };
         let slot = kepler_input::Slot {
             action_set: self.action_set.clone(),
-            platform: Some(PLATFORM.into()),
+            platform: self.platform.clone(),
             action: action.to_owned(),
             authored,
         };
@@ -138,11 +137,13 @@ pub fn change(remaps: &mut Remaps, text: &str) -> crate::Result<String> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::{follow::Follow, show::Controls};
-    use kepler_arena::{DOCUMENTS, Input};
+    use crate::menu::{TEST_DOCUMENTS, documents};
 
-    fn setup() -> Setup {
-        Setup::from_texts(&DOCUMENTS).unwrap()
+    /// The name that the tests keep their keys under.
+    const GAME: &str = "neutral";
+
+    fn mapping() -> Mapping {
+        documents(&[TEST_DOCUMENTS]).mappings.remove(0)
     }
 
     fn folder(name: &str) -> std::path::PathBuf {
@@ -153,69 +154,72 @@ mod tests {
     fn a_changed_key_is_still_changed_after_a_restart() {
         let folder = folder("keys");
         let store = || Store::in_folder(&folder, GAME, 0);
-        let setup = setup();
-        let mut remaps = Remaps::kept_in(&setup, store());
-        let said = change(&mut remaps, "Fire:Mouse.LeftButton:Key.F").unwrap();
-        assert_eq!(said, "Fire: Key.F in place of Mouse.LeftButton");
+        let mut remaps = Remaps::kept_in(mapping(), store());
+        let said = change(&mut remaps, "Grab:Mouse.LeftButton:Key.F").unwrap();
+        assert_eq!(said, "Grab: Key.F in place of Mouse.LeftButton");
         drop(remaps);
 
         // The next run.
-        let mut follow = Follow::with_remaps(&setup, Remaps::kept_in(&setup, store()));
-        assert_eq!(follow.key("Mouse.LeftButton", true), []);
-        assert_eq!(follow.key("Key.F", true), [Input::Press("Fire".into())]);
-        assert_eq!(follow.key("Key.D", true), [Input::Move([1.0, 0.0])]);
+        let remaps = Remaps::kept_in(mapping(), store());
+        assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Key.F");
+        assert_eq!(remaps.key("Move", "Key.D"), "Key.D");
 
-        let mut remaps = Remaps::kept_in(&setup, store());
+        let mut remaps = Remaps::kept_in(mapping(), store());
         remaps.reset().unwrap();
-        let mut follow = Follow::with_remaps(&setup, Remaps::kept_in(&setup, store()));
-        assert_eq!(follow.key("Key.F", true), []);
+        let remaps = Remaps::kept_in(mapping(), store());
+        assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Mouse.LeftButton");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn a_change_in_a_game_lets_go_of_the_old_key() {
-        let setup = setup();
-        let mut follow = Follow::new(&setup);
-        assert_eq!(follow.key("Key.D", true), [Input::Move([1.0, 0.0])]);
-        let done = follow
+    fn the_bindings_have_the_keys_of_now() {
+        let mut remaps = Remaps::new(mapping());
+        remaps
             .remap("Move", "Key.D", "Key.L", Mode::Report)
             .unwrap();
-        assert_eq!(done, [Input::Move([0.0, 0.0])]);
-        assert_eq!(follow.key("Key.L", true), [Input::Move([1.0, 0.0])]);
-        let walk = follow.remaps().bindings("Move");
+        let walk = remaps.bindings("Move");
         let keys: Vec<_> = walk[0].inputs.iter().map(|i| i.input.as_str()).collect();
         assert_eq!(keys, ["Key.W", "Key.S", "Key.A", "Key.L"]);
+        assert_eq!(remaps.key("Move", "Key.D"), "Key.L");
     }
 
     #[test]
     fn report_and_swap_say_what_happened_to_the_other_action() {
-        let setup = setup();
-        let mut remaps = Remaps::new(&setup);
-        let said = change(&mut remaps, "Reload:Key.R:Key.Space").unwrap();
+        let mut remaps = Remaps::new(mapping());
+        let said = change(&mut remaps, "Drop:Key.R:Key.Space").unwrap();
         assert_eq!(
             said,
-            "Reload: Key.Space in place of Key.R\nJump has Key.Space too"
+            "Drop: Key.Space in place of Key.R\nJump has Key.Space too"
         );
-        let said = change(&mut remaps, "Fire:Mouse.LeftButton:Key.E:swap").unwrap();
+        let said = change(&mut remaps, "Grab:Mouse.LeftButton:Key.E:swap").unwrap();
         assert!(
             said.ends_with("the action that had Key.E has Mouse.LeftButton now"),
             "{said}"
         );
-        assert_eq!(remaps.key("Interact", "Key.E"), "Mouse.LeftButton");
-        assert_eq!(remaps.key("Fire", "Mouse.LeftButton"), "Key.E");
-        assert_eq!(remaps.key("Fire", "Pen.Tip"), "Pen.Tip");
+        assert_eq!(remaps.key("Wave", "Key.E"), "Mouse.LeftButton");
+        assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Key.E");
+        assert_eq!(remaps.key("Grab", "Pen.Tip"), "Pen.Tip");
+    }
+
+    #[test]
+    fn a_mapping_of_every_platform_gives_its_changed_keys() {
+        let mut every = mapping();
+        every.platform = None;
+        let mut remaps = Remaps::new(every);
+        change(&mut remaps, "Grab:Mouse.LeftButton:Key.F").unwrap();
+        assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Key.F");
     }
 
     #[test]
     fn a_wrong_change_says_why() {
-        let mut remaps = Remaps::new(&setup());
+        let mut remaps = Remaps::new(mapping());
         for (text, why) in [
-            ("Fire:Key.F", "isn't like"),
-            ("Fire:Mouse.LeftButton:Key.F:twice", "isn't like"),
-            ("Fire:Mouse.LeftButton:Pen.Tip", "is no key"),
-            ("Fire:Key.Q:Key.F", "Fire keeps Key.Q: no binding"),
+            ("Grab:Key.F", "isn't like"),
+            ("Grab:Mouse.LeftButton:Key.F:twice", "isn't like"),
+            ("Grab:Mouse.LeftButton:Pen.Tip", "is no key"),
+            ("Grab:Key.Q:Key.F", "Grab keeps Key.Q: no binding"),
             (
-                "Fire:Mouse.LeftButton:Key.Nothing",
+                "Grab:Mouse.LeftButton:Key.Nothing",
                 "no device has this input",
             ),
         ] {
@@ -228,17 +232,16 @@ mod tests {
     fn a_change_that_cant_be_kept_is_an_error() {
         let file = folder("not-a-folder");
         std::fs::write(&file, "").unwrap();
-        let setup = setup();
-        let mut remaps = Remaps::kept_in(&setup, Store::in_folder(&file, GAME, 0));
-        assert!(change(&mut remaps, "Fire:Mouse.LeftButton:Key.F").is_err());
-        assert_eq!(remaps.key("Fire", "Mouse.LeftButton"), "Mouse.LeftButton");
+        let mut remaps = Remaps::kept_in(mapping(), Store::in_folder(&file, GAME, 0));
+        assert!(change(&mut remaps, "Grab:Mouse.LeftButton:Key.F").is_err());
+        assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Mouse.LeftButton");
 
         // A reset that can't be kept keeps the keys of now too.
         let kept = remaps.store.take();
-        change(&mut remaps, "Fire:Mouse.LeftButton:Key.F").unwrap();
+        change(&mut remaps, "Grab:Mouse.LeftButton:Key.F").unwrap();
         remaps.store = kept;
         assert!(remaps.reset().is_err());
-        assert_eq!(remaps.key("Fire", "Mouse.LeftButton"), "Key.F");
+        assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Key.F");
         std::fs::remove_file(file).unwrap();
     }
 }

@@ -145,8 +145,11 @@ fn save(path: &Path, pixels: &[u8]) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{arena::ArenaShow, follow::Follow, hud};
-    use kepler_arena::{DOCUMENTS, SCREENS, Setup};
+    use crate::{
+        arena::{ArenaShow, screens},
+        follow::Follow,
+    };
+    use kepler_arena::{DOCUMENTS, Setup};
     use std::sync::Arc;
 
     /// On a device that draws nothing, so that it also runs on CI. wgpu still checks each call.
@@ -171,7 +174,7 @@ mod tests {
                 post: true,
                 preset,
             };
-            let screens = hud::read(&SCREENS, "ui/").unwrap();
+            let screens = screens().unwrap();
             let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
             play(&Gpu::noop(), show, follow, &presses, 3, out, screens).unwrap();
             assert!(std::fs::metadata(&screenshot).unwrap().len() > 0);
