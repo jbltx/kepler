@@ -362,6 +362,16 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         assert!(line.contains(why), "{line}");
         assert!(line.ends_with("unchanged: true"), "{line}");
     }
+    // Each answer came back whole. The fake space of the test engine gives them.
+    let answers = [
+        5.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0, // pose of 5
+        -6.0, 0.5, 0.0, // velocity of 6
+        4.0, 10.0, 8.0, // sphere, box and cone
+        7.0, 3.0, 1.0, 2.0, 3.0, 0.0, 0.0, 1.0, // one hit
+        1.0, 0.0, // 1 sees 2, 2 doesn't see 1
+    ];
+    let line = format!("SystemAsks: Ok(()), answers: {answers:?}");
+    assert!(native.lines().any(|l| l == line), "{native}");
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`

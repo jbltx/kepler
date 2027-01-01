@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::{
-    abi::{Declare, Host, Reason},
+    abi::{Ask, Declare, Host, Reason},
     calc::index,
 };
 
@@ -157,6 +157,112 @@ impl Tick<'_> {
     /// The next random integer in `[min, max)`.
     pub fn random_int(&mut self, min: i64, max: i64) -> i32 {
         self.host.random_int(min, max)
+    }
+}
+
+/// Where a body is, and how it is turned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub position: [f64; 3],
+    /// A quaternion: `[x, y, z, w]`.
+    pub rotation: [f64; 4],
+}
+
+/// Where a ray meets a body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub entity: Entity,
+    /// From the start of the ray, in metres.
+    pub distance: f64,
+    pub point: [f64; 3],
+    /// Out of the surface, of length one.
+    pub normal: [f64; 3],
+}
+
+/// The bodies that physics moves, and what is where. A system needs to declare nothing for these:
+/// the engine holds the bodies. Asking about an entity without a body is an error.
+impl Tick<'_> {
+    fn ask(&self, ask: Ask, entity: Entity, other: Entity, numbers: &[f64]) -> Vec<f64> {
+        let bytes = self.host.ask(ask, entity, other, numbers);
+        let (each, _) = bytes.as_chunks::<8>();
+        each.iter().map(|b| f64::from_le_bytes(*b)).collect()
+    }
+
+    fn entities_of(&self, ask: Ask, numbers: &[f64]) -> Vec<Entity> {
+        let bytes = self.host.ask(ask, 0, 0, numbers);
+        let (each, _) = bytes.as_chunks::<8>();
+        each.iter().map(|b| u64::from_le_bytes(*b)).collect()
+    }
+
+    /// Where the body of an entity is.
+    #[must_use]
+    pub fn pose(&self, entity: Entity) -> Pose {
+        let n = self.ask(Ask::Transform, entity, 0, &[]);
+        Pose {
+            position: [n[0], n[1], n[2]],
+            rotation: [n[3], n[4], n[5], n[6]],
+        }
+    }
+
+    /// How fast the body of an entity moves, in metres per second.
+    #[must_use]
+    pub fn velocity(&self, entity: Entity) -> [f64; 3] {
+        let n = self.ask(Ask::Velocity, entity, 0, &[]);
+        [n[0], n[1], n[2]]
+    }
+
+    /// The entities whose bodies touch a sphere, the lowest first.
+    #[must_use]
+    pub fn overlap_sphere(&self, centre: [f64; 3], radius: f64) -> Vec<Entity> {
+        let [x, y, z] = centre;
+        self.entities_of(Ask::OverlapSphere, &[x, y, z, radius])
+    }
+
+    /// The entities whose bodies touch a box, the lowest first. `rotation` is `[x, y, z, w]`.
+    #[must_use]
+    pub fn overlap_box(&self, centre: [f64; 3], half: [f64; 3], rotation: [f64; 4]) -> Vec<Entity> {
+        let ([x, y, z], [a, b, c], [qx, qy, qz, qw]) = (centre, half, rotation);
+        self.entities_of(Ask::OverlapBox, &[x, y, z, a, b, c, qx, qy, qz, qw])
+    }
+
+    /// The entities whose bodies have their centre in a cone, the lowest first. It starts at
+    /// `apex`, points along `direction` for `length` metres, and opens by `half_angle` radians
+    /// to each side.
+    #[must_use]
+    pub fn overlap_cone(
+        &self,
+        apex: [f64; 3],
+        direction: [f64; 3],
+        length: f64,
+        half_angle: f64,
+    ) -> Vec<Entity> {
+        let ([x, y, z], [a, b, c]) = (apex, direction);
+        self.entities_of(Ask::OverlapCone, &[x, y, z, a, b, c, length, half_angle])
+    }
+
+    /// The bodies on the way from `from` to `from + motion`, nearest first.
+    #[must_use]
+    pub fn cast_ray(&self, from: [f64; 3], motion: [f64; 3]) -> Vec<Hit> {
+        let ([x, y, z], [a, b, c]) = (from, motion);
+        let bytes = self.host.ask(Ask::Ray, 0, 0, &[x, y, z, a, b, c]);
+        let (each, _) = bytes.as_chunks::<64>();
+        let hit = |b: &[u8; 64]| {
+            let (words, _) = b.as_chunks::<8>();
+            let n = |i: usize| f64::from_le_bytes(words[i]);
+            Hit {
+                entity: u64::from_le_bytes(words[0]),
+                distance: n(1),
+                point: [n(2), n(3), n(4)],
+                normal: [n(5), n(6), n(7)],
+            }
+        };
+        each.iter().map(hit).collect()
+    }
+
+    /// Whether a ray from the centre of the body of `from` meets the body of `to` before any other.
+    #[must_use]
+    pub fn sees(&self, from: Entity, to: Entity) -> bool {
+        self.host.ask(Ask::Sight, from, to, &[]) == [1]
     }
 }
 

@@ -505,6 +505,33 @@ system!(SystemReadOnly, tick, {
     }
 });
 
+/// Asks each question about bodies and space, and writes the answers, in order, to `asked.answers`.
+struct SystemAsks;
+impl kepler_sdk::System for SystemAsks {
+    const READS: &'static [kepler_sdk::Access] = &[];
+    const WRITES: &'static [kepler_sdk::Access] = &[kepler_sdk::resource("asked.answers")];
+    fn run(tick: &mut kepler_sdk::Tick) {
+        let mut answers = vec![];
+        let pose = tick.pose(5);
+        answers.extend(pose.position);
+        answers.extend(pose.rotation);
+        answers.extend(tick.velocity(6));
+        let mut found = tick.overlap_sphere([0.0; 3], 1.0);
+        found.extend(tick.overlap_box([0.0; 3], [1.0; 3], [0.0, 0.0, 0.0, 1.0]));
+        found.extend(tick.overlap_cone([0.0; 3], [1.0, 0.0, 0.0], 2.0, 0.5));
+        answers.extend(found.iter().map(|e| *e as f64));
+        for hit in tick.cast_ray([1.0, 2.0, 3.0], [0.0, 0.0, -4.0]) {
+            answers.push(hit.entity as f64);
+            answers.push(hit.distance);
+            answers.extend(hit.point);
+            answers.extend(hit.normal);
+        }
+        answers.push(f64::from(u8::from(tick.sees(1, 2))));
+        answers.push(f64::from(u8::from(tick.sees(2, 1))));
+        tick.set_resource("asked.answers", &answers);
+    }
+}
+
 /// Written by hand, because `script!` has no way to list the raw entries.
 pub const SCRIPT: Script = Script {
     entries: &[
@@ -545,6 +572,7 @@ pub const SCRIPT: Script = Script {
         Entry::system::<SystemNan>("SystemNan"),
         Entry::system::<SystemUndeclared>("SystemUndeclared"),
         Entry::system::<SystemReadOnly>("SystemReadOnly"),
+        Entry::system::<SystemAsks>("SystemAsks"),
     ],
 };
 

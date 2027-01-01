@@ -76,6 +76,11 @@ pub trait SystemHost {
     fn actions(&self) -> Vec<BTreeMap<String, f64>>;
     /// The world's stream for systems.
     fn random(&mut self) -> &mut Pcg32;
+    /// How the game answers questions about bodies and space. `None`, the default, if it has no
+    /// bodies: then each question fails.
+    fn space(&self) -> Option<system::Space> {
+        None
+    }
 }
 
 /// What a calculation needs from the game.
@@ -288,6 +293,7 @@ impl Script {
                 parts,
                 actions: host.actions(),
                 world: Some(std::mem::take(world)),
+                space: host.space(),
             },
             ..Call::default()
         };
