@@ -1,0 +1,14 @@
+# How fast a unit walks. Give this set to the controller of each unit that a player may walk.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: WalkAttributeSet
+attributes:
+  - name: WalkSpeed
+    defaultBaseValue: 4.0
+    category: Statistic
+    metadata:
+      displayName: Walk speed
+      description: How fast the unit walks with a whole action, in metres per second
+metadata:
+  displayName: Walk
+  description: How fast a player walks a unit
