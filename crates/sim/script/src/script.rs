@@ -294,17 +294,17 @@ impl Script {
         let before = world.save().map_err(|e| Error::World(e.to_string()))?;
         let call = Call {
             random: Some(host.random().clone()),
-            tick: system::Tick {
+            tick: Some(Box::new(system::Tick {
                 parts,
                 actions: host.actions(),
-                world: Some(std::mem::take(world)),
+                world: std::mem::take(world),
                 space: host.space(),
                 play: host.play(),
-            },
+            })),
             ..Call::default()
         };
         let (mut call, result) = self.code.run_keeping(*index, abi::START, call);
-        *world = call.tick.world.take().expect("the call keeps the world");
+        *world = call.tick.take().expect("the call keeps the world").world;
         match result {
             Ok(()) => {
                 if let Some(random) = call.random {

@@ -103,26 +103,27 @@ impl Access {
 
 /// What a call of a system may touch. Copied into the call, so the checks are the same for wasm and
 /// for native code.
-#[derive(Default)]
 pub struct Tick {
     /// Those that it reads first, then those that it writes.
     pub parts: Vec<(Access, bool)>,
     pub actions: Vec<BTreeMap<String, f64>>,
     /// The game's world, for the time of the call.
-    pub world: Option<World>,
+    pub world: World,
     /// `None` if the game has no bodies.
     pub space: Option<Space>,
     /// `None` if the game has no UGAS.
     pub play: Option<Play>,
 }
 
-fn no_world() -> Error {
-    Error::Crashed("only a system can use the world".into())
+/// The tick of the call. Only a system has one, and a world.
+pub fn tick(tick: &mut Option<Box<Tick>>) -> Result<&mut Tick, Error> {
+    let why = || Error::Crashed("only a system can use the world".into());
+    tick.as_deref_mut().ok_or_else(why)
 }
 
 impl Tick {
     fn part(&mut self, index: u32, write: bool) -> Result<(&Access, &mut World), Error> {
-        let world = self.world.as_mut().ok_or_else(no_world)?;
+        let world = &mut self.world;
         let found = usize::try_from(index).ok().and_then(|i| self.parts.get(i));
         let Some((access, writes)) = found else {
             let why = format!("the system didn't declare part {index}");
@@ -211,23 +212,21 @@ impl Tick {
 
     /// Each entity costs an item, so a call can't grow the world without end.
     pub fn spawn(&mut self, budget: &mut Budget) -> Result<u64, Error> {
-        let world = self.world.as_mut().ok_or_else(no_world)?;
+        let world = &mut self.world;
         budget.pay(0)?;
         Ok(world.spawn().to_bits())
     }
 
     pub fn despawn(&mut self, entity: u64) -> Result<bool, Error> {
-        let world = self.world.as_mut().ok_or_else(no_world)?;
+        let world = &mut self.world;
         Ok(world.despawn(Entity::from_bits(entity)))
     }
 
     pub fn players(&self) -> Result<u32, Error> {
-        self.world.as_ref().ok_or_else(no_world)?;
         u32::try_from(self.actions.len()).map_err(|_| Error::Crashed("too many players".into()))
     }
 
     pub fn action(&self, player: u32, name: &str) -> Result<f64, Error> {
-        self.world.as_ref().ok_or_else(no_world)?;
         let found = usize::try_from(player)
             .ok()
             .and_then(|p| self.actions.get(p));
@@ -248,7 +247,7 @@ impl Tick {
         numbers: &[f64],
         budget: &mut Budget,
     ) -> Result<Vec<u8>, Error> {
-        let world = self.world.as_ref().ok_or_else(no_world)?;
+        let world = &self.world;
         if numbers.iter().any(|v| v.is_nan()) {
             return Err(Error::NotANumber);
         }
@@ -279,7 +278,7 @@ impl Tick {
         name: &str,
         budget: &mut Budget,
     ) -> Result<Vec<u8>, Error> {
-        let world = self.world.as_mut().ok_or_else(no_world)?;
+        let world = &mut self.world;
         let play = self
             .play
             .ok_or_else(|| Error::Gameplay("the game has no attributes, tags or effects".into()))?;
@@ -307,13 +306,16 @@ mod tests {
     use kepler_sdk::abi::Entry;
 
     use super::{Access, Table, Tick, Values};
-    use crate::{Error, ITEM_COST, MAX_BYTES, Script, SystemHost, call::Budget};
+    use crate::{
+        Error, ITEM_COST, MAX_BYTES, Script, SystemHost,
+        call::{Budget, Call},
+    };
 
     fn tick(world: World, parts: Vec<(Access, bool)>) -> Tick {
         Tick {
             parts,
             actions: vec![],
-            world: Some(world),
+            world,
             space: None,
             play: None,
         }
@@ -328,7 +330,7 @@ mod tests {
             tick.spawn(&mut budget).unwrap();
         }
         assert!(matches!(tick.spawn(&mut budget), Err(Error::TooMuch)));
-        let world = tick.world.unwrap();
+        let world = tick.world;
         assert_eq!(world.entity_count(), spawned);
     }
 
@@ -648,14 +650,17 @@ mod tests {
         assert!(matches!(tick.remove(1, 0), Err(Error::ReadOnly(_))));
         assert!(tick.despawn(bits).unwrap());
 
-        let mut empty = Tick::default();
-        crashed(empty.spawn(&mut budget), "only a system");
-        crashed(empty.despawn(bits), "only a system");
-        crashed(empty.players(), "only a system");
-        crashed(empty.action(0, "jump"), "only a system");
-        crashed(empty.has(0, bits), "only a system");
+        crashed(super::tick(&mut None).map(|_| ()), "only a system");
         crashed(super::numbers(&[0; 9]), "a part of a number");
         assert_eq!(super::numbers(&1.5_f64.to_le_bytes()).unwrap(), vec![1.5]);
+    }
+
+    /// Each calculation and task moves its call around a few times, and has no tick. A tick held
+    /// in the call made each of them slower.
+    #[test]
+    fn a_call_without_a_system_moves_few_bytes() {
+        let size = size_of::<Call>();
+        assert!(size <= 320, "a call takes {size} bytes");
     }
 
     #[test]
@@ -701,8 +706,6 @@ mod tests {
             tick.ask(Ask::Ray, 0, 0, &[1.0; 3], &mut budget),
             Err(Error::TooMuch)
         ));
-        let mut empty = Tick::default();
-        crashed_without_world(empty.ask(Ask::Ray, 0, 0, &[], &mut budget));
     }
 
     #[test]
@@ -742,18 +745,12 @@ mod tests {
             tick.gameplay(Gameplay::Grant, 0, "", &mut budget).unwrap(),
             [1]
         );
-        assert_eq!(tick.world.as_ref().unwrap().entity_count(), 1);
+        assert_eq!(tick.world.entity_count(), 1);
         budget.pay(MAX_BYTES - 3 * ITEM_COST - 4 - 2).unwrap();
         assert!(matches!(
             tick.gameplay(Gameplay::Attribute, 4, "abc", &mut budget),
             Err(Error::TooMuch)
         ));
-        let mut empty = Tick::default();
-        crashed_without_world(empty.gameplay(Gameplay::Tag, 0, "", &mut budget));
-    }
-
-    fn crashed_without_world<T>(result: Result<T, Error>) {
-        assert!(matches!(result, Err(Error::Crashed(why)) if why.contains("only a system")));
     }
 
     #[test]
