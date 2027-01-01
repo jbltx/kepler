@@ -1,0 +1,17 @@
+# What a player sends to walk the unit it drives. An action that it doesn't send is 0, and both at
+# 0 stop the unit.
+kind: InputAction
+name: WalkForward
+# Ahead from -1 to 1: -1 walks back.
+valueType: Axis1D
+---
+kind: InputAction
+name: WalkRight
+# To the right from -1 to 1: -1 walks to the left.
+valueType: Axis1D
+---
+kind: InputActionSet
+name: Walking
+actions:
+  - WalkForward
+  - WalkRight
