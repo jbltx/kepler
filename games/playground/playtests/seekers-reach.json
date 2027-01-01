@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "observe": "start" },
+    { "advance": 1.0 },
+    { "observe": "rolling" },
+    { "advance": 4.0 },
+    { "observe": "reached" }
+  ]
+}

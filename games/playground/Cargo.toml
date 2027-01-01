@@ -1,0 +1,27 @@
+[package]
+name = "kepler-playground"
+description = "The tests of the playground, a neutral project that plays with no Rust of its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[dev-dependencies]
+kepler-block-seek = { path = "blocks/seek/systems/seek" }
+kepler-cook = { workspace = true }
+kepler-physics = { workspace = true }
+kepler-project = { workspace = true }
+kepler-protocol = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-runtime = { path = "../../crates/sim/runtime" }
+kepler-script = { workspace = true, features = ["wasm"] }
+kepler-ui = { workspace = true }
+serde_json = { workspace = true }
