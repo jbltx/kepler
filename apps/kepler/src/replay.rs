@@ -145,6 +145,9 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
             Arg::Long("documents") if content.len() < if diffs { 2 } else { 1 } => {
                 content.push(("--documents", args.value()?.into()));
             }
+            Arg::Long("project") if content.len() < if diffs { 2 } else { 1 } => {
+                content.push(("--project", args.value()?.into()));
+            }
             Arg::Long("scene") if branches => scene = Some(PathBuf::from(args.value()?)),
             Arg::Long("steps") if branches => steps = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") if branches => out = Some(PathBuf::from(args.value()?)),

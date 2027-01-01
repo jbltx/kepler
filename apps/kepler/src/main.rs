@@ -10,6 +10,7 @@ mod live;
 mod mcp;
 mod play;
 mod player;
+mod project;
 mod relay;
 mod replay;
 mod seat;

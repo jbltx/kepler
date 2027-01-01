@@ -9,6 +9,7 @@ use kepler_replay::{Game, Header, Recorder, ugas::Ugas, why::Explain};
 use kepler_ugas::TagId;
 
 use crate::play::{self, Failure, Line, Played, Script, read_json, run_steps, wrong};
+use crate::project::{Folder, Run};
 use crate::replay;
 
 /// How the commands run on one game.
@@ -19,7 +20,7 @@ pub struct Connected {
     pub replay: fn(&replay::Command) -> Result<replay::Answer, Failure>,
 }
 
-const GAMES: [Connected; 2] = [
+const GAMES: [Connected; 3] = [
     Connected {
         name: Ugas::NAME,
         play: play::play::<Script>,
@@ -30,13 +31,20 @@ const GAMES: [Connected; 2] = [
         play: play::play::<Documents>,
         replay: replay::run_on::<Documents>,
     },
+    Connected {
+        name: Run::NAME,
+        play: play::play::<Folder>,
+        replay: replay::run_on::<Folder>,
+    },
 ];
 
 /// The game with this name.
 pub fn find(name: &str) -> Result<&'static Connected, String> {
     let game = GAMES.iter().find(|game| game.name == name);
     game.ok_or_else(|| {
-        let names = GAMES.map(|game| format!("`{}`", game.name)).join(" and ");
+        let names = GAMES.map(|game| format!("`{}`", game.name));
+        let (last, first) = names.split_last().expect("there are games");
+        let names = format!("{} and {last}", first.join(", "));
         format!("this program doesn't know the game `{name}`, only {names}")
     })
 }

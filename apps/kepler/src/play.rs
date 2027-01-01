@@ -19,15 +19,23 @@ use crate::{
     live,
 };
 
-const USAGE: &str =
-    "usage: kepler play --script <file> [--game arena [--documents <folder>]] [--out <file>]
+const USAGE: &str = "usage: kepler play <project> --script <file> [--out <file>]
+       kepler play --script <file> [--game arena [--documents <folder>]] [--out <file>]
        kepler play arena --hub [--bind <ip>] [--port <port>] [--page <folder>] [--ticks <n>]
                                [--out <file>] [--project <folder>]
                                [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]
        kepler play --join <url> --cert-hash <hash> [--as <character>] [--hashes <file>]
                    [--documents <folder>]
 
-Runs the steps of a script and records them. A script is JSON:
+Runs the steps of a script and records them.
+
+  <project>      a project folder, with its project.toml: the runtime runs its documents and
+                 the systems of its blocks. The script is a playtest: `set` gives input actions
+                 of a player their values until a later `set`, such as
+                 {\"set\": {\"Push\": 1}, \"player\": 0}; `advance` takes seconds; `observe`
+                 prints the tick. `kepler replay check <replay> --project <project>` checks it
+
+Without a project, a script is JSON:
 
   {\"seed\": 7,
    \"scene\": {\"effects\": [...], \"controllers\": [...],
@@ -225,7 +233,17 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     {
         return Err(wrong(format!("--{name} belongs to --join")));
     }
-    let game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
+    let mut game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
+    // A folder with a project.toml is any project: the runtime runs it.
+    if !hub && crate::project::is_project(Path::new(&game)) {
+        if documents.is_some() {
+            return Err(wrong(
+                "a project brings its own documents: leave out --documents",
+            ));
+        }
+        documents = Some(PathBuf::from(&game));
+        game = crate::project::Run::NAME.to_owned();
+    }
     if hub {
         if game != kepler_arena::Arena::NAME {
             return Err(wrong("only arena runs live with --hub"));

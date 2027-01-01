@@ -275,7 +275,7 @@ fn help_and_wrong_arguments() {
         ),
         (
             &["play", "--script", &missing, "--game", "chess"],
-            "this program doesn't know the game `chess`, only `scene` and `arena`",
+            "this program doesn't know the game `chess`, only `scene`, `arena` and `kepler-runtime`",
         ),
         (
             &["play", "--script", &missing, "--documents", "."],
