@@ -5,7 +5,9 @@ use crate::{
     figure::{self, Character, Characters},
     file,
     follow::{self, Follow},
-    hashes, marks,
+    hashes,
+    look::Look,
+    marks,
     orbit::Orbit,
     picture, remap, scene, script, window,
 };
@@ -55,8 +57,8 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
   --reset-keys          gives arena the keys of its documents again
   --controls            prints arena's controls menu, with the keys of the last run
   --no-post             draws without post effects, which games/arena/render/post.toml lists
-  --preset <name>       without a window: draws with this preset of
-                        games/arena/render/presets.toml, and its settings menu open
+  --preset <name>       without a window: draws with this preset of the game's
+                        presets, and its settings menu open
   --bench               measures a frame of arena with each post effect, and fails if one takes
                         longer than its budget
   --join <url>          joins the arena that a server runs, such as `kepler serve-game`, at an
@@ -375,16 +377,18 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
         None => crate::project::open(folder, PROJECT_SEED)?,
     };
     let controls = crate::drive::Drive::new(show.project());
+    let look = Look::read(folder, &show.project().presentation)?;
     let Some(frames) = options.frames else {
-        return window::play_project(show, controls, screens, table, !options.no_post);
+        return window::play_project(show, controls, screens, table, (look, !options.no_post));
     };
     let presses = options.script.as_deref().map(script::read).transpose()?;
     let gpu = pollster::block_on(Gpu::new())?;
     let out = picture::Out {
+        look: &look,
         screenshot: options.screenshot.as_deref(),
         replay: None,
         post: !options.no_post,
-        preset: None,
+        preset: options.preset.as_deref(),
     };
     let presses = presses.unwrap_or_default();
     picture::play(&gpu, show, controls, &presses, frames, out, screens)
@@ -439,7 +443,9 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let presses = options.script.as_deref().map(script::read).transpose()?;
     let presses = presses.unwrap_or_default();
     let gpu = pollster::block_on(Gpu::new())?;
+    let look = crate::arena::look();
     let mut out = picture::Out {
+        look: &look,
         screenshot: options.screenshot.as_deref(),
         replay: None,
         post: !options.no_post,

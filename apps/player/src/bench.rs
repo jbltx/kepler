@@ -4,10 +4,9 @@
 
 use crate::{
     Result,
-    arena::ArenaShow,
+    arena::{ArenaShow, look as sample_look},
     figure::Characters,
     follow::Follow,
-    look,
     player::{Picture, Player},
     show::Controls,
     window,
@@ -43,14 +42,15 @@ pub struct Case {
 /// # Errors
 /// If `post.toml` or a stage is wrong, or a stage has no budget.
 pub fn cases() -> Result<Vec<Case>> {
-    let stages = look::stages();
+    let look = sample_look();
+    let stages = look.stages();
     let mut cases = vec![Case {
         name: "scene".into(),
         passes: None,
         budget: None,
     }];
     let mut total = 0.0;
-    for (name, given) in Stages::list(look::config())? {
+    for (name, given) in Stages::list(look.config())? {
         let mut passes = Passes::default();
         stages.add(&mut passes, &name, &given)?;
         let budget = f64::from(stages.budget(&name)?);
@@ -63,7 +63,7 @@ pub fn cases() -> Result<Vec<Case>> {
     }
     cases.push(Case {
         name: "all".into(),
-        passes: Some(look::passes()?),
+        passes: Some(look.passes()?),
         budget: Some(total),
     });
     Ok(cases)

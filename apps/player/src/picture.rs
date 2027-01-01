@@ -3,6 +3,7 @@
 use crate::{
     Result, file,
     hud::{self, Hud},
+    look::Look,
     player::Player,
     script::Press,
     settings::{PLATFORM, Settings},
@@ -23,13 +24,15 @@ const SIZE: [u32; 2] = [1920, 1080];
 const SCALE: f32 = 1.5;
 
 /// Where a run without a window writes what it made.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Out<'a> {
+    /// How the game looks: its post effects and presets.
+    pub look: &'a Look,
     pub screenshot: Option<&'a Path>,
     pub replay: Option<&'a Path>,
     /// Whether the frames have post effects.
     pub post: bool,
-    /// A preset of arena to draw with, and its settings menu open.
+    /// A preset of the game to draw with, and its settings menu open.
     pub preset: Option<&'a str>,
 }
 
@@ -45,19 +48,7 @@ pub fn play<S: Show>(
 ) -> Result {
     let canvas = Canvas::new(gpu, SIZE);
     let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
-    let mut settings = match out.preset {
-        Some(name) => {
-            let mut settings = Settings::new(PLATFORM)?;
-            settings.pick(name)?;
-            settings.open = true;
-            settings.apply(&mut renderer, gpu, out.post);
-            Some(settings)
-        }
-        None => {
-            crate::look::set(&mut renderer, gpu, out.post);
-            None
-        }
-    };
+    let settings = settings(&out, &screens, &mut renderer, gpu)?;
     let mut hud = Hud::new(gpu, Canvas::FORMAT, screens);
     let mut player = Player::new(show);
     window::arrive(&player, &mut controls);
@@ -93,9 +84,7 @@ pub fn play<S: Show>(
             occluders: things,
         };
         let mut values = player.values();
-        if let Some(settings) = &mut settings {
-            settings.show(&mut values);
-        }
+        settings.show(&mut values);
         hud.draw(gpu, &frame, &world, &values, SCALE);
         gpu.wait()?;
         draws.push(start.elapsed());
@@ -114,6 +103,24 @@ pub fn play<S: Show>(
         file::save(path, &player.replay()?)?;
     }
     Ok(())
+}
+
+/// The game's settings, applied to `renderer`: the preset `out` names, with its menu open, or
+/// else the game's default preset for this platform, as its first run in a window. A game
+/// without presets keeps the renderer's plain defaults.
+fn settings(
+    out: &Out<'_>,
+    screens: &[Screen],
+    renderer: &mut Renderer,
+    gpu: &Gpu,
+) -> Result<Settings> {
+    let mut settings = Settings::new(out.look.clone(), PLATFORM)?.with_menu(screens);
+    if let Some(name) = out.preset {
+        settings.pick(name)?;
+        settings.open = true;
+    }
+    settings.apply(renderer, gpu, out.post);
+    Ok(settings)
 }
 
 /// `times` has at least one.
@@ -158,8 +165,10 @@ mod tests {
             down: true,
         }];
         // As the window has it, and with a preset and its menu.
+        let look = crate::arena::look();
         for preset in [None, Some("low")] {
             let out = Out {
+                look: &look,
                 screenshot: Some(&screenshot),
                 replay: Some(&replay),
                 post: true,
@@ -172,15 +181,52 @@ mod tests {
             assert!(std::fs::metadata(&replay).unwrap().len() > 0);
         }
         let wrong = Out {
+            look: &look,
+            screenshot: None,
+            replay: None,
+            post: false,
             preset: Some("ultra"),
-            ..Out::default()
         };
         let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
         let why = play(&Gpu::noop(), show, follow, &[], 1, wrong, vec![]).unwrap_err();
         assert!(
-            why.to_string().starts_with("ultra isn't a preset of arena"),
+            why.to_string().starts_with("ultra isn't a preset on"),
             "{why}"
         );
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Without `--preset`, frames draw with the game's default preset, as its first run in a
+    /// window does, with the menu closed. Before, they drew with the renderer's plain defaults.
+    #[test]
+    fn without_a_preset_frames_draw_with_the_default_one() {
+        let gpu = Gpu::noop();
+        let look = Look::from_files(&[
+            ("post.toml", "[[stage]]\nuse = \"tone_map\"\n"),
+            (
+                "presets.toml",
+                "[preset.fine]\nsamples = 4\nshadow_views = 20\nshadow_pages = 1\n",
+            ),
+        ]);
+        let out = |look| Out {
+            look,
+            screenshot: None,
+            replay: None,
+            post: true,
+            preset: None,
+        };
+        let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+        let plain = (renderer.samples(), renderer.shadow_budget().views);
+        let picked = settings(&out(&look), &[], &mut renderer, &gpu).unwrap();
+        assert_eq!((picked.preset(), picked.open), (Some("fine"), false));
+        let shown = (renderer.samples(), renderer.shadow_budget().views);
+        assert_eq!(shown, (4, 20));
+        // A game without presets keeps the plain defaults.
+        let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+        let picked = settings(&out(&Look::plain()), &[], &mut renderer, &gpu).unwrap();
+        assert_eq!(picked.preset(), None);
+        let shown = (renderer.samples(), renderer.shadow_budget().views);
+        assert_eq!(shown, plain);
+        assert!(!renderer.has_post());
     }
 }
