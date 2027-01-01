@@ -1,6 +1,6 @@
-//! What a block system reads and does through UGAS (decision 0013): attributes, tags and effects by
-//! name. Everything goes through the UGAS runtime, as a region's effects do, so prediction, cues and
-//! replays see it as any other effect.
+//! What a block system reads and does through UGAS (decision 0013): attributes, tags, effects and
+//! abilities by name. Everything goes through the UGAS runtime, as a region's effects do, so
+//! prediction, cues and replays see it as any other effect or activation.
 
 use std::collections::BTreeSet;
 
@@ -8,8 +8,8 @@ use kepler_ecs::{Entity, World};
 use kepler_script::{Error, Gameplay};
 use kepler_ugas::content::{Definitions, Duration, EffectDef, Tag};
 use kepler_ugas::{
-    AttributeId, EffectId, EffectSpec, Handle, Rejected, TagId, apply_from_world, content_of,
-    remove, view,
+    AbilityId, AttributeId, EffectId, EffectSpec, Handle, NotActivated, Rejected, TagId,
+    activate_by_name, apply_from_world, content_of, remove, view,
 };
 
 /// The name of the effect that grants one tag for a system. The space keeps it apart from the
@@ -96,6 +96,28 @@ fn take_back(world: &mut World, entity: Entity, effect: EffectId, all: bool) -> 
     Ok(gone)
 }
 
+/// Tries an ability of `entity` on a target, both written in `name` as [`Gameplay::Activate`] says.
+/// Whether it started. A check of UGAS that fails is only a `false`, as for a player's input.
+fn try_ability(world: &mut World, entity: Entity, name: &str) -> Result<bool, Error> {
+    let bad = || Error::Gameplay(format!("`{name}` isn't a target and an ability"));
+    let (digits, ability) = name.split_once(' ').ok_or_else(bad)?;
+    let target = Entity::from_bits(digits.parse().map_err(|_| bad())?);
+    let id = AbilityId::of(ability);
+    if content_of(world).ability(id).is_none() {
+        return Err(Error::NoAbility(ability.to_owned()));
+    }
+    if view(world, entity).is_none() {
+        return Err(no_controller(entity));
+    }
+    match activate_by_name(world, entity, id, Some(target)) {
+        Ok(_) => Ok(true),
+        Err(NotActivated::Rejected(Rejected::Overflow(overflow))) => {
+            Err(Error::Gameplay(overflow.to_string()))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
 /// The [`kepler_script::Play`] of the runtime.
 pub(crate) fn answer(
     world: &mut World,
@@ -149,9 +171,110 @@ pub(crate) fn answer(
             Ok(one(take_back(world, entity, id, false)? == 1))
         }
         Gameplay::RemoveHandle => remove_one(world, entity, name),
+        Gameplay::Activate => Ok(one(try_ability(world, entity, name)?)),
         // The runtime answers these from its scenes, before it asks here.
         Gameplay::LeaveRegions | Gameplay::KeepOut | Gameplay::LetIn => {
             Err(Error::Gameplay("the game has no regions".into()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use kepler_ecs::World;
+    use kepler_script::{Error, Gameplay};
+    use kepler_ugas::content::{AbilityDef, AbilityGrant, Content, ControllerDef, Definitions};
+    use kepler_ugas::{AbilityId, ControllerId, add_controller, install};
+
+    use super::answer;
+
+    /// An owner with `Strike`, and a target. `Strike` does nothing, and nothing holds it back.
+    fn world() -> (World, u64, u64) {
+        let definitions = Definitions {
+            abilities: vec![AbilityDef {
+                name: "Strike".into(),
+                ..AbilityDef::default()
+            }],
+            controllers: vec![ControllerDef {
+                name: "Thing".into(),
+                abilities: vec![AbilityGrant::new(AbilityId::of("Strike"))],
+                ..ControllerDef::default()
+            }],
+            ..Definitions::default()
+        };
+        let mut world = World::new();
+        install(&mut world, Arc::new(Content::new(definitions).unwrap()));
+        let [owner, target] = [1, 2].map(|seed| {
+            let entity = world.spawn();
+            add_controller(&mut world, entity, ControllerId::of("Thing"), seed).unwrap();
+            entity
+        });
+        (world, owner.to_bits(), target.to_bits())
+    }
+
+    fn try_ability(world: &mut World, owner: u64, name: &str) -> Result<Vec<u8>, Error> {
+        let owner = kepler_ecs::Entity::from_bits(owner);
+        answer(world, Gameplay::Activate, owner, name)
+    }
+
+    #[test]
+    fn an_ability_starts_on_its_target() {
+        let (mut world, owner, target) = world();
+        let started = try_ability(&mut world, owner, &format!("{target} Strike"));
+        assert_eq!(started.unwrap(), [1]);
+    }
+
+    #[test]
+    fn an_ability_that_the_game_lacks_is_an_error() {
+        let (mut world, owner, target) = world();
+        let failed = try_ability(&mut world, owner, &format!("{target} Nothing"));
+        assert!(matches!(failed, Err(Error::NoAbility(name)) if name == "Nothing"));
+    }
+
+    #[test]
+    fn an_owner_without_a_controller_is_an_error() {
+        let (mut world, _, target) = world();
+        let nobody = world.spawn().to_bits();
+        let failed = try_ability(&mut world, nobody, &format!("{target} Strike"));
+        assert!(matches!(failed, Err(Error::NoController(_))), "{failed:?}");
+    }
+
+    #[test]
+    fn a_name_without_a_target_is_an_error() {
+        let (mut world, owner, _) = world();
+        for name in ["Strike", "x Strike"] {
+            let failed = try_ability(&mut world, owner, name);
+            assert!(
+                matches!(failed, Err(Error::Gameplay(_))),
+                "{name}: {failed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_owner_without_the_ability_does_not_start_it() {
+        let definitions = Definitions {
+            abilities: vec![AbilityDef {
+                name: "Strike".into(),
+                ..AbilityDef::default()
+            }],
+            controllers: vec![ControllerDef {
+                name: "Bare".into(),
+                ..ControllerDef::default()
+            }],
+            ..Definitions::default()
+        };
+        let mut world = World::new();
+        install(&mut world, Arc::new(Content::new(definitions).unwrap()));
+        let owner = world.spawn();
+        add_controller(&mut world, owner, ControllerId::of("Bare"), 1).unwrap();
+        let started = try_ability(
+            &mut world,
+            owner.to_bits(),
+            &format!("{} Strike", owner.to_bits()),
+        );
+        assert_eq!(started.unwrap(), [0]);
     }
 }

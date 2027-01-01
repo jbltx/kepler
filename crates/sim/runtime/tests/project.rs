@@ -263,7 +263,10 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cook = Cook::new(folder("build"), Store::new(folder("store")));
     let manifest = source().join("blocks/drift/systems/drift/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
-    assert_eq!(cooked.names, ["Drift", "Score", "Shun", "Twice", "Warm"]);
+    assert_eq!(
+        cooked.names,
+        ["Drift", "Score", "Shun", "Strike", "Twice", "Warm"]
+    );
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
     let wasm = |project: &Project| {
@@ -304,6 +307,56 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
         assert_eq!(view.effects().count(), 1, "{system}");
         assert_eq!(hashes, run(&mut start(&warming(system))), "{system}");
     }
+
+    // The example of #1001: `Strike` tries an ability with a range and a cooldown.
+    let mut struck = wasm(&striking());
+    let hashes = strike(&mut struck);
+    assert!(struck.take_failures().is_empty());
+    assert_eq!(struck_speeds(&struck), [2.0, 2.0, 1.0]);
+    assert_eq!(hashes, strike(&mut start(&striking())));
+}
+
+/// The project of `tests/strike`, with `Strike` of the drift block as its only system.
+fn striking() -> Project {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/strike");
+    let mut project =
+        kepler_project::load(&folder).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let mut drift = loaded().blocks;
+    drift[0].systems = vec!["Strike".into()];
+    project.blocks = drift;
+    project.tick = vec![kepler_project::SystemRef {
+        block: "drift".into(),
+        system: "Strike".into(),
+    }];
+    project.order.push(Step::System(0));
+    project
+}
+
+/// Ticks, and the hash after each tick.
+fn strike(runtime: &mut Runtime) -> Vec<u64> {
+    (0..40)
+        .map(|_| {
+            runtime.tick().unwrap();
+            runtime.world().hash().unwrap()
+        })
+        .collect()
+}
+
+fn struck_speeds(runtime: &Runtime) -> [f64; 3] {
+    ["near", "dummy", "far"].map(|instance| speed(runtime, instance))
+}
+
+/// `near` strikes `dummy` at the first tick, and the system warms `near` for it. Its cooldown holds
+/// back each later try. `far` is out of range of both, and `dummy` has no `Strike`.
+#[test]
+fn a_system_tries_an_ability_and_sees_it_start_once() {
+    let mut runtime = start(&striking());
+    runtime.tick().unwrap();
+    assert!(runtime.take_failures().is_empty());
+    assert_eq!(struck_speeds(&runtime), [2.0, 2.0, 1.0]);
+    strike(&mut runtime);
+    assert!(runtime.take_failures().is_empty());
+    assert_eq!(struck_speeds(&runtime), [2.0, 2.0, 1.0]);
 }
 
 /// The project with `system` of the drift block after `Drift`.

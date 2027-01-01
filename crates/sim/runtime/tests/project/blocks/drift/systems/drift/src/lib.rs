@@ -3,19 +3,22 @@
 //! the offset reaches a goal, for the tests of a session's outcome and resets. `Warm` applies an
 //! effect by a threshold, for the test of UGAS in wasm. `Twice` applies it twice and removes one by
 //! its handle. `Shun` takes a warmed body out of the regions and keeps it out, for the test of
-//! regions in wasm.
+//! regions in wasm. `Strike` tries an ability of each body on the others, for the test of abilities
+//! in wasm.
 
 #![no_std]
 
 mod drift;
 mod score;
 mod shun;
+mod strike;
 mod twice;
 mod warm;
 
 use drift::Drift;
 use score::Score;
 use shun::Shun;
+use strike::Strike;
 use twice::Twice;
 use warm::Warm;
 
@@ -25,4 +28,5 @@ kepler_sdk::script! {
     system "Warm" = Warm;
     system "Shun" = Shun;
     system "Twice" = Twice;
+    system "Strike" = Strike;
 }

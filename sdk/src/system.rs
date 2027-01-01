@@ -290,7 +290,7 @@ impl Tick<'_> {
     }
 }
 
-/// Attributes, tags and effects (UGAS). A system needs to declare nothing for these: it goes through
+/// Attributes, tags, effects and abilities (UGAS). A system needs to declare nothing for these: it goes through
 /// the UGAS runtime, as a region does, and never writes UGAS parts itself. A name that the game
 /// lacks, or an entity without a controller, is an error.
 impl Tick<'_> {
@@ -362,6 +362,16 @@ impl Tick<'_> {
     /// Takes back the earliest [`Tick::grant_tag`] of a tag. `false` if there was none.
     pub fn revoke_tag(&mut self, entity: Entity, tag: &str) -> bool {
         self.host.gameplay(Gameplay::Revoke, entity, tag) == [1]
+    }
+
+    /// Tries an ability that `entity` was granted, by its name, on `target`, as a player's input
+    /// would: it pays the cost, starts the cooldown and runs up to its first wait. `true` if it
+    /// started. `false` if a check of UGAS refused it, such as a cooldown, a tag, a cost it can't
+    /// pay, a target out of range, or an entity without the ability. An ability that the game
+    /// lacks is an error.
+    pub fn try_ability(&mut self, entity: Entity, ability: &str, target: Entity) -> bool {
+        let name = alloc::format!("{target} {ability}");
+        self.host.gameplay(Gameplay::Activate, entity, &name) == [1]
     }
 }
 

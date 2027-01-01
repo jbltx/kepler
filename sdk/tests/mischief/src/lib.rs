@@ -567,6 +567,8 @@ impl kepler_sdk::System for SystemPlays {
         answers.push(yes(tick.keep_out_of_regions(5, true)));
         answers.push(yes(tick.keep_out_of_regions(5, false)));
         answers.push(yes(tick.keep_out_of_regions(6, false)));
+        answers.push(yes(tick.try_ability(5, "Strike", 6)));
+        answers.push(yes(tick.try_ability(5, "Strike", 7)));
         tick.set_resource("played.answers", &answers);
     }
 }
