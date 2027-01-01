@@ -2,7 +2,11 @@
 //! bodies are drawn where physics has them, its screens read the runtime's resources by their own
 //! names, and the session says how often the world started again and how it ended.
 
+use crate::figure::Posed;
+use crate::presented::{Models, Table};
 use crate::show::{Seen, Show};
+use kepler_anim::{Animator, Ik};
+use kepler_audio::{Cue, Kind};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
@@ -27,6 +31,10 @@ const MOVING: [u8; 3] = [69, 123, 157];
 const FOCUS: [u8; 3] = [231, 111, 81];
 /// The radius of the mark of a followed placement that has no body, in metres.
 const MARK: f32 = 0.25;
+/// The sign of an animation state for a body that moves faster than [`MOVING_SPEED`].
+const MOVING_SIGN: &str = "moving";
+/// In metres in a second. Slower is resting: a body on the floor never quite stops.
+const MOVING_SPEED: f32 = 0.1;
 
 /// The runtime of a project, with the actions that each player holds. The runtime forgets the
 /// actions after each tick, so a playtest sends the held ones again at each tick (`kepler play`).
@@ -88,6 +96,15 @@ pub struct ProjectShow {
     seed: u64,
     /// The resources that the project's systems declare, whose first value a screen can name.
     resources: Vec<String>,
+    /// What draws each figure of the figure map. `None` draws each body as its shape.
+    models: Option<Models>,
+    /// The clip of each entity that a model draws.
+    animators: BTreeMap<Entity, Animator>,
+    /// The cues since the last [`heard`](Show::heard).
+    heard: Vec<Cue>,
+    /// The events of UGAS at the last [`see`](Show::see). UGAS keeps the events of the last
+    /// moment into the next tick, and a cue is heard once.
+    events: Vec<kepler_ugas::Event>,
 }
 
 impl ProjectShow {
@@ -102,7 +119,115 @@ impl ProjectShow {
             scripts,
             seed,
             resources,
+            models: None,
+            animators: BTreeMap::new(),
+            heard: vec![],
+            events: vec![],
         })
+    }
+
+    /// Draws the figures of the figure map with `models`.
+    #[must_use]
+    pub fn with_models(self, models: Models) -> Self {
+        Self {
+            models: Some(models),
+            ..self
+        }
+    }
+
+    /// The controller of the placement `instance`, if a scene places it.
+    fn controller(&self, instance: &str) -> Option<&str> {
+        (self.project.game.scenes.iter())
+            .flat_map(|scene| &scene.placements)
+            .find(|p| p.instance.as_deref() == Some(instance))
+            .map(|p| p.controller.as_str())
+    }
+
+    /// The tags of the figure map that `entity` holds now, or one below them, as UGAS counts them.
+    fn tags(&self, runtime: &Runtime, entity: Entity) -> Vec<String> {
+        let Some(view) = kepler_ugas::view(runtime.world(), entity) else {
+            return vec![];
+        };
+        (self.project.figures.iter())
+            .filter_map(|figure| match &figure.draws {
+                kepler_project::Drawn::Tag(tag) => Some(tag),
+                _ => None,
+            })
+            .filter(|tag| view.all_tag_count(kepler_ugas::TagId::of(tag)) > 0)
+            .cloned()
+            .collect()
+    }
+
+    /// The model that draws an entity in its clip of this tick, if a figure draws it by its
+    /// instance, its controller or one of its `tags`. A body that moves shows the sign `moving`
+    /// to the animation states.
+    fn posed(
+        &mut self,
+        entity: Entity,
+        named: Named<'_>,
+        tags: &[String],
+        speed: f32,
+        tick: u64,
+    ) -> Option<Posed> {
+        let models = self.models.as_ref()?;
+        let figures = &self.project.figures;
+        let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+        let (instance, controller) = match named {
+            Named::Instance(instance) => (Some(instance), self.controller(instance)),
+            Named::Controller(controller) => (None, Some(controller)),
+        };
+        let figure = kepler_project::figure_of(figures, instance, controller, &tags)?;
+        let at = figures.iter().position(|f| std::ptr::eq(f, figure))?;
+        let character = models.characters.get(at)?.clone();
+        let signs: &[&str] = if speed > MOVING_SPEED {
+            &[MOVING_SIGN]
+        } else {
+            &[]
+        };
+        let doing = character.clips.states().of(signs);
+        let animator = self
+            .animators
+            .entry(entity)
+            .or_insert_with(|| Animator::new(doing, tick));
+        let doing = animator.after(doing, &character.model, &character.clips, tick);
+        animator.update(doing, tick);
+        Some(Posed {
+            animator: *animator,
+            tick,
+            scale: figure.scale,
+            offset: Vec3::ZERO,
+            ik: Ik::default(),
+            character,
+        })
+    }
+
+    /// Takes in the cues of UGAS since the last call, each heard from its target.
+    fn listen(&mut self, runtime: &Runtime) {
+        let world = runtime.world();
+        let events = world.resource::<kepler_ugas::Events>().as_slice().to_vec();
+        let content = kepler_ugas::content_of(world);
+        for event in &events {
+            let kepler_ugas::EventKind::Cue { kind, tag } = event.kind else {
+                continue;
+            };
+            if self.events.contains(event) {
+                continue;
+            }
+            let Some(effect) = content.effect(event.effect) else {
+                continue;
+            };
+            let Some(tag) = effect.cues.iter().find(|cue| cue.id() == tag) else {
+                continue;
+            };
+            let kind = match kind {
+                kepler_ugas::CueKind::Execute => Kind::Execute,
+                kepler_ugas::CueKind::Add => Kind::Add,
+                kepler_ugas::CueKind::Remove => Kind::Remove,
+            };
+            self.heard
+                .push(Cue::new(tag.name(), &effect.name, kind).from(event.target.to_bits()));
+        }
+        self.events = events;
     }
 
     /// The numbers and flags that the project's screens may name: each resource that a system
@@ -180,24 +305,76 @@ impl ProjectShow {
             .iter()
             .flat_map(|scene| &scene.placements)
             .find(|p| p.instance.as_deref() == Some(instance))?;
-        let anchors = runtime.world().read::<Anchor>();
-        let [x, y, z] = anchors
-            .get(entity)
-            .map(|anchor| anchor.position)
-            .or(placement.position)?;
-        let rotation = placement
-            .rotation
-            .map_or(Quat::IDENTITY, |[x, y, z, w]| Quat {
-                x: small(x),
-                y: small(y),
-                z: small(z),
-                w: small(w),
-            });
-        Some(Transform {
-            position: Vec3::new(small(x), small(y), small(z)),
-            rotation,
-        })
+        place(runtime, entity, placement.position, placement.rotation)
     }
+
+    /// The entity of each placement of the scenes, in their order, or `None` for one the show
+    /// can't find.
+    ///
+    /// `Runtime::entity` finds only a named placement. The runtime makes the controllers of the
+    /// placements first, in this order (UGAS §18.3), so the one born `i + 1` (UGAS §17.2's
+    /// creation order) belongs to placement `i`. Those without a name are found so, among the
+    /// entities with an anchor: only they can be drawn. Should a named placement not fit that
+    /// order, those without a name stay unfound.
+    fn entities(&self, runtime: &Runtime) -> Vec<Option<Entity>> {
+        let world = runtime.world();
+        let born = |entity| kepler_ugas::view(world, entity).map(|view| view.born());
+        let placements: Vec<_> = (self.project.game.scenes.iter())
+            .flat_map(|scene| &scene.placements)
+            .collect();
+        let named: Vec<Option<Entity>> = placements
+            .iter()
+            .map(|p| runtime.entity(p.instance.as_deref()?))
+            .collect();
+        let fits = (named.iter().zip(1..))
+            .all(|(entity, rank)| entity.is_none_or(|entity| born(entity) == Some(rank)));
+        let anchored: BTreeMap<u64, Entity> = if fits {
+            (world.read::<Anchor>().iter())
+                .filter_map(|(entity, _)| Some((born(entity)?, entity)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        (placements.iter().zip(named).zip(1..))
+            .map(|((p, entity), rank)| match p.instance {
+                Some(_) => entity,
+                None => anchored.get(&rank).copied(),
+            })
+            .collect()
+    }
+}
+
+/// How the figure map may know an entity, besides its tags.
+#[derive(Clone, Copy)]
+enum Named<'a> {
+    /// A named placement: by its instance, else by its controller.
+    Instance(&'a str),
+    /// A placement without a name: by its controller only.
+    Controller(&'a str),
+}
+
+/// Where an entity is: its anchor, else the position of its placement, turned as placed.
+fn place(
+    runtime: &Runtime,
+    entity: Entity,
+    position: Option<[f64; 3]>,
+    rotation: Option<[f64; 4]>,
+) -> Option<Transform> {
+    let anchors = runtime.world().read::<Anchor>();
+    let [x, y, z] = anchors
+        .get(entity)
+        .map(|anchor| anchor.position)
+        .or(position)?;
+    let rotation = rotation.map_or(Quat::IDENTITY, |[x, y, z, w]| Quat {
+        x: small(x),
+        y: small(y),
+        z: small(z),
+        w: small(w),
+    });
+    Some(Transform {
+        position: Vec3::new(small(x), small(y), small(z)),
+        rotation,
+    })
 }
 
 /// Physics is in `f32`, and so is the picture.
@@ -212,12 +389,13 @@ type Var<'a> = dyn Fn(&str) -> Option<std::ffi::OsString> + 'a;
 /// Names the folder where the player cooks, as it does for `kepler play`.
 const CACHE: &str = "KEPLER_CACHE";
 
-/// The project in `folder`, ready to show from `seed`, and its screens. Each block with systems
-/// brings its code: a wasm file, or a script crate that is cooked here.
+/// The project in `folder`, ready to show from `seed` with the models of its figure map, its
+/// screens and its sound table. Each block with systems brings its code: a wasm file, or a script
+/// crate that is cooked here.
 ///
 /// # Errors
-/// What is wrong with the project, its code or its screens.
-pub fn open(folder: &Path, seed: u64) -> Result<(ProjectShow, Vec<Screen>), String> {
+/// What is wrong with the project, its code, its models, its screens or its sounds.
+pub fn open(folder: &Path, seed: u64) -> Result<(ProjectShow, Vec<Screen>, Table), String> {
     open_with(folder, seed, &|name| std::env::var_os(name))
 }
 
@@ -226,7 +404,7 @@ fn open_with(
     folder: &Path,
     seed: u64,
     var: &Var<'_>,
-) -> Result<(ProjectShow, Vec<Screen>), String> {
+) -> Result<(ProjectShow, Vec<Screen>, Table), String> {
     let project = kepler_project::load(folder).map_err(|problems| {
         let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
         format!("{}: {}", folder.display(), lines.join("\n"))
@@ -265,13 +443,15 @@ fn open_with(
             std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         texts.push((path.to_string_lossy().into_owned(), text));
     }
-    let show = ProjectShow::new(project, scripts, seed)?;
+    let models = Models::load(&project, folder)?;
+    let table = Table::load(&project, folder)?;
+    let show = ProjectShow::new(project, scripts, seed)?.with_models(models);
     let texts: Vec<(&str, &str)> = texts
         .iter()
         .map(|(n, t)| (n.as_str(), t.as_str()))
         .collect();
     let screens = show.screens(&texts)?;
-    Ok((show, screens))
+    Ok((show, screens, table))
 }
 
 /// The module of the script crate of `manifest`, cooked in `folder`. Cargo's build folder there
@@ -326,6 +506,7 @@ impl Show for ProjectShow {
     type Game = Played;
 
     fn start(&mut self) -> Played {
+        self.forget();
         // `new` started it once with these scripts, and a start depends on nothing else.
         let scripts = (self.scripts)().expect("the scripts made the project start before");
         Played::new(
@@ -333,13 +514,27 @@ impl Show for ProjectShow {
         )
     }
 
+    fn forget(&mut self) {
+        self.animators.clear();
+        self.heard.clear();
+        self.events.clear();
+    }
+
+    fn heard(&mut self) -> Vec<Cue> {
+        std::mem::take(&mut self.heard)
+    }
+
     fn see(&mut self, runtime: &Played) -> Vec<Seen> {
         let runtime = runtime.runtime();
+        self.listen(runtime);
+        let tick = runtime.world().tick();
         let physics = runtime.world().part::<Physics>(Physics::NAME);
         let focus = self
             .focus()
-            .and_then(|instance| Some((runtime.entity(instance)?, instance)));
+            .and_then(|instance| Some((runtime.entity(instance)?, instance.to_owned())));
         let mut seen = vec![];
+        // By each body that `seen` draws: its placement and how fast it goes.
+        let mut moving = vec![];
         for body in &self.project.bodies {
             let Some(entity) = runtime.entity(&body.placement) else {
                 continue;
@@ -347,7 +542,7 @@ impl Show for ProjectShow {
             let Some(at) = physics.transform(entity) else {
                 continue;
             };
-            let is_focus = focus.is_some_and(|(focus, _)| focus == entity);
+            let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
             let color = match (is_focus, body.motion) {
                 (true, _) => FOCUS,
                 (false, Motion::Static) => STILL,
@@ -361,15 +556,53 @@ impl Show for ProjectShow {
                 material: Material::PLAIN,
                 glow: 0.0,
             };
+            let speed = physics.velocity(entity).map_or(0.0, Vec3::length);
+            moving.push((body.placement.clone(), speed));
             let mut one = Seen::thing(entity, 0, thing);
             one.is_focus = is_focus;
             seen.push(one);
         }
+        // A placement without a body is drawn where it was placed, when a figure draws it.
+        let entities = self.entities(runtime);
+        let placements: Vec<_> = (self.project.game.scenes.iter())
+            .flat_map(|scene| &scene.placements)
+            .zip(entities)
+            .filter_map(|(p, entity)| Some((entity?, p.clone())))
+            .collect();
+        for (entity, placement) in placements {
+            if seen.iter().any(|one| one.key.0 == entity) {
+                continue;
+            }
+            let Some(at) = place(runtime, entity, placement.position, placement.rotation) else {
+                continue;
+            };
+            let tags = self.tags(runtime, entity);
+            let named = match &placement.instance {
+                Some(instance) => Named::Instance(instance),
+                None => Named::Controller(&placement.controller),
+            };
+            let Some(figure) = self.posed(entity, named, &tags, 0.0, tick) else {
+                continue;
+            };
+            let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
+            let thing = Thing {
+                shape: kepler_render::Shape::Sphere { radius: MARK },
+                at,
+                color: if is_focus { FOCUS } else { STILL },
+                squares: false,
+                material: Material::PLAIN,
+                glow: 0.0,
+            };
+            let mut one = Seen::thing(entity, 0, thing);
+            one.is_focus = is_focus;
+            one.figure = Some(figure);
+            seen.push(one);
+        }
         // What the camera follows may have no body: a mark shows where it is, and the camera
         // follows the mark.
-        if let Some((entity, instance)) = focus
+        if let Some((entity, instance)) = &focus
             && !seen.iter().any(|one| one.is_focus)
-            && let Some(at) = self.placed(runtime, entity, instance)
+            && let Some(at) = self.placed(runtime, *entity, instance)
         {
             let thing = Thing {
                 shape: kepler_render::Shape::Sphere { radius: MARK },
@@ -379,9 +612,14 @@ impl Show for ProjectShow {
                 material: Material::PLAIN,
                 glow: 0.0,
             };
-            let mut one = Seen::thing(entity, 0, thing);
+            let mut one = Seen::thing(*entity, 0, thing);
             one.is_focus = true;
             seen.push(one);
+        }
+        // `seen` begins with the bodies, in the order of `moving`.
+        for (one, (placement, speed)) in seen.iter_mut().zip(moving) {
+            let tags = self.tags(runtime, one.key.0);
+            one.figure = self.posed(one.key.0, Named::Instance(&placement), &tags, speed, tick);
         }
         seen
     }
@@ -406,6 +644,23 @@ impl Show for ProjectShow {
             places.insert(entity, at.position);
         }
         places
+    }
+
+    fn emitters(&self, played: &Played) -> BTreeMap<Entity, Vec3> {
+        let mut emitters = self.places(played);
+        let runtime = played.runtime();
+        let placements = (self.project.game.scenes.iter()).flat_map(|scene| &scene.placements);
+        for (placement, entity) in placements.zip(self.entities(runtime)) {
+            let Some(entity) = entity else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = emitters.entry(entity)
+                && let Some(at) = place(runtime, entity, placement.position, placement.rotation)
+            {
+                slot.insert(at.position);
+            }
+        }
+        emitters
     }
 
     fn status(&self, runtime: &Played) -> String {
@@ -745,7 +1000,7 @@ mod tests {
             r#"{"kind": "Screen", "name": "Hud", "root": {"text": "Offset {drift.offset}"}}"#;
         std::fs::create_dir_all(project.join("ui")).unwrap();
         std::fs::write(project.join("ui/hud.json"), screen).unwrap();
-        let (mut show, screens) = open(&project, SEED).unwrap();
+        let (mut show, screens, _) = open(&project, SEED).unwrap();
         assert_eq!(screens.len(), 1);
         assert_eq!(show.project().name, "drift-field");
         let mut played = show.start();
@@ -822,6 +1077,259 @@ mod tests {
         assert_eq!(
             show.status(&runtime),
             "drift-field | tick 20 | started again 1"
+        );
+    }
+
+    /// The project in `folder`, with the native code of the test block and the models of its
+    /// figure map.
+    fn show_of(folder: &Path) -> ProjectShow {
+        let project =
+            kepler_project::load(folder).unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let models = Models::load(&project, folder).unwrap();
+        let scripts: Scripts = Box::new(|| {
+            let script =
+                Script::native(kepler_runtime_test_drift::SCRIPT).map_err(|e| e.to_string())?;
+            Ok(BTreeMap::from([("drift".to_owned(), (script, 1))]))
+        });
+        ProjectShow::new(project, scripts, SEED)
+            .unwrap()
+            .with_models(models)
+    }
+
+    /// A copy of the test project whose region's effect has a cue, and a sound table for it.
+    fn cued(name: &str) -> PathBuf {
+        let folder = copy(name, "blocks/drift/drift.wasm");
+        let field = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&field).unwrap().replace(
+            "name: Warmth\ndurationPolicy: Infinite\n",
+            "name: Warmth\ndurationPolicy: Infinite\ngameplayCues:\n  - GameplayCue.Field.Warm\n",
+        );
+        let tags = "kind: TagRegistry\ntags:\n  - tag: GameplayCue.Field.Warm\n    \
+                    allowMultiple: false\n---\n";
+        std::fs::write(&field, format!("{tags}{text}")).unwrap();
+        folder
+    }
+
+    /// The box pushed through the region gets its effect and loses it again: each cue is heard
+    /// once, from the box, though UGAS keeps an event into the next tick.
+    #[test]
+    fn a_cue_of_ugas_is_heard_once_from_its_target() {
+        let folder = cued("cued");
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        let pushed = runtime.runtime().entity("thing-2").unwrap().to_bits();
+        let mut heard = vec![];
+        for _ in 0..240 {
+            runtime.tick().unwrap();
+            show.see(&runtime);
+            heard.extend(show.heard());
+        }
+        let warm = |kind| Cue::new("GameplayCue.Field.Warm", "Warmth", kind).from(pushed);
+        assert_eq!(heard, [warm(Kind::Add), warm(Kind::Remove)]);
+        // A start forgets what the last game had still to say.
+        show.see(&runtime);
+        show.start();
+        assert!(show.heard().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// An octahedron 1 m wide, without a skin: a model of the figure map.
+    const OCTAHEDRON: &str = r#"{"asset": {"version": "2.0"}, "scene": 0,
+        "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "buffers": [{"byteLength": 120, "uri": "data:application/octet-stream;base64,AAAAPwAAAAAAAAAAAAAAvwAAAAAAAAAAAAAAAAAAAD8AAAAAAAAAAAAAAL8AAAAAAAAAAAAAAAAAAAA/AAAAAAAAAAAAAAC/AAACAAQABAACAAEAAQACAAUABQACAAAABAADAAAAAQADAAQABQADAAEAAAADAAUA"}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 72},
+            {"buffer": 0, "byteOffset": 72, "byteLength": 48}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3",
+            "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5]},
+            {"bufferView": 1, "componentType": 5123, "count": 24, "type": "SCALAR"}]}"#;
+
+    /// A copy of the test project whose things are drawn by a model, with two states.
+    fn figured(name: &str) -> PathBuf {
+        let folder = copy(name, "blocks/drift/drift.wasm");
+        std::fs::create_dir_all(folder.join("models")).unwrap();
+        std::fs::write(folder.join("models/thing.gltf"), OCTAHEDRON).unwrap();
+        std::fs::write(
+            folder.join("figures.toml"),
+            "[[figure]]\ncontroller = \"Thing\"\nmodel = \"models/thing.gltf\"\nscale = 2\n\n\
+             [figure.clips]\ngoing = [\"go\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("states.toml"),
+            "rest = \"resting\"\n[[state]]\nname = \"resting\"\nclips = [\"rest\"]\n\
+             [[state]]\nname = \"going\"\nwhen = \"moving\"\nloops = true\n",
+        )
+        .unwrap();
+        let manifest = folder.join("project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replacen(
+            "\n[[roles]]",
+            "\n[presentation]\nmodels = [\"models\"]\nfigures = \"figures.toml\"\n\
+             states = \"states.toml\"\n\n[[roles]]",
+            1,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        folder
+    }
+
+    /// Each thing is drawn by the model of its controller, at the figure's scale, and the one that
+    /// moves plays the state of the sign `moving`, while the still floor rests.
+    #[test]
+    fn a_figure_draws_a_body_in_the_state_of_how_it_moves() {
+        let folder = figured("figured");
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let of = |instance: &str| {
+            let entity = runtime.runtime().entity(instance).unwrap();
+            seen.iter().find(|s| s.key.0 == entity).unwrap()
+        };
+        let pushed = of("thing-2").figure.as_ref().expect("a model draws it");
+        let states = pushed.character.clips.states();
+        assert_eq!(pushed.animator.doing(), states.get("going").unwrap());
+        assert_eq!(pushed.scale, 2.0);
+        assert!(!pushed.figures(of("thing-2").thing.at, 1.0).is_empty());
+        let floor = of("floor").figure.as_ref().expect("a model draws it");
+        assert_eq!(floor.animator.doing(), states.rest());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A copy of [`figured`] where the floor has its own controller, which owns `Look.Marked`,
+    /// and a placement `marker` without a body. `extra` follows the figure of `Thing`.
+    fn figured_with(name: &str, extra: &str) -> PathBuf {
+        let folder = figured(name);
+        let entities = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&entities).unwrap();
+        let text = text
+            .replace(
+                "  - controller: Thing\n    instanceId: floor\n",
+                "  - controller: Floor\n    instanceId: floor\n",
+            )
+            .replace(
+                "regions:\n",
+                "  - controller: Floor\n    instanceId: marker\n    position: [6, 1, 0]\nregions:\n",
+            );
+        let floor = "kind: TagRegistry\ntags:\n  - tag: Look.Marked\n    allowMultiple: false\n\
+                     ---\nkind: Controller\nname: Floor\nattributeSets:\n  - name: ThingSet\n\
+                     ownedTags:\n  - Look.Marked\n---\n";
+        std::fs::write(&entities, format!("{floor}{text}")).unwrap();
+        let figures = folder.join("figures.toml");
+        let text = std::fs::read_to_string(&figures).unwrap();
+        std::fs::write(&figures, format!("{text}\n{extra}")).unwrap();
+        folder
+    }
+
+    /// A cue of a placement that nothing draws, and that the camera doesn't follow, plays from
+    /// where it is placed, not from the listener.
+    #[test]
+    fn a_placement_that_nothing_draws_is_heard_where_it_is() {
+        let folder = figured_with("unfigured", "");
+        let mut player = crate::player::Player::new(show_of(&folder));
+        player.step().unwrap();
+        let marker = (player.game().runtime().entity("marker")).unwrap();
+        let picture = player.picture();
+        assert!(
+            picture
+                .things
+                .iter()
+                .chain(&picture.signs)
+                .all(|t| { t.at.position != Vec3::new(6.0, 1.0, 0.0) })
+        );
+        assert_eq!(
+            picture.emitters.get(&marker.to_bits()),
+            Some(&[6.0, 1.0, 0.0])
+        );
+        // A body plays from where it is drawn.
+        let thing = (player.game().runtime().entity("thing-2")).unwrap();
+        assert!(picture.emitters.contains_key(&thing.to_bits()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A figure that names a tag draws a body that holds it, though nothing else picks it.
+    #[test]
+    fn a_figure_draws_a_body_by_its_tag() {
+        let extra = "[[figure]]\ntag = \"Look.Marked\"\nmodel = \"models/thing.gltf\"\nscale = 3\n";
+        let folder = figured_with("tagged", extra);
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let floor = runtime.runtime().entity("floor").unwrap();
+        let floor = seen.iter().find(|s| s.key.0 == floor).unwrap();
+        let figure = floor
+            .figure
+            .as_ref()
+            .expect("the figure of its tag draws it");
+        assert_eq!(figure.scale, 3.0);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A placement without a body is drawn where it was placed, once, when a figure draws it.
+    #[test]
+    fn a_figure_draws_a_placement_without_a_body() {
+        let extra = "[[figure]]\ninstance = \"marker\"\nmodel = \"models/thing.gltf\"\nscale = 4\n";
+        let folder = figured_with("marked", extra);
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let marker = runtime.runtime().entity("marker").unwrap();
+        let drawn: Vec<_> = seen.iter().filter(|s| s.key.0 == marker).collect();
+        assert_eq!(drawn.len(), 1);
+        let figure = drawn[0].figure.as_ref().expect("its figure draws it");
+        assert_eq!(figure.scale, 4.0);
+        assert_eq!(drawn[0].thing.at.position, Vec3::new(6.0, 1.0, 0.0));
+        // Each body is drawn once too.
+        assert_eq!(seen.len(), show.project.bodies.len() + 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A placement without a name or a body is drawn where it was placed, when a figure picks
+    /// its controller.
+    #[test]
+    fn a_figure_draws_a_placement_without_a_name_by_its_controller() {
+        let extra =
+            "[[figure]]\ncontroller = \"Floor\"\nmodel = \"models/thing.gltf\"\nscale = 5\n";
+        let folder = figured_with("anonymous", extra);
+        let entities = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&entities).unwrap().replace(
+            "regions:\n",
+            "  - controller: Floor\n    position: [-7, 2, 0]\nregions:\n",
+        );
+        std::fs::write(&entities, text).unwrap();
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let at = Vec3::new(-7.0, 2.0, 0.0);
+        let drawn: Vec<_> = seen.iter().filter(|s| s.thing.at.position == at).collect();
+        assert_eq!(drawn.len(), 1);
+        let figure = drawn[0]
+            .figure
+            .as_ref()
+            .expect("its controller's figure draws it");
+        assert_eq!(figure.scale, 5.0);
+        // The bodies, the marker and the placement without a name, each once.
+        assert_eq!(seen.len(), show.project.bodies.len() + 2);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The figure map's clips take the place of those of the states file for its model.
+    #[test]
+    fn the_clips_of_a_figure_replace_those_of_its_state() {
+        let text = "rest = \"a\"\n[[state]]\nname = \"a\"\nclips = [\"x\"]\n";
+        let clips = BTreeMap::from([("a".to_owned(), vec!["y".to_owned(), "z".to_owned()])]);
+        let changed: toml::Table =
+            toml::from_str(&crate::presented::with_clips(text, &clips).unwrap()).unwrap();
+        assert_eq!(
+            changed["state"][0]["clips"],
+            toml::Value::Array(vec!["y".into(), "z".into()])
+        );
+        assert_eq!(
+            crate::presented::with_clips(text, &BTreeMap::new()).unwrap(),
+            text
         );
     }
 }
