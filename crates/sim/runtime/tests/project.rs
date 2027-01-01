@@ -263,7 +263,7 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cook = Cook::new(folder("build"), Store::new(folder("store")));
     let manifest = source().join("blocks/drift/systems/drift/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
-    assert_eq!(cooked.names, ["Drift", "Score", "Twice", "Warm"]);
+    assert_eq!(cooked.names, ["Drift", "Score", "Shun", "Twice", "Warm"]);
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
     let wasm = |project: &Project| {
@@ -285,6 +285,13 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert_eq!(scored.session(), reached(2));
     assert_eq!(hashes, run(&mut start(&scoring())));
 
+    // The example of #976: `Shun` takes a body out of a region and keeps it out.
+    let mut shunned = wasm(&shunning());
+    let hashes = run(&mut shunned);
+    assert!(shunned.take_failures().is_empty());
+    assert_eq!(speed(&shunned, "thing-2"), 1.0);
+    assert_eq!(hashes, run(&mut start(&shunning())));
+
     // The example of #943, with real UGAS: `Warm` applies an effect by a threshold.
     // The example of #975: `Twice` applies it twice and removes the first by its handle.
     for system in ["Warm", "Twice"] {
@@ -301,6 +308,16 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
 
 /// The project with `system` of the drift block after `Drift`.
 fn warming(system: &str) -> Project {
+    with_drift(system)
+}
+
+/// The project with `Shun` after `Drift`.
+fn shunning() -> Project {
+    with_drift("Shun")
+}
+
+/// The project with a system of the drift block after `Drift`.
+fn with_drift(system: &str) -> Project {
     let mut project = loaded();
     project.blocks[0].systems.push(system.into());
     project.tick.push(kepler_project::SystemRef {
@@ -764,6 +781,107 @@ mod systems {
         }
     }
 
+    /// Takes each warmed body out of the regions, and doesn't keep it out. Adds how many regions it
+    /// left to `t.left`.
+    pub struct Leave;
+    impl System for Leave {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.left")];
+        fn run(tick: &mut Tick) {
+            let mut left = tick.resource("t.left").first().copied().unwrap_or(0.0);
+            for body in tick.overlap_sphere([0.0; 3], 30.0) {
+                if tick.attribute(body, "Speed") > 1.0 {
+                    left += tick.leave_regions(body) as f64;
+                }
+            }
+            tick.set_resource("t.left", &[left]);
+        }
+    }
+
+    /// Keeps every body out of the regions for the first 40 ticks, then lets them in. `t.gate`
+    /// holds the ticks, then what each call answered, once: at the first tick and at the 40th.
+    pub struct Gate;
+    impl System for Gate {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.gate")];
+        fn run(tick: &mut Tick) {
+            let mut gate = tick.resource("t.gate");
+            if gate.is_empty() {
+                gate.push(0.0);
+            }
+            let out = gate[0] < 40.0;
+            for body in tick.overlap_sphere([0.0; 3], 30.0) {
+                let changed = tick.keep_out_of_regions(body, out);
+                if gate[0] == 0.0 || gate[0] == 40.0 {
+                    gate.push(f64::from(u8::from(changed)));
+                }
+            }
+            gate[0] += 1.0;
+            tick.set_resource("t.gate", &gate);
+        }
+    }
+
+    /// Queues one more `Warmth` on each warmed body behind the region's, then takes the body out of
+    /// the regions. `t.left` holds how many regions it left.
+    pub struct Pile;
+    impl System for Pile {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.left")];
+        fn run(tick: &mut Tick) {
+            for body in tick.overlap_sphere([0.0; 3], 30.0) {
+                if tick.attribute(body, "Speed") > 1.0 {
+                    tick.apply_effect(body, "Warmth");
+                    let left = tick.leave_regions(body) as f64;
+                    tick.set_resource("t.left", &[left]);
+                }
+            }
+        }
+    }
+
+    /// Takes an entity that isn't alive out of the regions.
+    pub struct NoOne;
+    impl System for NoOne {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.left")];
+        fn run(tick: &mut Tick) {
+            tick.set_resource("t.left", &[1.0]);
+            let gone = tick.spawn();
+            tick.despawn(gone);
+            tick.leave_regions(gone);
+        }
+    }
+
+    /// At the first tick, spawns an entity, keeps it out of the regions, and despawns it.
+    pub struct Vanish;
+    impl System for Vanish {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.n")];
+        fn run(tick: &mut Tick) {
+            vanish(tick, true);
+        }
+    }
+
+    /// `Vanish` without keeping it out.
+    pub struct Blink;
+    impl System for Blink {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.n")];
+        fn run(tick: &mut Tick) {
+            vanish(tick, false);
+        }
+    }
+
+    fn vanish(tick: &mut Tick, out: bool) {
+        if tick.resource("t.n").is_empty() {
+            let new = tick.spawn();
+            if out {
+                tick.keep_out_of_regions(new, true);
+            }
+            tick.despawn(new);
+        }
+        tick.set_resource("t.n", &[1.0]);
+    }
+
     /// Moves an entity without a body.
     pub struct Ghost;
     impl System for Ghost {
@@ -790,6 +908,12 @@ mod systems {
         system "Move" = Move;
         system "Still" = Still;
         system "Ghost" = Ghost;
+        system "Leave" = Leave;
+        system "Gate" = Gate;
+        system "Pile" = Pile;
+        system "NoOne" = NoOne;
+        system "Vanish" = Vanish;
+        system "Blink" = Blink;
         system "Look" = Look;
         system "Lost" = Lost;
         system "Odd" = Odd;
@@ -1310,4 +1434,133 @@ fn a_body_that_cant_move_fails_clearly_and_changes_nothing() {
     );
     assert!(pose(&runtime).y < 1.0, "the ball wasn't moved up");
     assert_eq!(runtime.world().entity_count(), before);
+}
+
+/// Who is inside the region of the test project.
+fn inside(runtime: &Runtime) -> Vec<kepler_ecs::Entity> {
+    use kepler_spatial::Regions;
+    let regions = runtime.world().part::<Regions>(Regions::NAME);
+    let id = regions.ids().next().unwrap();
+    regions.inside(id).to_vec()
+}
+
+/// The speeds of `thing-2` after each of 120 ticks, and whether it was in the region.
+fn crossing(runtime: &mut Runtime) -> Vec<(f64, bool)> {
+    let box_ = runtime.entity("thing-2").unwrap();
+    (0..120)
+        .map(|_| {
+            runtime.tick().unwrap();
+            (speed(runtime, "thing-2"), inside(runtime).contains(&box_))
+        })
+        .collect()
+}
+
+#[test]
+fn a_system_takes_a_body_out_of_a_region_and_keeps_it_out() {
+    let mut runtime = start(&shunning());
+    let seen = crossing(&mut runtime);
+    assert!(runtime.take_failures().is_empty());
+    // The effect went in the tick it came, and the box never was inside after a tick.
+    assert!(seen.iter().all(|s| *s == (1.0, false)), "{seen:?}");
+    let box_ = runtime.entity("thing-2").unwrap();
+    let view = kepler_ugas::view(runtime.world(), box_).unwrap();
+    assert_eq!(view.handles().count(), 0);
+}
+
+#[test]
+fn a_body_taken_out_of_a_region_enters_again_unless_kept_out() {
+    let mut runtime = with_systems(&["Leave"]).unwrap();
+    let seen = crossing(&mut runtime);
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert!(seen.iter().all(|s| *s == (1.0, false)), "{seen:?}");
+    // The region took it in at each tick it was inside, and the system took it out each time.
+    let left = runtime.values("t.left").unwrap()[0];
+    assert!(left > 10.0, "{left}");
+    let mut usual = start(&loaded());
+    let inside = crossing(&mut usual).iter().filter(|s| s.1).count();
+    assert_eq!(left, inside as f64);
+}
+
+#[test]
+fn a_body_kept_out_enters_once_it_is_let_in() {
+    let mut runtime = with_systems(&["Gate"]).unwrap();
+    let seen = crossing(&mut runtime);
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    let mut usual = start(&loaded());
+    let usual = crossing(&mut usual);
+    let entered = usual.iter().position(|s| s.1).unwrap();
+    let left = usual.iter().rposition(|s| s.1).unwrap();
+    // It crosses the region while kept out, and is still inside when let in.
+    assert!(entered < 40 && left > 40, "{entered}..{left}");
+    assert!(seen[..=40].iter().all(|s| *s == (1.0, false)), "{seen:?}");
+    // Let in after the regions of the 40th tick, the next update takes it in.
+    assert_eq!(seen[41], (2.0, true));
+    assert_eq!(seen[41..=left], usual[41..=left]);
+    // Three bodies, each kept out the first time, then let in.
+    let gate = runtime.values("t.gate").unwrap();
+    assert_eq!(gate[1..], [1.0; 6]);
+}
+
+#[test]
+fn leaving_the_regions_needs_an_entity_that_is_alive() {
+    let mut runtime = with_systems(&["NoOne"]).unwrap();
+    runtime.tick().unwrap();
+    let failures = runtime.take_failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("NoOne: "), "{failures:?}");
+    assert!(failures[0].ends_with("isn't alive"), "{failures:?}");
+    assert_eq!(runtime.values("t.left"), Some(vec![]));
+}
+
+#[test]
+fn a_failed_removal_on_leaving_the_regions_fails_the_system() {
+    use kepler_ugas::content::{ExecutionPolicy, Magnitude, Modifier, Operation, Period};
+    let mut project = loaded();
+    // The region's `Warmth` adds the largest number to the base of `Speed` as it starts. A second
+    // one waits for it, and can't start once it goes: the base would not be finite.
+    let mut effects = project.game.definitions.effects.iter_mut();
+    let warmth = effects.find(|e| e.name == "Warmth").unwrap();
+    warmth.execution_policy = ExecutionPolicy::RunInSequence;
+    warmth.period = Some(Period {
+        seconds: 1000.0,
+        execute_on_application: true,
+    });
+    warmth.modifiers = vec![Modifier {
+        attribute: AttributeId::of("Speed"),
+        operation: Operation::Add,
+        magnitude: Magnitude::Value(f64::MAX),
+        channel: None,
+    }];
+    let mut runtime = with_systems_of(project, &["Pile"]).unwrap();
+    let box_ = runtime.entity("thing-2").unwrap();
+    let mut failures = Vec::new();
+    for _ in 0..120 {
+        runtime.tick().unwrap();
+        failures = runtime.take_failures();
+        if !failures.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("Pile: "), "{failures:?}");
+    assert!(failures[0].contains("not be finite"), "{failures:?}");
+    // The system changed nothing: the box is still inside, with the region's one `Warmth`.
+    assert_eq!(runtime.values("t.left"), Some(vec![]));
+    assert!(inside(&runtime).contains(&box_));
+    let view = kepler_ugas::view(runtime.world(), box_).unwrap();
+    assert_eq!(view.handles().count(), 1);
+}
+
+#[test]
+fn the_next_update_forgets_an_entity_kept_out_that_is_gone() {
+    let mut vanished = with_systems(&["Vanish"]).unwrap();
+    let mut blinked = with_systems(&["Blink"]).unwrap();
+    vanished.tick().unwrap();
+    blinked.tick().unwrap();
+    assert_eq!(vanished.take_failures(), Vec::<String>::new());
+    let hash = |runtime: &Runtime| runtime.world().hash().unwrap();
+    assert_ne!(hash(&vanished), hash(&blinked), "the mark is there");
+    vanished.tick().unwrap();
+    blinked.tick().unwrap();
+    assert_eq!(hash(&vanished), hash(&blinked));
 }
