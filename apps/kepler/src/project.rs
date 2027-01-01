@@ -46,7 +46,11 @@ fn cook_folder(project: &Path) -> Result<PathBuf, Failure> {
 /// The user's cache folder, as each system names it. None in a shared folder such as the temporary
 /// one, where another user could have put a link.
 fn user_cache() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     if cfg!(windows) {
         var("LOCALAPPDATA")
     } else {
