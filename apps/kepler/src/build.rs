@@ -44,7 +44,11 @@ fn parse(args: &mut Parser) -> Result<Options, Failure> {
     let mut options = Options::default();
     while let Some(arg) = args.next()? {
         match arg {
-            Arg::Long("help") | Arg::Short('h') => options.help = true,
+            Arg::Long("help") | Arg::Short('h') => {
+                // Help only: nothing else on the line may start a build.
+                options.help = true;
+                return Ok(options);
+            }
             Arg::Long("out") => options.out = Some(args.value()?.into()),
             Arg::Long("no-compile") => options.no_compile = true,
             Arg::Value(value) if options.project.is_none() => options.project = Some(value.into()),
@@ -58,7 +62,7 @@ fn parse(args: &mut Parser) -> Result<Options, Failure> {
 }
 
 fn build(options: Options) -> Result<u8, Failure> {
-    let Some(folder) = options.project else {
+    let Some(folder) = options.project.filter(|_| !options.help) else {
         println!("{USAGE}");
         return Ok(DONE);
     };
@@ -72,6 +76,7 @@ fn build(options: Options) -> Result<u8, Failure> {
         .out
         .unwrap_or_else(|| Path::new("build").join(&name));
     let blocks = linked(&folder, &project).map_err(failed)?;
+    writable(&folder, &out).map_err(failed)?;
     write_crate(&out, &name, &blocks).map_err(failed)?;
     copy_data(&folder, &out.join(DATA), &out).map_err(failed)?;
     if options.no_compile {
@@ -91,6 +96,8 @@ struct Linked {
     package: String,
     /// Its folder, absolute.
     path: PathBuf,
+    /// Its name in the generated crate, with `-` for `_`: unique per folder.
+    alias: String,
 }
 
 /// The script crate of each block of `project` with systems, in the project's order.
@@ -118,13 +125,43 @@ fn linked(folder: &Path, project: &kepler_project::Project) -> Result<Vec<Linked
             .ok_or_else(|| format!("{}: no [package] name", manifest.display()))?;
         let path = std::fs::canonicalize(manifest.parent().unwrap_or(Path::new(".")))
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        blocks.push(Linked {
-            block: block.name.clone(),
-            package,
-            path,
-        });
+        let next = Linked::new(&block.name, package, path, &blocks);
+        blocks.push(next);
     }
     Ok(blocks)
+}
+
+impl Linked {
+    /// The block `block` with the script crate `package` in `path`, after `blocks`: the same
+    /// alias as a block of `blocks` with that crate, else a new one.
+    fn new(block: &str, package: String, path: PathBuf, blocks: &[Linked]) -> Self {
+        let alias = blocks
+            .iter()
+            .find(|b| b.path == path)
+            .map_or_else(|| alias(&package, blocks), |b| b.alias.clone());
+        Linked {
+            block: block.to_owned(),
+            package,
+            path,
+            alias,
+        }
+    }
+}
+
+/// A dependency name for `package` that no crate of `blocks`, nor the player, has as a Rust name:
+/// two packages may differ only by `-` and `_`.
+fn alias(package: &str, blocks: &[Linked]) -> String {
+    let taken = |name: &str| {
+        let rust = name.replace('-', "_");
+        rust == "kepler_player" || blocks.iter().any(|b| b.alias.replace('-', "_") == rust)
+    };
+    let mut name = package.to_owned();
+    let mut n = 1;
+    while taken(&name) {
+        n += 1;
+        name = format!("{package}-{n}");
+    }
+    name
 }
 
 /// The name of the package in the Cargo.toml `text`.
@@ -147,8 +184,11 @@ fn crate_name(project: &str) -> String {
         })
         .collect();
     let name = name.trim_matches('-');
+    // The player goes beside the crate's own files and folders, so it can't take their names.
     if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
         format!("project-{name}")
+    } else if [DATA, "src", "target", "test"].contains(&name) {
+        format!("{name}-player")
     } else {
         name.to_owned()
     }
@@ -160,6 +200,64 @@ fn engine() -> Result<PathBuf, String> {
     std::fs::canonicalize(&root).map_err(|e| format!("the engine at {}: {e}", root.display()))
 }
 
+/// The first line of a crate that `kepler build` wrote.
+const MADE: &str = "# Made by `kepler build`.";
+
+/// Checks, before anything is written, that a build in `out` neither replaces nor deletes what it
+/// didn't make: `out` is new, empty or an earlier build, and its data folder doesn't hold the
+/// project in `folder`.
+fn writable(folder: &Path, out: &Path) -> Result<(), String> {
+    let source = std::fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let data = resolved(out)?.join(DATA);
+    if source.starts_with(&data) {
+        return Err(format!(
+            "{}: the build would replace the project itself; choose another --out",
+            out.display()
+        ));
+    }
+    let Ok(mut entries) = std::fs::read_dir(out) else {
+        return if out.exists() {
+            Err(format!("{}: not a folder", out.display()))
+        } else {
+            Ok(())
+        };
+    };
+    if entries.next().is_none() {
+        return Ok(());
+    }
+    let made = std::fs::read_to_string(out.join("Cargo.toml")).is_ok_and(|t| t.starts_with(MADE));
+    if made {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: holds files that `kepler build` didn't write; choose an empty or new --out",
+            out.display()
+        ))
+    }
+}
+
+/// `path` without links, `.` or `..`, also when its last parts don't exist yet.
+fn resolved(path: &Path) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut real = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                real.pop();
+            }
+            part => {
+                real.push(part);
+                // Resolves a link before a later `..` leaves it.
+                if let Ok(found) = std::fs::canonicalize(&real) {
+                    real = found;
+                }
+            }
+        }
+    }
+    Ok(real)
+}
+
 /// A path in a TOML string.
 fn quoted(path: &Path) -> String {
     format!("{:?}", path.to_string_lossy())
@@ -168,16 +266,21 @@ fn quoted(path: &Path) -> String {
 /// The Cargo.toml of the generated crate.
 fn manifest(name: &str, engine: &Path, blocks: &[Linked]) -> String {
     let mut text = format!(
-        "# Made by `kepler build`. It links the engine's player and the systems of the project's \
-         blocks:\n# run `kepler build` again rather than change it.\n\n\
+        "{MADE} It links the engine's player and the systems of the project's blocks:\n# run `kepler build` again rather than change it.\n\n\
          [package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
          [dependencies]\nkepler-player = {{ path = {} }}\n",
         quoted(&engine.join("apps/player"))
     );
+    let mut listed: Vec<&str> = vec![];
     for block in blocks {
+        if listed.contains(&block.alias.as_str()) {
+            continue;
+        }
+        listed.push(&block.alias);
         let _ = writeln!(
             text,
-            "{} = {{ path = {} }}",
+            "{} = {{ package = {:?}, path = {} }}",
+            block.alias,
             block.package,
             quoted(&block.path)
         );
@@ -198,7 +301,7 @@ fn main_rs(blocks: &[Linked]) -> String {
             text,
             "    ({:?}, {}::SCRIPT),",
             block.block,
-            block.package.replace('-', "_")
+            block.alias.replace('-', "_")
         );
     }
     text.push_str(
@@ -265,21 +368,40 @@ fn copy_all(from: &Path, to: &Path, skip: &Path) -> Result<(), String> {
 /// Compiles the crate in `out` for release, and puts the player beside the project's data.
 fn compile(out: &Path, name: &str) -> Result<PathBuf, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "--release", "--manifest-path"])
+    let run = Command::new(cargo)
+        .args([
+            "build",
+            "--release",
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
         .arg(out.join("Cargo.toml"))
-        .status()
+        .stderr(std::process::Stdio::inherit())
+        .output()
         .map_err(|e| format!("can't run cargo: {e}"))?;
-    if !status.success() {
+    if !run.status.success() {
         return Err(format!("cargo couldn't build {}", out.display()));
     }
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| out.join("target"), PathBuf::from);
-    let program = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let built = target.join("release").join(&program);
-    let player = out.join(&program);
+    let built = executable(&String::from_utf8_lossy(&run.stdout), name).ok_or_else(|| {
+        format!(
+            "cargo built {} but named no program `{name}`",
+            out.display()
+        )
+    })?;
+    let player = out.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(&built, &player).map_err(|e| format!("{}: {e}", built.display()))?;
     Ok(player)
+}
+
+/// The program `name` in cargo's JSON messages: where it is, whatever target folder and target
+/// cargo's settings chose.
+fn executable(messages: &str, name: &str) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name)
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .next_back()
 }
 
 #[cfg(test)]
@@ -324,6 +446,7 @@ mod tests {
                 block: "drift".into(),
                 package: "kepler-runtime-test-drift".into(),
                 path: std::fs::canonicalize(folder.join(DRIFT)).unwrap(),
+                alias: "kepler-runtime-test-drift".into(),
             }]
         );
         let main = main_rs(&blocks);
@@ -360,6 +483,142 @@ mod tests {
         assert_eq!(crate_name("Drift Field"), "drift-field");
         assert_eq!(crate_name("3d"), "project-3d");
         assert_eq!(crate_name("!!"), "project-");
+        // Beside the player are the data folder and the crate's own folders.
+        assert_eq!(crate_name("Project"), "project-player");
+        assert_eq!(crate_name("src"), "src-player");
+        assert_eq!(crate_name("target"), "target-player");
+    }
+
+    /// Two blocks may share a script crate, and two crates may differ only by `-` and `_`.
+    #[test]
+    fn each_script_crate_is_listed_once_by_a_name_of_its_own() {
+        let mut blocks = vec![];
+        for (block, package, path) in [
+            ("a", "moves", "/x/moves"),
+            ("b", "moves", "/x/moves"),
+            ("c", "more-moves", "/x/more"),
+            ("d", "more_moves", "/y/more"),
+            ("e", "kepler-player", "/y/player"),
+        ] {
+            let linked = Linked::new(block, package.into(), path.into(), &blocks);
+            blocks.push(linked);
+        }
+        let manifest = manifest("game", Path::new("/engine"), &blocks);
+        let table: toml::Table =
+            toml::from_str(&manifest).unwrap_or_else(|e| panic!("{e}\n{manifest}"));
+        let dependencies = table["dependencies"].as_table().unwrap();
+        let keys: Vec<&str> = dependencies.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "kepler-player",
+                "moves",
+                "more-moves",
+                "more_moves-2",
+                "kepler-player-2"
+            ]
+        );
+        assert_eq!(
+            dependencies["more_moves-2"]["package"].as_str(),
+            Some("more_moves")
+        );
+        let main = main_rs(&blocks);
+        for line in [
+            "(\"a\", moves::SCRIPT),",
+            "(\"b\", moves::SCRIPT),",
+            "(\"c\", more_moves::SCRIPT),",
+            "(\"d\", more_moves_2::SCRIPT),",
+            "(\"e\", kepler_player_2::SCRIPT),",
+        ] {
+            assert!(main.contains(line), "{line}\n{main}");
+        }
+    }
+
+    /// The player is where cargo says it built it, not where its target folder usually is.
+    #[test]
+    fn the_player_is_where_cargo_put_it() {
+        let messages = [
+            r#"{"reason":"compiler-artifact","target":{"name":"moves"},"executable":null}"#,
+            "not json",
+            r#"{"reason":"compiler-artifact","target":{"name":"game"},"executable":"/t/x86_64/release/game"}"#,
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            executable(&messages, "game"),
+            Some(PathBuf::from("/t/x86_64/release/game"))
+        );
+        assert_eq!(executable(&messages, "moves"), None);
+    }
+
+    /// `--help` only prints the usage, also after a project.
+    #[test]
+    fn help_builds_nothing() {
+        let mut args = Parser::from_iter(["build", "/nowhere/game", "--help", "--no-compile"]);
+        let options = parse(&mut args).unwrap();
+        assert!(options.help);
+        assert_eq!(build(options).ok(), Some(DONE));
+    }
+
+    fn no_compile(project: &Path, out: &Path) -> Result<u8, Failure> {
+        build(Options {
+            project: Some(project.to_owned()),
+            out: Some(out.to_owned()),
+            no_compile: true,
+            ..Options::default()
+        })
+    }
+
+    /// A build whose data folder would be the project itself stops before it writes.
+    #[test]
+    fn the_project_is_never_replaced() {
+        let game = neutral("itself");
+        let scratch = game.parent().unwrap().to_owned();
+        let project = scratch.join(DATA);
+        std::fs::rename(&game, &project).unwrap();
+        for out in [
+            scratch.clone(),
+            project.join(".."),
+            project.join("blocks/../.."),
+        ] {
+            let Err(Failure(code, said)) = no_compile(&project, &out) else {
+                panic!("built into {}", out.display());
+            };
+            assert_eq!(code, FAILED);
+            assert!(said.contains("the project itself"), "{said}");
+            assert!(!scratch.join("Cargo.toml").exists());
+            loaded(&project);
+        }
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A folder with files of its own is left as it is; an earlier build is made again.
+    #[test]
+    fn only_an_earlier_build_is_replaced() {
+        let project = neutral("others");
+        let scratch = project.parent().unwrap().to_owned();
+        let other = scratch.join("workspace");
+        std::fs::create_dir_all(other.join(DATA)).unwrap();
+        std::fs::write(other.join("Cargo.toml"), "[package]\nname = \"mine\"\n").unwrap();
+        std::fs::write(other.join(DATA).join("notes"), "mine").unwrap();
+        let Err(Failure(code, said)) = no_compile(&project, &other) else {
+            panic!("built over another crate");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.contains("didn't write"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(other.join("Cargo.toml")).unwrap(),
+            "[package]\nname = \"mine\"\n"
+        );
+        assert!(other.join(DATA).join("notes").is_file());
+        assert!(!other.join("src").exists());
+
+        let out = scratch.join("out");
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        std::fs::write(out.join(DATA).join("stale"), "").unwrap();
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        assert!(!out.join(DATA).join("stale").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     /// `--no-compile` writes the crate and a copy of the project, without its build folders and
