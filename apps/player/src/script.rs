@@ -1,8 +1,8 @@
-//! Keys to press without a window, in the format of UGAS's playtests, such as those in
-//! `games/arena/playtests`. What they `observe` and `expect` is for tests and is left out here.
+//! Keys to press without a window, in the format of UGAS's playtests, such as those in a
+//! project's `playtests` folder. What they `observe` and `expect` is for tests and is left out here.
 
 use crate::Result;
-use kepler_arena::ScriptClock;
+use kepler_ugas::Time;
 use serde::{Deserialize, de::IgnoredAny};
 use std::{collections::BTreeMap, path::Path};
 
@@ -41,6 +41,31 @@ pub struct Press {
     pub down: bool,
 }
 
+/// How far a script is. Its steps are in seconds, and the game counts ticks.
+///
+/// It adds the seconds up before it rounds. So many short steps end at the same tick as one long
+/// step, and steps shorter than a tick count too.
+#[derive(Default)]
+struct Clock(Time);
+
+impl Clock {
+    /// Returns how many ticks have passed since the start: those nearest to the time, and the later
+    /// one of two. `None` if the number is negative or not finite, and then nothing changes.
+    fn advance(&mut self, seconds: f64) -> Option<u64> {
+        self.0 = self.0.after(Time::from_seconds(seconds)?);
+        let near = kepler_math::f64::round(self.0.seconds() * 60.0) as u64;
+        // Seconds in floating point can be a bit off, and that matters at a half tick. `Time` is
+        // exact, and half a tick is a whole number of its units.
+        let half = Time::from_seconds(0.5 / 60.0).expect("a time");
+        let is_reached = |tick: u64| {
+            let before = tick.checked_sub(1).map(Time::from_ticks);
+            before.is_none_or(|before| self.0 >= before.after(half))
+        };
+        let ticks = [near + 1, near, near.saturating_sub(1)];
+        ticks.into_iter().find(|tick| is_reached(*tick))
+    }
+}
+
 /// In the order of their ticks.
 pub fn read(path: &Path) -> Result<Vec<Press>> {
     let text = std::fs::read_to_string(path);
@@ -50,7 +75,7 @@ pub fn read(path: &Path) -> Result<Vec<Press>> {
 
 pub(crate) fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
     let script: Script = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let (mut clock, mut tick, mut presses) = (ScriptClock::default(), 0, vec![]);
+    let (mut clock, mut tick, mut presses) = (Clock::default(), 0, vec![]);
     for step in script.steps {
         presses.extend(step.set.into_iter().map(|(key, value)| Press {
             tick,
@@ -73,7 +98,11 @@ mod tests {
 
     #[test]
     fn a_playtest_gives_its_keys_at_their_ticks() {
-        let text = include_str!("../../../games/arena/playtests/walk-into-lava.json");
+        let text = r#"{"steps": [
+            {"set": {"Key.S": 1}}, {"advance": 1.6}, {"set": {"Key.S": 0}}, {"advance": 3},
+            {"set": {"Key.W": 1}}, {"observe": ["speed"]}, {"advance": 2},
+            {"expect": {"speed": 1}}, {"set": {"Key.W": 0}}, {"advance": 1}
+        ]}"#;
         let press = |tick, key: &str, down| Press {
             tick,
             key: key.into(),
