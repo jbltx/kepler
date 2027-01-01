@@ -33,11 +33,9 @@ const USAGE: &str = "usage: kepler replay <command>
       goes on from a tick in another way, and records that. The inputs that the run had at the tick
       stay
       --scene <path>   the content to go on with, such as a copy with more damage: a script, or a
-                       folder with documents. Entities and base values can't change: they are in the
-                       state
+                       project folder. Entities and base values can't change: they are in the state
       --steps <file>   a JSON array of steps, as in a script. They come instead of the inputs that
-                       the run had later. Without it, those come again. In arena no key is down when
-                       the steps begin, so the hero stops
+                       the run had later. Without it, those come again
       --out <file>     otherwise next to the replay, as <replay>@<tick>.replay. Files are kept as
                        in `kepler play`, and so is the replay itself
 
@@ -59,7 +57,7 @@ const USAGE: &str = "usage: kepler replay <command>
 
 <content> is what the run was recorded with. The replay says which game it is of:
   --script <file>        for a scene: the script. Its own steps don't matter
-  --documents <folder>   for arena. Not needed for the documents that this program was built with
+  --project <folder>     for a project: its folder, with its project.toml
 
   --json   prints one line of JSON. Errors stay text
 
@@ -141,9 +139,6 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
             }
             Arg::Long("script") if content.len() < if diffs { 2 } else { 1 } => {
                 content.push(("--script", args.value()?.into()));
-            }
-            Arg::Long("documents") if content.len() < if diffs { 2 } else { 1 } => {
-                content.push(("--documents", args.value()?.into()));
             }
             Arg::Long("project") if content.len() < if diffs { 2 } else { 1 } => {
                 content.push(("--project", args.value()?.into()));

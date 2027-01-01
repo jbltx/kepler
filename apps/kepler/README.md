@@ -4,14 +4,14 @@ The command line of Kepler. `kepler hub --help` and `kepler mcp --help` have all
 
 ## Run a game server
 
-`kepler serve-game` runs arena for players in other programs, over WebTransport. In the folder of a game, `kepler serve-game .` plays its `entities/`. It prints the address and the SHA-256 of its certificate, which it makes new at each start:
+`kepler serve-game <project>` runs a project for players in other programs, over WebTransport. A project is a folder with its `project.toml`, such as [the example of `kepler-project`](../../crates/author/project/tests/fixtures/example/project.toml). It prints the address and the SHA-256 of its certificate, which it makes new at each start:
 
 ```bash
-kepler serve-game . --port 4433
-kepler-player --join https://127.0.0.1:4433 --cert-hash <the hash it printed>
+kepler serve-game path/to/project --port 4433
+kepler play path/to/project --join https://127.0.0.1:4433 --cert-hash <the hash it printed>
 ```
 
-The web player joins with `?join=https://127.0.0.1:4433&hash=<hash>`. The first player that joins drives the hero, and the others watch.
+The project's roles say who may send which actions and control which entities. A player that joins asks for a seat and gets one of a role, or watches if no role takes it. `kepler play <project> --join` plays for an agent, with lines of JSON on stdin and stdout: `kepler play --help` has them.
 
 It listens only on this machine. `--lan` lets other devices on the network join too: anybody who can reach the port can join. Ctrl+C stops it, and `--out run.replay` keeps the run for `kepler replay`. `kepler serve-game --help` has the rest. `--lag 150` delays what the server sends and receives by 150 ms each way, and `--loss 5` drops 5 % of the datagrams, through `kepler-netsim`, to see how a game plays over a slow network.
 

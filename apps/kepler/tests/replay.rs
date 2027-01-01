@@ -237,6 +237,17 @@ fn help_and_wrong_arguments() {
         assert_eq!(code, 0);
         assert!(out.starts_with("usage: kepler "), "{out}");
     }
+    // The replay's help names only what it takes: a script or a project, and no game.
+    let (_, help, _) = kepler(&["replay", "--help"]);
+    assert!(help.contains("--project <folder>"), "{help}");
+    for gone in ["arena", "--documents", "hero"] {
+        assert!(!help.contains(gone), "{gone} in {help}");
+    }
+    // The examples of `play` name no game either.
+    let (_, help, _) = kepler(&["play", "--help"]);
+    for gone in ["arena", "hero", "goblin", "fireball", "Fireball"] {
+        assert!(!help.contains(gone), "{gone} in {help}");
+    }
     let folder = Folder::new();
     let missing = folder.path("missing.json");
     for (args, why) in [
@@ -282,6 +293,10 @@ fn help_and_wrong_arguments() {
             "invalid option '--documents'",
         ),
         (&["replay", "diff", "a"], "say which two replays to compare"),
+        (
+            &["replay", "check", "a", "--documents", "b"],
+            "invalid option '--documents'",
+        ),
         (&["play", "--script", &missing], &missing),
     ] {
         let (code, _, err) = kepler(args);

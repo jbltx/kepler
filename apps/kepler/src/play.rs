@@ -36,13 +36,13 @@ Without a project, a script is JSON:
 
   {\"seed\": 7,
    \"scene\": {\"effects\": [...], \"controllers\": [...],
-             \"entities\": [{\"name\": \"hero\", \"controller\": \"GC_Hero\"}]},
-   \"steps\": [{\"set\": {\"apply\": {\"effect\": \"GE_Burn\", \"to\": \"hero\"}}},
+             \"entities\": [{\"name\": \"crate\", \"controller\": \"GC_Crate\"}]},
+   \"steps\": [{\"set\": {\"apply\": {\"effect\": \"GE_Wear\", \"to\": \"crate\"}}},
              {\"advance\": 60},
-             {\"observe\": \"hero.Health\", \"expect\": 95}]}
+             {\"observe\": \"crate.Health\", \"expect\": 95}]}
 
   set        gives the scene an input: `apply` as above, or `cast`, such as
-             {\"cast\": {\"ability\": \"GA_Fireball\", \"by\": \"goblin\", \"at\": \"hero\"}}
+             {\"cast\": {\"ability\": \"GA_Lift\", \"by\": \"robot\", \"at\": \"crate\"}}
   advance    runs that many ticks, 60 a second
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
              With `expect`, a different value fails. If names with dots make it mean two values,
@@ -50,7 +50,7 @@ Without a project, a script is JSON:
 
 A controller lists its abilities, and the scene has them, such as
 
-  \"abilities\": [{\"name\": \"GA_Fireball\", \"cost\": \"GE_Cost\", \"cooldown\": \"GE_Cooldown\",
+  \"abilities\": [{\"name\": \"GA_Lift\", \"cost\": \"GE_Cost\", \"cooldown\": \"GE_Cooldown\",
                  \"tasks\": [{\"wait\": 0.5}, {\"apply_to_target\": \"GE_Damage\"}]}]
 
 A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
@@ -505,7 +505,7 @@ pub fn run_steps(recorder: &mut Recorder<Ugas>, steps: &[Step]) -> Result<Vec<Li
     Ok(lines)
 }
 
-/// [`held`] for a path such as `hero.Health`. `None` for a Base Value: the engine keeps no
+/// [`held`] for a path such as `crate.Health`. `None` for a Base Value: the engine keeps no
 /// Base Value from before its clamp.
 fn held_in(game: &Ugas, path: &str, expected: f64) -> Option<String> {
     // `observe` took the path, so only one split names a Current Value.
@@ -675,8 +675,8 @@ mod tests {
             "effects": [{"name": "GE_Burn", "duration": {"seconds": 3.0}, "period": {"seconds": 0.5},
                          "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0}]},
                         {"name": "GE_Huge", "modifiers": [{"attribute": "Health", "operation": "multiply", "value": 1e300}]}],
-            "controllers": [{"name": "GC_Hero", "attributes": [{"name": "Health", "base": 100.0}]}],
-            "entities": [{"name": "hero", "controller": "GC_Hero"}]
+            "controllers": [{"name": "GC_Crate", "attributes": [{"name": "Health", "base": 100.0}]}],
+            "entities": [{"name": "crate", "controller": "GC_Crate"}]
         },
         "steps": STEPS
     }"#;
@@ -698,20 +698,20 @@ mod tests {
     #[test]
     fn plays_the_steps_and_records_them() {
         let played = script(
-            r#"[{"set": {"apply": {"effect": "GE_Burn", "to": "hero"}}},
-                {"observe": "hero.Health", "expect": 100},
+            r#"[{"set": {"apply": {"effect": "GE_Burn", "to": "crate"}}},
+                {"observe": "crate.Health", "expect": 100},
                 {"advance": 31},
-                {"observe": "hero.Health", "expect": 95},
-                {"observe": "hero.Health.base", "expect": 90}]"#,
+                {"observe": "crate.Health", "expect": 95},
+                {"observe": "crate.Health.base", "expect": 90}]"#,
         )
         .play()
         .unwrap();
         assert_eq!(
             lines(&played),
             [
-                "@0 hero.Health = 100",
-                "@31 hero.Health = 95",
-                "@31 hero.Health.base = 95, expected 90"
+                "@0 crate.Health = 100",
+                "@31 crate.Health = 95",
+                "@31 crate.Health.base = 95, expected 90"
             ]
         );
         assert_eq!(played.wrong, 1);
@@ -721,17 +721,17 @@ mod tests {
 
     #[test]
     fn says_which_bound_holds_a_value() {
-        let steps = r#"[{"set": {"apply": {"effect": "GE_Boost", "to": "hero"}}},
-            {"observe": "hero.Health", "expect": 120},
-            {"observe": "hero.Health", "expect": 90},
-            {"observe": "hero.Mana", "expect": -30},
-            {"observe": "hero.Mana", "expect": 200},
-            {"observe": "hero.Health.base", "expect": 120}]"#;
+        let steps = r#"[{"set": {"apply": {"effect": "GE_Boost", "to": "crate"}}},
+            {"observe": "crate.Health", "expect": 120},
+            {"observe": "crate.Health", "expect": 90},
+            {"observe": "crate.Energy", "expect": -30},
+            {"observe": "crate.Energy", "expect": 200},
+            {"observe": "crate.Health.base", "expect": 120}]"#;
         let attributes = r#"{"name": "Health", "base": 100.0, "max": 100.0},
-            {"name": "Mana", "base": 50.0, "min": 0.0}"#;
+            {"name": "Energy", "base": 50.0, "min": 0.0}"#;
         let boost = r#""effects": [{"name": "GE_Boost", "duration": {"seconds": 9.0},
             "modifiers": [{"attribute": "Health", "operation": "add", "value": 20.0},
-                          {"attribute": "Mana", "operation": "add", "value": -80.0}]},"#;
+                          {"attribute": "Energy", "operation": "add", "value": -80.0}]},"#;
         let text = BURN
             .replace("STEPS", steps)
             .replace(r#"{"name": "Health", "base": 100.0}"#, attributes)
@@ -740,12 +740,12 @@ mod tests {
         assert_eq!(
             lines(&played),
             [
-                "@0 hero.Health = 100, expected 120: held at the maximum 100",
+                "@0 crate.Health = 100, expected 120: held at the maximum 100",
                 // The bound doesn't keep it from 90.
-                "@0 hero.Health = 100, expected 90",
-                "@0 hero.Mana = 0, expected -30: held at the minimum 0",
-                "@0 hero.Mana = 0, expected 200",
-                "@0 hero.Health.base = 100, expected 120"
+                "@0 crate.Health = 100, expected 90",
+                "@0 crate.Energy = 0, expected -30: held at the minimum 0",
+                "@0 crate.Energy = 0, expected 200",
+                "@0 crate.Health.base = 100, expected 120"
             ]
         );
         let json = serde_json::to_string(&played.lines[0]).unwrap();
@@ -760,8 +760,8 @@ mod tests {
     #[test]
     fn says_what_ugas_refused() {
         let played = script(
-            r#"[{"set": {"apply": {"effect": "GE_Huge", "to": "hero"}}},
-                {"set": {"apply": {"effect": "GE_Huge", "to": "hero"}}}]"#,
+            r#"[{"set": {"apply": {"effect": "GE_Huge", "to": "crate"}}},
+                {"set": {"apply": {"effect": "GE_Huge", "to": "crate"}}}]"#,
         )
         .play()
         .unwrap();
@@ -775,8 +775,8 @@ mod tests {
     #[test]
     fn names_the_step_that_cannot_run() {
         assert_eq!(
-            failure(r#"[{"advance": 1}, {"observe": "hero.Mana"}]"#),
-            "step 2: `hero.Mana` is no value: write <entity>.<attribute>, or \
+            failure(r#"[{"advance": 1}, {"observe": "crate.Energy"}]"#),
+            "step 2: `crate.Energy` is no value: write <entity>.<attribute>, or \
              <entity>.<attribute>.base"
         );
         assert_eq!(
@@ -786,7 +786,7 @@ mod tests {
         let two = "step 1: a step has one of `set`, `advance` or `observe`, and `expect` only \
                    with `observe`";
         assert_eq!(
-            failure(r#"[{"advance": 1, "observe": "hero.Health"}]"#),
+            failure(r#"[{"advance": 1, "observe": "crate.Health"}]"#),
             two
         );
         assert_eq!(failure(r#"[{"advance": 1, "expect": 3}]"#), two);
@@ -806,14 +806,14 @@ mod tests {
                              "granted_tags": ["Cooldown.Burn"]}],
                 "abilities": [{"name": "GA_Burn", "cooldown": "GE_Burn",
                                "tasks": [{"wait": 0.5}, {"apply_to_target": "GE_Burn"}]}],
-                "controllers": [{"name": "GC_Hero", "abilities": ["GA_Burn"], "attributes": [
+                "controllers": [{"name": "GC_Crate", "abilities": ["GA_Burn"], "attributes": [
                     {"name": "Health", "base": 100.0, "min": 0.0, "max": 100.0}]}],
-                "entities": [{"name": "hero", "controller": "GC_Hero"}]
+                "entities": [{"name": "crate", "controller": "GC_Crate"}]
             },
-            "steps": [{"set": {"apply": {"effect": "GE_Burn", "to": "hero", "level": 2}}},
+            "steps": [{"set": {"apply": {"effect": "GE_Burn", "to": "crate", "level": 2}}},
                       {"advance": 1},
-                      {"observe": "hero.Health", "expect": 95.0},
-                      {"set": {"cast": {"ability": "GA_Burn", "by": "hero", "at": "hero"}}}]
+                      {"observe": "crate.Health", "expect": 95.0},
+                      {"set": {"cast": {"ability": "GA_Burn", "by": "crate", "at": "crate"}}}]
         });
         assert!(parse(&whole.to_string()).is_ok());
         for object in [
@@ -846,7 +846,7 @@ mod tests {
     fn refuses_a_scene_that_cannot_start() {
         let text = BURN
             .replace("STEPS", "[]")
-            .replace(r#""controller": "GC_Hero""#, r#""controller": "GC_Gone""#);
+            .replace(r#""controller": "GC_Crate""#, r#""controller": "GC_Gone""#);
         let Err(Failure(code, why)) = parse(&text).unwrap().play() else {
             panic!("it played");
         };
