@@ -6,6 +6,7 @@
 # count here: commit it. A reviewed exception goes in `exceptions.txt` instead, with `gate-review`.
 apps/kepler/Cargo.toml 2
 apps/kepler/README.md 9
+apps/kepler/src/games.rs 3
 apps/kepler/src/live.rs 127
 apps/kepler/src/mcp/blocks.rs 33
 apps/kepler/src/mcp/tools.rs 8

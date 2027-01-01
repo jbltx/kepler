@@ -232,7 +232,7 @@ fn answer((command, format): (Option<Command>, Format)) -> Result<u8, Failure> {
     } else {
         let bytes = fs::read(path).map_err(|e| failed(path, e))?;
         let game = game_of(&bytes).map_err(|e| failed(path, e))?;
-        let game = games::find(&game).map_err(|e| failed(path, e))?;
+        let game = games::find_recorded(&game).map_err(|e| failed(path, e))?;
         (game.replay)(&command)?
     };
     let text = match format {

@@ -236,7 +236,7 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
 }
 
 /// The one game that runs live, as `play <game> --hub`.
-const LIVE: &str = kepler_arena::Arena::NAME;
+pub const LIVE: &str = kepler_arena::Arena::NAME;
 
 /// The live run of `play <game> --hub`, which only the CI job `live` uses yet. The game is the one
 /// this program was built with: it names itself as the folder.
