@@ -4,13 +4,14 @@
 
 use crate::show::{Seen, Show};
 use kepler_ecs::Entity;
-use kepler_math::Vec3;
+use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
 use kepler_project::{Motion, Project, Shape};
 use kepler_render::{Material, Thing};
 use kepler_replay::Game;
 use kepler_runtime::{Actions, OUTCOME, Runtime, Session};
 use kepler_script::{Script, Values as Resource};
+use kepler_ugas::Anchor;
 use kepler_ui::{Names, Screen, Values};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,8 @@ const MINE: &str = "session.outcome.mine";
 const STILL: [u8; 3] = [150, 150, 140];
 const MOVING: [u8; 3] = [69, 123, 157];
 const FOCUS: [u8; 3] = [231, 111, 81];
+/// The radius of the mark of a followed placement that has no body, in metres.
+const MARK: f32 = 0.25;
 
 /// The runtime of a project, with the actions that each player holds. The runtime forgets the
 /// actions after each tick, so a playtest sends the held ones again at each tick (`kepler play`).
@@ -146,23 +149,61 @@ impl ProjectShow {
         &self.project
     }
 
-    /// Whether the camera may follow this instance: the one that the project's first camera
-    /// follows, or else one that the first role controls. Of those, the camera follows only the
-    /// first that [`see`](Show::see) draws.
-    fn is_focus(&self, instance: &str) -> bool {
+    /// The instance that the camera follows: the one that the project's first camera follows,
+    /// or else the first body that the first role controls, in the project's order, as `Player`
+    /// picks the first seen focus. Without such a body, the first instance that the role controls.
+    fn focus(&self) -> Option<&str> {
         if let Some(follow) = self
             .project
             .cameras
             .first()
             .and_then(|c| c.follow.as_deref())
         {
-            return follow == instance;
+            return Some(follow);
         }
+        let controls = &self.project.roles.first()?.controls;
         self.project
-            .roles
-            .first()
-            .is_some_and(|role| role.controls.iter().any(|c| c == instance))
+            .bodies
+            .iter()
+            .map(|body| body.placement.as_str())
+            .find(|placement| controls.iter().any(|c| c == placement))
+            .or_else(|| controls.first().map(String::as_str))
     }
+
+    /// Where the placement `instance` is when it has no body: at its anchor, turned as it was
+    /// placed. `None` for a placement without a position, which is nowhere.
+    fn placed(&self, runtime: &Runtime, entity: Entity, instance: &str) -> Option<Transform> {
+        let placement = self
+            .project
+            .game
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.placements)
+            .find(|p| p.instance.as_deref() == Some(instance))?;
+        let anchors = runtime.world().read::<Anchor>();
+        let [x, y, z] = anchors
+            .get(entity)
+            .map(|anchor| anchor.position)
+            .or(placement.position)?;
+        let rotation = placement
+            .rotation
+            .map_or(Quat::IDENTITY, |[x, y, z, w]| Quat {
+                x: small(x),
+                y: small(y),
+                z: small(z),
+                w: small(w),
+            });
+        Some(Transform {
+            position: Vec3::new(small(x), small(y), small(z)),
+            rotation,
+        })
+    }
+}
+
+/// Physics is in `f32`, and so is the picture.
+#[expect(clippy::cast_possible_truncation, reason = "a place in metres")]
+fn small(number: f64) -> f32 {
+    number as f32
 }
 
 /// The value of an environment variable, if it is set.
@@ -295,10 +336,10 @@ impl Show for ProjectShow {
     fn see(&mut self, runtime: &Played) -> Vec<Seen> {
         let runtime = runtime.runtime();
         let physics = runtime.world().part::<Physics>(Physics::NAME);
+        let focus = self
+            .focus()
+            .and_then(|instance| Some((runtime.entity(instance)?, instance)));
         let mut seen = vec![];
-        // A role may control several bodies, and the camera follows one: the first in the
-        // project's order, as `Player` picks the first seen focus.
-        let mut focused = false;
         for body in &self.project.bodies {
             let Some(entity) = runtime.entity(&body.placement) else {
                 continue;
@@ -306,9 +347,8 @@ impl Show for ProjectShow {
             let Some(at) = physics.transform(entity) else {
                 continue;
             };
-            let focus = !focused && self.is_focus(&body.placement);
-            focused |= focus;
-            let color = match (focus, body.motion) {
+            let is_focus = focus.is_some_and(|(focus, _)| focus == entity);
+            let color = match (is_focus, body.motion) {
                 (true, _) => FOCUS,
                 (false, Motion::Static) => STILL,
                 (false, Motion::Dynamic) => MOVING,
@@ -322,7 +362,25 @@ impl Show for ProjectShow {
                 glow: 0.0,
             };
             let mut one = Seen::thing(entity, 0, thing);
-            one.is_focus = focus;
+            one.is_focus = is_focus;
+            seen.push(one);
+        }
+        // What the camera follows may have no body: a mark shows where it is, and the camera
+        // follows the mark.
+        if let Some((entity, instance)) = focus
+            && !seen.iter().any(|one| one.is_focus)
+            && let Some(at) = self.placed(runtime, entity, instance)
+        {
+            let thing = Thing {
+                shape: kepler_render::Shape::Sphere { radius: MARK },
+                at,
+                color: FOCUS,
+                squares: false,
+                material: Material::PLAIN,
+                glow: 0.0,
+            };
+            let mut one = Seen::thing(entity, 0, thing);
+            one.is_focus = true;
             seen.push(one);
         }
         seen
@@ -331,14 +389,23 @@ impl Show for ProjectShow {
     fn places(&self, runtime: &Played) -> BTreeMap<Entity, Vec3> {
         let runtime = runtime.runtime();
         let physics = runtime.world().part::<Physics>(Physics::NAME);
-        self.project
+        let mut places: BTreeMap<Entity, Vec3> = self
+            .project
             .bodies
             .iter()
             .filter_map(|body| {
                 let entity = runtime.entity(&body.placement)?;
                 Some((entity, physics.transform(entity)?.position))
             })
-            .collect()
+            .collect();
+        if let Some(instance) = self.focus()
+            && let Some(entity) = runtime.entity(instance)
+            && !places.contains_key(&entity)
+            && let Some(at) = self.placed(runtime, entity, instance)
+        {
+            places.insert(entity, at.position);
+        }
+        places
     }
 
     fn status(&self, runtime: &Played) -> String {
@@ -542,6 +609,33 @@ mod tests {
             .map(|s| s.key.0)
             .collect();
         assert_eq!(focus, [runtime.runtime().entity("thing-2").unwrap()]);
+    }
+
+    /// A camera may follow a placement that has no body: the focus is a mark where the placement
+    /// is, not the origin.
+    #[test]
+    fn the_camera_follows_a_placement_without_a_body() {
+        let mut show = show(false);
+        show.project
+            .bodies
+            .retain(|body| body.placement != "thing-2");
+        show.project.cameras.push(kepler_project::Camera {
+            name: "watch".into(),
+            follow: Some("thing-2".into()),
+            position: [0.0, 6.0, -10.0],
+            rotation: [0.0; 3],
+            zoom: 1.0,
+            controls: vec![],
+        });
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let focus: Vec<_> = seen.iter().filter(|s| s.is_focus).collect();
+        assert_eq!(focus.len(), 1);
+        let thing_2 = runtime.runtime().entity("thing-2").unwrap();
+        assert_eq!(focus[0].key.0, thing_2);
+        assert_eq!(focus[0].thing.at.position, Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(show.places(&runtime)[&thing_2], Vec3::new(2.0, 0.0, 0.0));
     }
 
     /// `open` reads the project, then the code of its blocks, and says what keeps it from starting.
