@@ -527,18 +527,22 @@ const SPIN: &str = "#![no_std]\n\
     }\n\
     kepler_sdk::script! { system \"Spin\" = Spin; }\n";
 
-/// Dates every file and folder under `path` long ago, older than any module cooked in a test.
+/// Dates every file under `path` long ago, older than any module cooked in a test. Only files:
+/// Windows refuses to open a folder as a `File`.
 fn age(path: &Path) {
     let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     if path.is_dir() {
         for entry in fs::read_dir(path).unwrap() {
             age(&entry.unwrap().path());
         }
+    } else {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
     }
-    fs::File::open(path)
-        .unwrap()
-        .set_modified(long_ago)
-        .unwrap();
 }
 
 /// `kepler` with `cache` as its cache folder, so that a test cooks in a folder of its own.
@@ -557,6 +561,26 @@ fn kepler_cached(cache: &str, args: &[&str]) -> (i32, String, String) {
         String::from_utf8(stdout).unwrap(),
         String::from_utf8(stderr).unwrap(),
     )
+}
+
+/// A relative cache folder, with `play` run from the project's folder, would be a folder that the
+/// project brings, or a link in its place: `play` refuses it and cooks nothing.
+#[test]
+fn a_relative_cache_folder_is_refused() {
+    let folder = Folder::new();
+    let project = with_source(&folder, SPIN);
+    let root = Path::new(&project);
+    let script = folder.write("push.json", &playtest("Push"));
+    let Output { status, stderr, .. } = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["play", ".", "--script", &script])
+        .current_dir(root)
+        .env("KEPLER_CACHE", ".kepler")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("absolute path"), "{stderr}");
+    assert!(!root.join(".kepler").exists());
 }
 
 /// The modules that the CLI cooked into the cache folder `cache`.
