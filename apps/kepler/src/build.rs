@@ -83,7 +83,8 @@ fn build(options: Options) -> Result<u8, Failure> {
         println!("wrote {}", out.display());
         return Ok(DONE);
     }
-    let player = compile(&out, &name).map_err(failed)?;
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let player = compile(Path::new(&cargo), &out, &name).map_err(failed)?;
     println!("built {}", player.display());
     Ok(DONE)
 }
@@ -366,8 +367,7 @@ fn copy_all(from: &Path, to: &Path, skip: &Path) -> Result<(), String> {
 }
 
 /// Compiles the crate in `out` for release, and puts the player beside the project's data.
-fn compile(out: &Path, name: &str) -> Result<PathBuf, String> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+fn compile(cargo: &Path, out: &Path, name: &str) -> Result<PathBuf, String> {
     let run = Command::new(cargo)
         .args([
             "build",
@@ -549,6 +549,50 @@ mod tests {
             Some(PathBuf::from("/t/x86_64/release/game"))
         );
         assert_eq!(executable(&messages, "moves"), None);
+    }
+
+    /// A stand-in for cargo in `folder`: a shell script that runs `body`.
+    #[cfg(unix)]
+    fn fake_cargo(folder: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = folder.join("cargo");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// The player is copied from where cargo said, beside the data; a failed or silent cargo is
+    /// said.
+    #[cfg(unix)]
+    #[test]
+    fn the_player_is_copied_from_what_cargo_built() {
+        let scratch =
+            std::env::temp_dir().join(format!("kepler-build-compile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let out = scratch.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let built = scratch.join("elsewhere/game");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, "the player").unwrap();
+
+        let cargo = fake_cargo(
+            &scratch,
+            &format!(
+                r#"echo '{{"reason":"compiler-artifact","target":{{"name":"game"}},"executable":"{}"}}'"#,
+                built.display()
+            ),
+        );
+        let player = compile(&cargo, &out, "game").unwrap();
+        assert_eq!(player, out.join("game"));
+        assert_eq!(std::fs::read_to_string(&player).unwrap(), "the player");
+
+        let said = compile(&fake_cargo(&scratch, "true"), &out, "game").unwrap_err();
+        assert!(said.contains("named no program `game`"), "{said}");
+        let said = compile(&fake_cargo(&scratch, "exit 101"), &out, "game").unwrap_err();
+        assert!(said.starts_with("cargo couldn't build"), "{said}");
+        let said = compile(&scratch.join("no-cargo"), &out, "game").unwrap_err();
+        assert!(said.starts_with("can't run cargo"), "{said}");
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     /// `--help` only prints the usage, also after a project.
