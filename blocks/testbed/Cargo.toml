@@ -18,6 +18,7 @@ doctest = false
 kepler-block-chase = { path = "../chase/systems/chase" }
 kepler-block-minds = { path = "../minds/systems/minds" }
 kepler-block-perception = { path = "../perception/systems/perception" }
+kepler-block-rounds = { path = "../rounds/systems/rounds" }
 kepler-cook = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-physics = { workspace = true }
