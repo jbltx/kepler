@@ -155,10 +155,113 @@ fn an_action_that_the_project_lacks_fails_at_its_step() {
     ]);
     assert_eq!(code, 2, "{stderr}");
     assert!(
+        stderr.contains("step 1") && stderr.contains("Psuh"),
+        "{stderr}"
+    );
+    assert!(!Path::new(&out).exists());
+}
+
+/// No tick follows the step, and still it fails.
+#[test]
+fn an_action_that_the_project_lacks_fails_even_as_the_last_step() {
+    let folder = Folder::new();
+    let steps = json!({"steps": [{"advance": 0.5}, {"set": {"Psuh": 1}}]});
+    let script = folder.write("last.json", &steps);
+    let out = folder.path("last.replay");
+    let project = still();
+    let (code, _, stderr) = kepler(&[
+        "play",
+        project.to_str().unwrap(),
+        "--script",
+        &script,
+        "--out",
+        &out,
+    ]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
         stderr.contains("step 2") && stderr.contains("Psuh"),
         "{stderr}"
     );
     assert!(!Path::new(&out).exists());
+}
+
+#[test]
+fn a_player_beyond_the_last_fails_at_its_step() {
+    let folder = Folder::new();
+    let steps = json!({"steps": [{"set": {"Push": 1}, "player": 16}]});
+    let script = folder.write("many.json", &steps);
+    let project = still();
+    let (code, _, stderr) = kepler(&["play", project.to_str().unwrap(), "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("step 1") && stderr.contains("player 16"),
+        "{stderr}"
+    );
+}
+
+/// The clock saturates there: without a check, no tick would ever reach the end.
+#[test]
+fn a_run_longer_than_the_clock_fails() {
+    let folder = Folder::new();
+    let steps = json!({"steps": [{"advance": 4_000_000_000.0_f64}]});
+    let script = folder.write("long.json", &steps);
+    let project = still();
+    let (code, _, stderr) = kepler(&["play", project.to_str().unwrap(), "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("step 1") && stderr.contains("clock"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_project_replay_without_its_folder_asks_for_the_project() {
+    let folder = Folder::new();
+    let script = folder.write("push.json", &playtest("Push"));
+    let out = folder.path("push.replay");
+    let project = still();
+    let (code, _, stderr) = kepler(&[
+        "play",
+        project.to_str().unwrap(),
+        "--script",
+        &script,
+        "--out",
+        &out,
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, stdout, stderr) = kepler(&["replay", "check", &out]);
+    assert_ne!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("--project") && !stderr.contains("--script"),
+        "{stderr}"
+    );
+}
+
+/// A folder in the working directory with the name of a game doesn't replace that game, whether
+/// the game is the default one or named by --game.
+#[test]
+fn a_folder_with_the_name_of_a_game_is_not_played_as_a_project() {
+    let folder = Folder::new();
+    let script = folder.write("push.json", &playtest("Push"));
+    for (name, game) in [("scene", None), ("arena", Some("arena"))] {
+        folder.project(name);
+        let out = folder.path(&format!("{name}.replay"));
+        let mut args = vec!["play", "--script", &script, "--out", &out];
+        if let Some(game) = game {
+            args.extend(["--game", game]);
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+            .args(&args)
+            .current_dir(&folder.0)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            !stdout.contains("recorded 90 ticks"),
+            "{name} ran as a project: {stdout}{stderr}"
+        );
+    }
 }
 
 #[test]

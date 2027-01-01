@@ -2,15 +2,16 @@
 //! know nothing of its game: its documents, input actions and block systems say everything.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
+use kepler_content::Kind;
 use kepler_project::Project;
 use kepler_protocol::{InputValue, playtest};
 use kepler_replay::{Game, Header, Recorder, why::Explain};
-use kepler_runtime::{Actions, Runtime};
+use kepler_runtime::{Actions, MAX_PLAYERS, Runtime};
 use kepler_script::{Engine, Script};
 use kepler_ugas::Time;
 use xxhash_rust::xxh3::xxh3_64;
@@ -115,7 +116,7 @@ impl Start for Folder {
         let script: playtest::Script = read_json(script)?;
         let seed = script.seed().map_or(SEED, |seed| seed.0);
         let mut recorder = Recorder::new(from.start(seed)?, from.header(seed)?, play::EVERY);
-        let lines = press(&mut recorder, script.steps())?;
+        let lines = press(&mut recorder, &from.actions(), script.steps())?;
         Played::end(recorder, lines)
     }
 
@@ -151,13 +152,27 @@ impl Start for Folder {
 
     fn run(&self, recorder: &mut Recorder<Run>, steps: &Path) -> Result<Vec<Line>, Failure> {
         let steps = playtest::Script::new(None, read_json(steps)?).map_err(wrong)?;
-        press(recorder, steps.steps())
+        press(recorder, &self.actions(), steps.steps())
+    }
+}
+
+impl Folder {
+    /// The names of the project's input actions, so that a step that sets another fails itself.
+    fn actions(&self) -> BTreeSet<&str> {
+        let documents = self.project.game.documents.iter();
+        let actions = documents.filter(|d| d.kind == Kind::InputAction);
+        actions.filter_map(kepler_content::Document::name).collect()
     }
 }
 
 /// Runs the steps of a playtest. An action that a step sets keeps its value until a step sets it
 /// again, as a key stays down, so each tick sends it.
-fn press(recorder: &mut Recorder<Run>, steps: &[playtest::Step]) -> Result<Vec<Line>, Failure> {
+fn press(
+    recorder: &mut Recorder<Run>,
+    actions: &BTreeSet<&str>,
+    steps: &[playtest::Step],
+) -> Result<Vec<Line>, Failure> {
+    let half = Time::from_seconds(0.5 / 60.0).expect("a time");
     let mut held: BTreeMap<u32, BTreeMap<String, f64>> = BTreeMap::new();
     let mut seconds = Time::default();
     let first = recorder.tick();
@@ -166,20 +181,36 @@ fn press(recorder: &mut Recorder<Run>, steps: &[playtest::Step]) -> Result<Vec<L
         let fail = |why: String| wrong(format!("step {number}: {why}"));
         match step {
             playtest::Step::Set(set) => {
+                if set.player >= MAX_PLAYERS {
+                    let why = format!(
+                        "player {} is too many: at most {MAX_PLAYERS} play",
+                        set.player
+                    );
+                    return Err(fail(why));
+                }
                 let values = held.entry(set.player).or_default();
                 for (action, value) in &set.set {
                     let InputValue::One(value) = value else {
                         let action = action.as_str();
                         return Err(fail(format!("the action `{action}` takes one number")));
                     };
-                    values.insert(action.as_str().to_owned(), *value);
+                    let action = action.as_str();
+                    if !actions.contains(action) {
+                        let why = format!("the project has no InputAction named {action}");
+                        return Err(fail(why));
+                    }
+                    values.insert(action.to_owned(), *value);
                 }
             }
             playtest::Step::Advance(step) => {
                 let length = Time::from_seconds(step.advance.get());
                 let length = length.ok_or_else(|| fail("a time that can't be".into()))?;
                 seconds = seconds.after(length);
-                let end = first + ticks_at(seconds);
+                // A tick and a half later must still be on the clock, or no tick would reach the end.
+                if seconds.after(Time::from_ticks(1)).after(half) == Time::from_ticks(u64::MAX) {
+                    return Err(fail("the run would outlast the clock".into()));
+                }
+                let end = first + ticks_at(seconds, recorder.tick() - first, half);
                 while recorder.tick() < end {
                     for (player, values) in &held {
                         let input = Actions {
@@ -208,10 +239,10 @@ fn press(recorder: &mut Recorder<Run>, steps: &[playtest::Step]) -> Result<Vec<L
 }
 
 /// The ticks since the start after this time: the nearest, and the later one of two. `Time` is
-/// exact, so half a tick rounds the same way on every machine.
-fn ticks_at(time: Time) -> u64 {
-    let half = Time::from_seconds(0.5 / 60.0).expect("a time");
-    let mut tick = 0;
+/// exact, so half a tick rounds the same way on every machine. The count goes on from `from`, the
+/// ticks of an earlier time, and the time must be a tick and a half short of the clock's end.
+fn ticks_at(time: Time, from: u64, half: Time) -> u64 {
+    let mut tick = from;
     while time >= Time::from_ticks(tick).after(half) {
         tick += 1;
     }

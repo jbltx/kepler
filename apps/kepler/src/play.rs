@@ -168,6 +168,8 @@ enum Command {
 
 fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     let mut game = None;
+    // Whether the game came as a bare argument, which may name a project folder.
+    let mut positional = false;
     let (mut script, mut documents, mut out) = (None, None, None);
     let mut live = live::Options::default();
     let (mut hub, mut only_live) = (false, None);
@@ -184,8 +186,14 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
             Arg::Long("script") => script = Some(PathBuf::from(args.value()?)),
-            Arg::Long("game") => game = Some(args.value()?.string()?),
-            Arg::Value(name) if game.is_none() => game = Some(name.string()?),
+            Arg::Long("game") => {
+                game = Some(args.value()?.string()?);
+                positional = false;
+            }
+            Arg::Value(name) if game.is_none() => {
+                game = Some(name.string()?);
+                positional = true;
+            }
             Arg::Long("documents") => documents = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") => out = Some(PathBuf::from(args.value()?)),
             Arg::Long("hub") => hub = true,
@@ -234,8 +242,14 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
         return Err(wrong(format!("--{name} belongs to --join")));
     }
     let mut game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
-    // A folder with a project.toml is any project: the runtime runs it.
-    if !hub && crate::project::is_project(Path::new(&game)) {
+    // A folder with a project.toml is any project: the runtime runs it. Only a folder named in
+    // place of a game, and never one with a game's name, so that a folder in the working
+    // directory never hides a game.
+    if positional
+        && !hub
+        && games::find(&game).is_err()
+        && crate::project::is_project(Path::new(&game))
+    {
         if documents.is_some() {
             return Err(wrong(
                 "a project brings its own documents: leave out --documents",
