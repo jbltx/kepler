@@ -10,7 +10,8 @@ use crate::{
 use kepler_anim::Doing;
 use kepler_anim::{Animator, Ik, States, TICKS_PER_SECOND};
 use kepler_arena::{
-    Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
+    Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, SCREEN_FLAGS, SCREEN_NUMBERS,
+    SCREENS, Setup, on_ground,
 };
 use kepler_audio::{Cue, Kind, Sounds};
 use kepler_ecs::Entity;
@@ -18,7 +19,7 @@ use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
 use kepler_replay::{Game, Header};
 use kepler_ugas::CueKind;
-use kepler_ui::{Color, Edges, Occlusion, Shown, Tag, Values};
+use kepler_ui::{Color, Edges, Names, Occlusion, Screen, Shown, Tag, Values};
 use std::{
     collections::{BTreeMap, BTreeSet},
     f32::consts::{FRAC_PI_2, PI, TAU},
@@ -27,6 +28,20 @@ use std::{
 
 /// Every run is the same. Nothing in the documents is random yet.
 const SEED: u64 = 7;
+
+/// What the screens of this sample can show. Its show fills them in.
+pub const NAMES: Names<'static> = Names {
+    numbers: &SCREEN_NUMBERS,
+    flags: &SCREEN_FLAGS,
+};
+
+/// The screens of this sample.
+///
+/// # Errors
+/// All that is wrong with them.
+pub fn screens() -> Result<Vec<Screen>, String> {
+    crate::hud::read(&SCREENS, "ui/", &NAMES)
+}
 
 const FLOOR: [u8; 3] = [126, 134, 128];
 const FRIEND: [u8; 3] = [52, 120, 246];
@@ -1438,7 +1453,7 @@ mod tests {
     }
 
     fn flags(values: &Values) -> Vec<&'static str> {
-        let flags = crate::hud::NAMES.flags.iter();
+        let flags = NAMES.flags.iter();
         flags.copied().filter(|flag| values.flag(flag)).collect()
     }
 

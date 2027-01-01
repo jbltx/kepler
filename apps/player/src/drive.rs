@@ -3,7 +3,7 @@
 //! and the project's camera rig moves by the same actions. Nothing here knows a game.
 
 use crate::{project::Played, rig::Rig, show::Controls};
-use kepler_input::{DeviceInput, Documents, Router};
+use kepler_input::{DeviceInput, Documents, Router, Store};
 use kepler_math::{Quat, Vec3};
 use kepler_project::Project;
 use kepler_render::View;
@@ -80,6 +80,20 @@ impl Drive {
             new
         });
         self.actions = actions;
+    }
+
+    /// With the keys that the player changed in the menu of keys, kept in `store`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the keys screen of the window (#325) changes them"
+        )
+    )]
+    pub fn kept_in(project: &Project, store: Store) -> Self {
+        let mut drive = Self::new(project);
+        drive.controls.load(&store.read().unwrap_or_default());
+        drive
     }
 
     /// The value of an action now: the first number of what its keys give.
