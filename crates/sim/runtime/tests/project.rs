@@ -789,6 +789,37 @@ mod systems {
         }
     }
 
+    /// At the first tick, spawns an entity, keeps it out of the regions, and despawns it.
+    pub struct Vanish;
+    impl System for Vanish {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.n")];
+        fn run(tick: &mut Tick) {
+            vanish(tick, true);
+        }
+    }
+
+    /// `Vanish` without keeping it out.
+    pub struct Blink;
+    impl System for Blink {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.n")];
+        fn run(tick: &mut Tick) {
+            vanish(tick, false);
+        }
+    }
+
+    fn vanish(tick: &mut Tick, out: bool) {
+        if tick.resource("t.n").is_empty() {
+            let new = tick.spawn();
+            if out {
+                tick.keep_out_of_regions(new, true);
+            }
+            tick.despawn(new);
+        }
+        tick.set_resource("t.n", &[1.0]);
+    }
+
     /// Moves an entity without a body.
     pub struct Ghost;
     impl System for Ghost {
@@ -816,6 +847,8 @@ mod systems {
         system "Leave" = Leave;
         system "Gate" = Gate;
         system "NoOne" = NoOne;
+        system "Vanish" = Vanish;
+        system "Blink" = Blink;
         system "Look" = Look;
         system "Lost" = Lost;
         system "Odd" = Odd;
@@ -1378,4 +1411,18 @@ fn leaving_the_regions_needs_an_entity_that_is_alive() {
     assert!(failures[0].contains("NoOne: "), "{failures:?}");
     assert!(failures[0].ends_with("isn't alive"), "{failures:?}");
     assert_eq!(runtime.values("t.left"), Some(vec![]));
+}
+
+#[test]
+fn the_next_update_forgets_an_entity_kept_out_that_is_gone() {
+    let mut vanished = with_systems(&["Vanish"]).unwrap();
+    let mut blinked = with_systems(&["Blink"]).unwrap();
+    vanished.tick().unwrap();
+    blinked.tick().unwrap();
+    assert_eq!(vanished.take_failures(), Vec::<String>::new());
+    let hash = |runtime: &Runtime| runtime.world().hash().unwrap();
+    assert_ne!(hash(&vanished), hash(&blinked), "the mark is there");
+    vanished.tick().unwrap();
+    blinked.tick().unwrap();
+    assert_eq!(hash(&vanished), hash(&blinked));
 }

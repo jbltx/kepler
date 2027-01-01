@@ -180,17 +180,14 @@ pub(crate) fn regions(world: &mut World, effects: &[Vec<EffectId>]) {
             all.0.entry((place, entity)).or_default().extend(applied);
         }
     }
-    take_back(world, &ids, None);
+    take_back(world, &ids);
 }
 
-/// Takes back what each region applied to those who are no longer inside, or only to `only`.
-/// Forgets the marks of entities that are gone.
-fn take_back(world: &mut World, ids: &[RegionId], only: Option<Entity>) {
+/// Takes back what each region applied to those who are no longer inside. Forgets the marks of
+/// entities that are gone.
+fn take_back(world: &mut World, ids: &[RegionId]) {
     let mut all = std::mem::take(&mut world.resource_mut::<Applied>().0);
     all.retain(|(place, entity), handles| {
-        if only.is_some_and(|only| only != *entity) {
-            return true;
-        }
         let Some(id) = usize::try_from(*place).ok().and_then(|i| ids.get(i)) else {
             return world.contains(*entity);
         };
@@ -231,7 +228,8 @@ pub(crate) fn answer(
 }
 
 /// Takes an entity out of each region it is in, and takes back what that region applied. Returns
-/// how many regions it left.
+/// how many regions it left. Who left before and still holds what a region applied, because a
+/// removal failed, gets another try: the next update would give it one anyway.
 fn leave(world: &mut World, entity: Entity) -> u64 {
     let ids: Vec<RegionId> = world.part::<Regions>(Regions::NAME).ids().collect();
     let mut left = 0;
@@ -241,6 +239,6 @@ fn leave(world: &mut World, entity: Entity) -> u64 {
         let others = others.filter(|e| *e != entity).collect();
         left += regions.visit(id, others).left.len() as u64;
     }
-    take_back(world, &ids, Some(entity));
+    take_back(world, &ids);
     left
 }
