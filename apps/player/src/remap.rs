@@ -11,6 +11,8 @@ pub struct Remaps {
     mapper: Mapper,
     store: Option<Store>,
     action_set: String,
+    /// The platform of the project's mapping: a remap is kept under it, `None` included.
+    platform: Option<String>,
 }
 
 impl Remaps {
@@ -19,6 +21,7 @@ impl Remaps {
     pub fn new(mapping: Mapping) -> Self {
         Self {
             action_set: mapping.action_set.clone(),
+            platform: mapping.platform.clone(),
             mapper: Mapper::new(vec![mapping], Some(PLATFORM)),
             store: None,
         }
@@ -45,7 +48,7 @@ impl Remaps {
         };
         let slot = kepler_input::Slot {
             action_set: self.action_set.clone(),
-            platform: Some(PLATFORM.into()),
+            platform: self.platform.clone(),
             action: action.to_owned(),
             authored,
         };
@@ -196,6 +199,15 @@ mod tests {
         assert_eq!(remaps.key("Wave", "Key.E"), "Mouse.LeftButton");
         assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Key.E");
         assert_eq!(remaps.key("Grab", "Pen.Tip"), "Pen.Tip");
+    }
+
+    #[test]
+    fn a_mapping_of_every_platform_gives_its_changed_keys() {
+        let mut every = mapping();
+        every.platform = None;
+        let mut remaps = Remaps::new(every);
+        change(&mut remaps, "Grab:Mouse.LeftButton:Key.F").unwrap();
+        assert_eq!(remaps.key("Grab", "Mouse.LeftButton"), "Key.F");
     }
 
     #[test]
