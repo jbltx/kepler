@@ -134,7 +134,7 @@ fn stand_up(tick: &mut Tick, unit: Entity, down: &[f64]) {
 }
 
 /// `StandUpEffect`, and the body at the spawn, without linear velocity. The SDK can't set a spin,
-/// so a body keeps the one it had.
+/// so a body keeps the one it had. Without a spawn the body keeps its pose and velocity.
 fn refresh(tick: &mut Tick, unit: Entity) {
     let _ = tick.apply_effect(unit, STAND_UP);
     let spawn = tick.get(SPAWN, unit).unwrap_or_default();

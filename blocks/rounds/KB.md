@@ -42,7 +42,7 @@ The block brings one system, `Rounds`. It plays a match as rounds between teams 
 
 - The block doesn't touch the body of a unit that goes down: the game shows it, by `State.Dead` or `rounds_down`. The chase, minds and perception blocks leave a unit with `State.Dead` alone.
 - A round of only one team never ends.
-- The block sets the linear velocity of a body that stands up, or starts a round, to 0, but keeps its spin: the SDK can't set an angular velocity yet (#996). A body that spins can roll away from its spawn.
+- A unit with a `rounds_spawn` that stands up, or starts a round, gets its body at the spawn with a linear velocity of 0, but keeps its spin: the SDK can't set an angular velocity yet (#996). A body that spins can roll away from its spawn. The block doesn't touch the body of a unit without a `rounds_spawn`, not even its velocity.
 - A unit that goes down in the tick the round ends, with lives left, counts as standing for its team. Once the round is over, nobody stands up until the next round.
 - A `KnockedOutEffect` that a rule refuses leaves the unit down all the same, without `State.Dead`, and `handle` 0. The same holds for `RoundWonEffect` and `RoundLostEffect`: the round is over all the same.
 - Keep `KnockedOutEffect`, `RoundWonEffect` and `RoundLostEffect` `Infinite`, without stacking, and let only the block remove them. The block removes each by its handle, and a handle that went already fails the system for that tick.
