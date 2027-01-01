@@ -1,0 +1,178 @@
+//! Runs the neutral project in `tests/abilities`: the input actions of player 0 activate the
+//! abilities granted with them on the entity with their `playerIndex`, and on no other.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kepler_cook::{Cook, Store};
+use kepler_project::{Project, Step};
+use kepler_replay::{Game, Recorder, play};
+use kepler_runtime::{Actions, Runtime};
+use kepler_script::{Engine, Script};
+use kepler_ugas::AttributeId;
+
+const SEED: u64 = 11;
+
+fn source(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(name)
+}
+
+fn load(name: &str) -> Project {
+    kepler_project::load(&source(name)).unwrap_or_else(|problems| panic!("{problems:#?}"))
+}
+
+/// The abilities project with the drift block of `tests/project` after UGAS, so that a script runs
+/// in the same tick as the abilities.
+fn project() -> Project {
+    let mut project = load("abilities");
+    let drift = load("project");
+    project.blocks = drift.blocks;
+    project.tick = drift.tick;
+    project.order.push(Step::System(0));
+    project
+}
+
+fn native(project: &Project) -> Runtime {
+    let script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
+    Runtime::new(project, scripts, SEED).unwrap()
+}
+
+fn press(player: u32, names: &[&str]) -> Actions {
+    Actions {
+        player,
+        values: names.iter().map(|name| (name.to_string(), 1.0)).collect(),
+    }
+}
+
+fn count(runtime: &Runtime, instance: &str, attribute: &str) -> f64 {
+    let entity = runtime.entity(instance).unwrap();
+    let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+    view.current(AttributeId::of(attribute)).unwrap()
+}
+
+fn counts(runtime: &Runtime, instance: &str) -> [f64; 4] {
+    ["Energy", "Zaps", "Hums", "Lets"].map(|a| count(runtime, instance, a))
+}
+
+/// What player 0 presses at each tick: `Zap` pressed and let go, pressed again within the cooldown,
+/// and held; `Hum` held for 3 ticks; `Let` pressed for 2 ticks and let go; a `Tap`; and `Zap`
+/// pressed by player 1, who controls nothing.
+fn script(tick: u32) -> Vec<Actions> {
+    match tick {
+        1 | 3 => vec![press(0, &["Zap"])],
+        20..=23 => vec![press(0, &["Zap"])],
+        30..=32 => vec![press(0, &["Hum"])],
+        40 | 41 => vec![press(0, &["Let"])],
+        50 => vec![press(0, &["Tap"])],
+        60 => vec![press(1, &["Zap"])],
+        70 => vec![press(0, &["Zap", "Hum", "Let"])],
+        _ => vec![],
+    }
+}
+
+fn run(runtime: &mut Runtime) -> Vec<u64> {
+    let mut hashes = vec![];
+    for tick in 0..80 {
+        for input in script(tick) {
+            runtime.input(&input).unwrap();
+        }
+        runtime.tick().unwrap();
+        hashes.push(runtime.world().hash().unwrap());
+    }
+    hashes
+}
+
+#[test]
+fn a_press_activates_the_abilities_granted_with_its_action() {
+    let mut runtime = native(&project());
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    // The cost is paid, the ability ran, and its cooldown holds a second press.
+    assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
+    runtime.tick().unwrap();
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
+    // Nobody controls the other entity.
+    assert_eq!(counts(&runtime, "free"), [3.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn pressed_released_and_held_follow_the_trigger_of_the_action() {
+    let mut runtime = native(&project());
+    let mut at = BTreeMap::new();
+    for tick in 0..80 {
+        for input in script(tick) {
+            runtime.input(&input).unwrap();
+        }
+        runtime.tick().unwrap();
+        at.insert(tick, counts(&runtime, "mine"));
+    }
+    // Two presses within the cooldown of 0.1 s: one zap.
+    assert_eq!(at[&3], [2.0, 1.0, 0.0, 0.0]);
+    // A press held for 4 ticks is one press.
+    assert_eq!(at[&23], [1.0, 2.0, 0.0, 0.0]);
+    // `WhileHeld` runs at each tick that the action is on.
+    assert_eq!(at[&29][2], 0.0);
+    assert_eq!(at[&32][2], 3.0);
+    // `OnReleased` runs at the tick after the last one that sent it.
+    assert_eq!(at[&41][3], 0.0);
+    assert_eq!(at[&42][3], 1.0);
+    // A tap isn't timed yet, and player 1 controls nothing.
+    assert_eq!(at[&69], [1.0, 2.0, 3.0, 1.0]);
+    // Three actions in one tick: the last zap and one hum, then the release.
+    assert_eq!(at[&70], [0.0, 3.0, 4.0, 1.0]);
+    assert_eq!(at[&79], [0.0, 3.0, 4.0, 2.0]);
+    assert_eq!(counts(&runtime, "free"), [3.0, 0.0, 0.0, 0.0]);
+    assert!(runtime.take_failures().is_empty());
+}
+
+#[test]
+fn a_replay_of_the_inputs_gives_the_same_hashes() {
+    let project = project();
+    let runtime = native(&project);
+    let header = runtime.header();
+    let mut recorder = Recorder::new(runtime, header, 10);
+    let mut hashes = vec![];
+    for tick in 0..80 {
+        for input in script(tick) {
+            recorder.input(input).unwrap();
+        }
+        recorder.advance(1).unwrap();
+        hashes.push(recorder.game().world().hash().unwrap());
+    }
+    let (replay, played) = recorder.finish().unwrap();
+    assert_eq!(counts(&played, "mine"), [0.0, 3.0, 4.0, 2.0]);
+    let again = play(&replay, native(&project), || native(&project)).unwrap();
+    assert_eq!(
+        again.world().hash().unwrap(),
+        played.world().hash().unwrap()
+    );
+    assert_eq!(hashes, run(&mut native(&project)));
+}
+
+/// The block runs in the wasm sandbox, in the same ticks as the abilities, with the bits of native
+/// code.
+#[test]
+fn abilities_bound_to_input_give_the_same_hashes_with_a_wasm_block() {
+    let folder = |name: &str| {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("runtime")
+            .join(name)
+    };
+    let cook = Cook::new(folder("build"), Store::new(folder("store")));
+    let manifest = source("project").join("blocks/drift/systems/drift/Cargo.toml");
+    let cooked = cook.cook(&manifest).unwrap();
+    let code = cook.store().get(cooked.hash).unwrap().unwrap();
+    let script = Script::wasm(&Engine::new(), &code).unwrap();
+    let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
+    let project = project();
+    let mut wasm = Runtime::new(&project, scripts, SEED).unwrap();
+    let hashes = run(&mut wasm);
+    assert!(wasm.take_failures().is_empty());
+    assert_eq!(counts(&wasm, "mine"), [0.0, 3.0, 4.0, 2.0]);
+    assert_eq!(hashes, run(&mut native(&project)));
+}

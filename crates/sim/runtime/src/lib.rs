@@ -21,6 +21,10 @@
 //!   applied, and keep it out of all regions until it lets it in again.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
+//! - Before UGAS ticks, a player's input actions activate the abilities granted with their
+//!   `inputId` on the entity of the placement with that player's `playerIndex` (UGAS §11.9): at the
+//!   press of an `OnPressed` action, the release of an `OnReleased` one, and at each tick that a
+//!   `WhileHeld` one is on. An action is on while its value isn't 0.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
 //!   an input. A server's `Rules` is a closure over it.
 //! - [`Runtime::session`] says how many times the world started again, and the outcome that the
@@ -52,8 +56,8 @@ use kepler_project::{Body, Motion, Project, Shape, Step as Planned};
 use kepler_replay::{Game, Header};
 use kepler_rollback::Pads;
 use kepler_script::{Access, Script, SystemHost, Table, Values};
-use kepler_ugas::EffectId;
 use kepler_ugas::content::Content;
+use kepler_ugas::{EffectId, InputId};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -139,6 +143,36 @@ impl Resource for Pending {
     const NAME: &str = "runtime.actions";
 }
 
+/// The actions that were on at the last tick, for each player, to tell a press from a hold. Only in
+/// a world where a placement has a player: nobody else receives input.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct On(Vec<BTreeSet<String>>);
+
+impl Resource for On {
+    const NAME: &str = "runtime.on";
+}
+
+/// When an action activates the abilities granted with it: its `triggerBehavior` (UGAS §11.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Pressed,
+    Released,
+    Held,
+    /// `OnTap` and `OnDoubleTap`, which the runtime doesn't time yet.
+    Never,
+}
+
+impl Trigger {
+    fn fires(self, was: bool, is: bool) -> bool {
+        match self {
+            Self::Pressed => !was && is,
+            Self::Released => was && !is,
+            Self::Held => is,
+            Self::Never => false,
+        }
+    }
+}
+
 /// The stream that block systems draw from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Stream(Pcg32);
@@ -213,6 +247,10 @@ pub struct Runtime {
     /// The entity of each placement instance.
     instances: BTreeMap<String, Entity>,
     actions: BTreeSet<String>,
+    /// How each action triggers abilities, by its name.
+    triggers: BTreeMap<String, Trigger>,
+    /// The entity that each player controls: the first placement with their `playerIndex`.
+    controlled: BTreeMap<u32, Entity>,
     content: u64,
     scripts_hash: u64,
     seed: u64,
@@ -290,6 +328,7 @@ impl Runtime {
         let mut random = Pcg32::new(seed, 1);
         let mut entities = Vec::new();
         let mut instances = BTreeMap::new();
+        let mut controlled = BTreeMap::new();
         for scene in &project.game.scenes {
             for placement in &scene.placements {
                 let entity = world.spawn();
@@ -300,6 +339,9 @@ impl Runtime {
                 if let Some(instance) = &placement.instance {
                     instances.entry(instance.clone()).or_insert(entity);
                 }
+                if let Some(player) = placement.player {
+                    controlled.entry(player).or_insert(entity);
+                }
             }
         }
         // UGAS §18.3: the regions, then the placements, then who is inside.
@@ -307,6 +349,9 @@ impl Runtime {
         scene::regions(&mut world, &regions);
         world.set_resource(Pending::default());
         world.set_resource(Stream(Pcg32::new(seed, 2)));
+        if !controlled.is_empty() {
+            world.set_resource(On::default());
+        }
         // Each part that a system declares, once, before the first tick. All are checked first,
         // since the world panics on a name it already has.
         let mut parts: BTreeMap<&str, &Access> = BTreeMap::new();
@@ -352,6 +397,8 @@ impl Runtime {
             regions,
             instances,
             actions: input_actions(&project.game.documents),
+            triggers: triggers(&project.game.documents),
+            controlled,
             content: content_hash(&project.name, &project.game.documents, &project.bodies),
             scripts_hash: if scripts_bytes.is_empty() {
                 0
@@ -427,8 +474,46 @@ impl Runtime {
             .collect()
     }
 
+    /// Activates the abilities that the actions of this tick trigger, for each player in order, and
+    /// each action by name. Every grant of the action is tried, as UGAS §11.9 says: one that fails
+    /// its checks says so in the events of UGAS, like any other activation.
+    fn trigger_abilities(&mut self) {
+        if self.controlled.is_empty() {
+            return;
+        }
+        let pending = self.world.resource::<Pending>().0.clone();
+        let before = std::mem::take(&mut self.world.resource_mut::<On>().0);
+        let players = pending.len().max(before.len());
+        let mut now = Vec::with_capacity(players);
+        let none = BTreeSet::new();
+        for player in 0..players {
+            let on: BTreeSet<String> = pending
+                .get(player)
+                .into_iter()
+                .flatten()
+                .filter(|(_, value)| **value != 0.0)
+                .map(|(name, _)| name.clone())
+                .collect();
+            let was = before.get(player).unwrap_or(&none);
+            let entity = u32::try_from(player)
+                .ok()
+                .and_then(|player| self.controlled.get(&player));
+            if let Some(&entity) = entity {
+                for name in on.union(was) {
+                    let trigger = self.triggers.get(name).copied().unwrap_or(Trigger::Never);
+                    if trigger.fires(was.contains(name), on.contains(name)) {
+                        kepler_ugas::trigger(&mut self.world, entity, InputId::of(name), None);
+                    }
+                }
+            }
+            now.push(on);
+        }
+        self.world.resource_mut::<On>().0 = now;
+    }
+
     /// Runs each step of the tick in its order.
     fn run_steps(&mut self) {
+        self.trigger_abilities();
         let actions = self.world.resource::<Pending>().0.clone();
         let random = self.world.resource::<Stream>().0.clone();
         let mut host = Host { actions, random };
@@ -569,6 +654,24 @@ fn input_actions(documents: &[Document]) -> BTreeSet<String> {
         .filter(|d| d.kind == Kind::InputAction)
         .filter_map(Document::name)
         .map(str::to_owned)
+        .collect()
+}
+
+/// The trigger of each `InputAction` document, by its name. `OnPressed` if it names none.
+fn triggers(documents: &[Document]) -> BTreeMap<String, Trigger> {
+    documents
+        .iter()
+        .filter(|d| d.kind == Kind::InputAction)
+        .filter_map(|d| {
+            let trigger = d.value.as_map()?.get("triggerBehavior");
+            let trigger = match trigger.and_then(Value::as_text) {
+                None | Some("OnPressed") => Trigger::Pressed,
+                Some("OnReleased") => Trigger::Released,
+                Some("WhileHeld") => Trigger::Held,
+                Some(_) => Trigger::Never,
+            };
+            Some((d.name()?.to_owned(), trigger))
+        })
         .collect()
 }
 
