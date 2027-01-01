@@ -1,0 +1,23 @@
+name = "seek"
+version = "1.0.0"
+about = "Players drive bodies with two axes, and other bodies roll toward the nearest driven one."
+license = "MIT"
+adds = [
+    "entities/seek_attribute_set.yaml",
+    "systems/seek/Cargo.toml",
+    "systems/seek/src/lib.rs",
+    "systems/seek/src/drive.rs",
+    "systems/seek/src/seek.rs",
+]
+
+[needs]
+inputActions = ["MoveX", "MoveZ"]
+
+[[system]]
+name = "Drive"
+crate = "seek"
+
+[[system]]
+name = "Seek"
+crate = "seek"
+writes = { resources = ["seek_caught"] }

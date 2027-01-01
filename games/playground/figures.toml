@@ -1,0 +1,9 @@
+# A ball draws each body, and the ground a flat box: both are primitives in models/.
+
+[[figure]]
+controller = "Ball"
+model = "models/ball.gltf"
+
+[[figure]]
+instance = "floor"
+model = "models/ground.gltf"

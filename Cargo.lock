@@ -1750,6 +1750,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-block-seek"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-blocks"
 version = "0.0.0"
 dependencies = [
@@ -2026,6 +2033,22 @@ dependencies = [
  "web-time",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "kepler-playground"
+version = "0.0.0"
+dependencies = [
+ "kepler-block-seek",
+ "kepler-cook",
+ "kepler-physics",
+ "kepler-project",
+ "kepler-protocol",
+ "kepler-replay",
+ "kepler-runtime",
+ "kepler-script",
+ "kepler-ui",
+ "serde_json",
 ]
 
 [[package]]

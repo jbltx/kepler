@@ -1,0 +1,39 @@
+# The things of the playground. Each has the block's `SeekSet`: the overrides say who drives it and
+# who seeks.
+kind: Controller
+name: Ground
+attributeSets:
+  - name: SeekSet
+---
+kind: Controller
+name: Ball
+attributeSets:
+  - name: SeekSet
+---
+kind: Scene
+name: Playground
+placements:
+  - controller: Ground
+    instanceId: floor
+    position: [0, -1, 0]
+  - controller: Ball
+    instanceId: driven
+    position: [0, 0.5, 0]
+    attributeOverrides:
+      Seat: 1
+      Speed: 4
+  - controller: Ball
+    instanceId: seeker-1
+    position: [8, 0.5, 0]
+    attributeOverrides:
+      Seeks: 1
+  - controller: Ball
+    instanceId: seeker-2
+    position: [-8, 0.5, 6]
+    attributeOverrides:
+      Seeks: 1
+  - controller: Ball
+    instanceId: seeker-3
+    position: [0, 0.5, -12]
+    attributeOverrides:
+      Seeks: 1
