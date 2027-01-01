@@ -151,6 +151,31 @@ fn the_speed_is_the_units_attribute_from_0_to_500() {
 }
 
 #[test]
+fn the_fastest_walk_leaves_room_for_the_fall() {
+    // Physics refuses a velocity above 500 m/s, fall included: the walk gets what is left.
+    for fall in [-20.0, -1.0, 30.0] {
+        let mut runtime = native(&format!("walk-fastest-{fall}"));
+        drive(&mut runtime, 0.0);
+        let who = entity(&runtime, "strider");
+        let spec = EffectSpec::new(EffectId::of("Rush"));
+        apply_from_world(runtime.world_mut(), who, spec).unwrap();
+        runtime
+            .world_mut()
+            .part_mut::<Physics>(Physics::NAME)
+            .set_velocity(who, kepler_math::Vec3::new(0.0, fall as f32, 0.0))
+            .unwrap();
+        // `hold` fails on a system that fails.
+        hold(&mut runtime, &[("WalkForward", 1.0)], 1);
+        let [x, z] = velocity(&runtime);
+        let left = (500.0_f64 * 500.0 - fall * fall).sqrt();
+        assert!(
+            x.abs() < 1e-3 && (-left - 0.5..=-left * 0.98).contains(&z),
+            "{fall}: {z}"
+        );
+    }
+}
+
+#[test]
 fn a_unit_nobody_walks_is_left_alone() {
     let mut runtime = native("walk-nobody");
     // No driver: the actions move nothing, and the block doesn't stop what moves.

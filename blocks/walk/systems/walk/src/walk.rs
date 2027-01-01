@@ -19,6 +19,9 @@ const SPEED: &str = "WalkSpeed";
 
 /// The fastest walk, in metres per second: the fastest velocity that a system may set.
 const FASTEST: f64 = 500.0;
+/// The fastest velocity that the walk sets, fall included. Physics checks the speed in `f32`,
+/// whose rounding may add a few parts in ten million: this stays clear of them.
+const FASTEST_SET: f64 = FASTEST * (1.0 - 1e-6);
 
 /// Ahead without a `walk_facing`: along -Z, so that the right is along +X.
 const AHEAD: [f64; 2] = [0.0, -1.0];
@@ -46,8 +49,24 @@ impl System for Walk {
             let x = (forward * ax + right * rx) * speed;
             let z = (forward * az + right * rz) * speed;
             let [_, y, _] = tick.velocity(unit);
+            // Physics refuses a velocity above its limit, fall included: the fall keeps its
+            // speed, and the walk gets what is left.
+            let [x, z] = within(x, z, FASTEST_SET * FASTEST_SET - y * y);
             tick.set_velocity(unit, [x, y, z]);
         }
+    }
+}
+
+/// `[x, z]`, shortened to a square length of at most `most`.
+fn within(x: f64, z: f64, most: f64) -> [f64; 2] {
+    let length = x * x + z * z;
+    if length <= most {
+        [x, z]
+    } else if most > 0.0 {
+        let scale = math::sqrt(most / length);
+        [x * scale, z * scale]
+    } else {
+        [0.0, 0.0]
     }
 }
 

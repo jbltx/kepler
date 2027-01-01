@@ -44,6 +44,7 @@ A game whose camera turns writes the way the camera looks into `walk_facing`, so
 - It leaves a unit without `walk_driver` alone, also its velocity. A `walk_driver` that is no player who sends actions, or no whole number, walks nothing.
 - Another system that sets the velocity of the same body, such as the minds block, wins if it runs later in `tick`. Give a unit to one at a time.
 - A body that spins keeps its spin when it stops: the SDK can't set an angular velocity yet (#996). A sphere then rolls on a little. A box or a capsule doesn't.
+- Physics refuses a body faster than 500 m/s, fall included. A unit that walks fast while it falls keeps its fall, and walks a little slower: its speed along the ground is what is left.
 - A unit without a body fails the system.
 
 ## The tests
