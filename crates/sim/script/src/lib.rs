@@ -43,7 +43,7 @@ pub use count::MAX_DEPTH;
 pub use error::{Error, Failure};
 pub use kepler_sdk::{
     CaptureTime,
-    abi::{Action, Ask, Operation},
+    abi::{Action, Ask, Gameplay, Operation},
 };
 #[cfg(feature = "wasm")]
 pub use prepare::MAX_PAGES;
@@ -53,7 +53,7 @@ pub use script::{
     Calculation, Capture, Cause, ExecutionHost, Outcome, Script, Side, Step, System, SystemHost,
     Task, TaskHost, Wake,
 };
-pub use system::{Access, Space, Table, Values};
+pub use system::{Access, Play, Space, Table, Values};
 #[cfg(feature = "wasm")]
 pub use value::{Saved, Value};
 #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]

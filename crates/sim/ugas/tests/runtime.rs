@@ -311,6 +311,11 @@ fn a_view_lists_attributes_and_active_effects() {
     let last = handle("Endless", NonZeroU32::MIN);
 
     let view = view(&world, entity).unwrap();
+    let waiting: Vec<_> = view.waiting().collect();
+    assert_eq!(
+        waiting,
+        [(view.handles().nth(2).unwrap(), EffectId::of("Queued"))]
+    );
     assert!(view.attributes().any(|name| name == "Health"));
     assert!(
         view.attributes()
@@ -343,6 +348,47 @@ fn a_view_lists_attributes_and_active_effects() {
             },
         ]
     );
+}
+
+#[test]
+fn content_knows_each_tag_that_a_controller_can_have_and_its_parents() {
+    let effect = EffectDef {
+        granted_tags: vec![Tag::new("State.Burning")],
+        ..lasting("Burn", 1.0)
+    };
+    let described = EffectDef {
+        effect_tags: vec![Tag::new("Effect.Fire")],
+        ..lasting("Glow", 1.0)
+    };
+    let ability = AbilityDef {
+        name: "Guard".into(),
+        owned_tags: vec![Tag::new("State.Guarding")],
+        ..AbilityDef::default()
+    };
+    let owner = ControllerDef {
+        name: "Thing".into(),
+        owned_tags: vec![Tag::new("Team.Red")],
+        ..ControllerDef::default()
+    };
+    let content = Content::new(Definitions {
+        effects: vec![effect, described],
+        controllers: vec![owner],
+        abilities: vec![ability],
+        ..Definitions::default()
+    })
+    .unwrap();
+    for known in [
+        "Team.Red",
+        "Team",
+        "State.Burning",
+        "State",
+        "State.Guarding",
+    ] {
+        assert!(content.knows_tag(TagId::of(known)), "{known}");
+    }
+    for unknown in ["Team.Blue", "State.Burning.Hot", "Effect.Fire", "Burning"] {
+        assert!(!content.knows_tag(TagId::of(unknown)), "{unknown}");
+    }
 }
 
 /// UGAS §5.2: a write clamps a bound before the attribute that it bounds, whatever comes first in

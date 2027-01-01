@@ -54,7 +54,7 @@ export function play({ exports, player }) {
     return new Uint8Array(exports.memory.buffer, exports.text(player), length).slice();
 }
 
-/** The systems' text after `ticks` ticks, as UTF-8. */
+/** The systems' text after `ticks` ticks, as UTF-8. With only the drift block, the text of `Warm`. */
 export function tick({ exports, player }, ticks) {
     const length = exports.run(player, ticks);
     return new Uint8Array(exports.memory.buffer, exports.text(player), length).slice();
