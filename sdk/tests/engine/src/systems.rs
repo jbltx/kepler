@@ -54,7 +54,18 @@ fn play(_: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec
         Gameplay::BaseAttribute => (-(length as f64)).to_le_bytes().to_vec(),
         Gameplay::Tag => (length * 2).to_le_bytes().to_vec(),
         Gameplay::Remove => 3_u64.to_le_bytes().to_vec(),
-        Gameplay::Apply | Gameplay::Grant => vec![u8::from(length.is_multiple_of(2))],
+        Gameplay::Apply => {
+            let handle = if length.is_multiple_of(2) {
+                length + bits
+            } else {
+                0
+            };
+            handle.to_le_bytes().to_vec()
+        }
+        Gameplay::Grant => vec![u8::from(length.is_multiple_of(2))],
+        // Only the handle that `Burn` on entity 5 gets.
+        Gameplay::RemoveHandle if name == "9" => vec![],
+        Gameplay::RemoveHandle => return Err(Error::NoHandle(name.into(), entity.to_string())),
         Gameplay::Revoke => vec![u8::from(bits == 5)],
     })
 }

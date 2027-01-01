@@ -379,7 +379,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     // Each answer from UGAS came back whole. The fake UGAS of the test engine gives them.
     let played = [
         11.0, -6.0, 10.0, 1.0, // attribute, base, tag count, has tag
-        1.0, 0.0, 3.0, // applied, refused, removed
+        9.0, -1.0, 3.0, // the handle of one applied, one refused, removed
         1.0, 1.0, 0.0, // granted, revoked, none to revoke
     ];
     let line = format!("SystemPlays: Ok(()), answers: {played:?}");
@@ -390,7 +390,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let line = line.unwrap_or_else(|| panic!("{native}"));
     assert!(line.contains("the game has no effect `Nothing`"), "{line}");
     assert!(
-        line.ends_with("answers: [11.0, -6.0, 10.0, 1.0, 1.0, 0.0, 3.0, 1.0, 1.0, 0.0]"),
+        line.ends_with("answers: [11.0, -6.0, 10.0, 1.0, 9.0, -1.0, 3.0, 1.0, 1.0, 0.0]"),
         "{line}"
     );
 }
@@ -399,7 +399,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
 const WARM_TICKS: u32 = 40;
 
 /// The example of #943 with real UGAS: `Warm` of the runtime's drift block warms each slow body
-/// near the origin.
+/// near the origin. `Twice`, the example of #975, warms it twice and removes one by its handle.
 #[test]
 fn warm_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let drift = build("kepler-runtime-test-drift");
@@ -413,15 +413,21 @@ fn warm_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let native = warm(&mut script, WARM_TICKS);
     same(&native, &wasmtime);
 
-    let ticks = native.lines().filter(|l| l.starts_with("tick"));
-    assert_eq!(
-        ticks.count(),
-        WARM_TICKS as usize,
-        "no system failed: {native}"
-    );
-    // Warmed once, not at the threshold, too far away.
-    let speeds = "speeds: [Some(2.0), Some(1.5), Some(1.0)]";
-    assert!(native.lines().any(|l| l == speeds), "{native}");
+    for system in ["Warm", "Twice"] {
+        let ticks = native
+            .lines()
+            .filter(|l| l.starts_with(&format!("{system} tick")));
+        assert_eq!(
+            ticks.count(),
+            WARM_TICKS as usize,
+            "no system failed: {native}"
+        );
+        // Warmed once, not at the threshold, too far away. `Twice` removed one of its two by
+        // handle, and left the other.
+        let speeds =
+            format!("{system} speeds: [Some(2.0), Some(1.5), Some(1.0)], effects: [1, 0, 0]");
+        assert!(native.lines().any(|l| l == speeds), "{native}");
+    }
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`

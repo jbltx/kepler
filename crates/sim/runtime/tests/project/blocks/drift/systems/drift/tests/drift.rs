@@ -30,7 +30,8 @@ fn near(world: &World, ask: Ask, _: Entity, _: Entity, _: &[f64]) -> Result<Vec<
     Ok(bodies.iter().flat_map(|b| b.to_le_bytes()).collect())
 }
 
-/// A body's `Speed` is in `t.speed`, at its place in `t.near`. `Warmth` goes to `t.warmed`.
+/// A body's `Speed` is in `t.speed`, at its place in `t.near`. `Warmth` goes to `t.warmed`, and
+/// its handle is its place there, from 1. A handle that a system removes goes to `t.removed`.
 fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec<u8>, Error> {
     let bits = entity.to_bits();
     let place = world
@@ -48,7 +49,13 @@ fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result
                 .part_mut::<Values>("t.warmed")
                 .0
                 .push(f64::from_bits(bits));
-            Ok(vec![1])
+            let handle = world.part::<Values>("t.warmed").0.len() as u64;
+            Ok(handle.to_le_bytes().to_vec())
+        }
+        (Gameplay::RemoveHandle, digits) => {
+            let handle: f64 = digits.parse().unwrap();
+            world.part_mut::<Values>("t.removed").0.push(handle);
+            Ok(vec![])
         }
         _ => Err(Error::NoEffect(name.into())),
     }
@@ -97,7 +104,7 @@ fn scores_at_the_goal_and_starts_again() {
 fn warms_each_body_under_the_threshold() {
     let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
     let mut world = World::new();
-    for name in ["t.near", "t.speed", "t.warmed"] {
+    for name in ["t.near", "t.speed", "t.warmed", "t.removed"] {
         world.add_part(name, Values::default());
     }
     // Under, at and over 1.5.
@@ -113,4 +120,29 @@ fn warms_each_body_under_the_threshold() {
         warmed.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
         [bodies[0].to_bits()]
     );
+}
+
+#[test]
+fn warms_each_body_under_the_threshold_twice_and_takes_the_first_back() {
+    let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let mut world = World::new();
+    for name in ["t.near", "t.speed", "t.warmed", "t.removed"] {
+        world.add_part(name, Values::default());
+    }
+    // Under, at, under and over 1.5.
+    let bodies: Vec<f64> = (0..4)
+        .map(|_| f64::from_bits(world.spawn().to_bits()))
+        .collect();
+    world.part_mut::<Values>("t.near").0.clone_from(&bodies);
+    world.part_mut::<Values>("t.speed").0 = vec![1.0, 1.5, 0.5, 2.0];
+    let mut host = Host(vec![], Pcg32::new(1, 1));
+    script.run_system("Twice", &mut world, &mut host).unwrap();
+    let warmed = &world.part::<Values>("t.warmed").0;
+    let (under, other) = (bodies[0].to_bits(), bodies[2].to_bits());
+    assert_eq!(
+        warmed.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
+        [under, under, other, other]
+    );
+    // The first of each pair, by its handle.
+    assert_eq!(world.part::<Values>("t.removed").0, [1.0, 3.0]);
 }

@@ -122,7 +122,7 @@ pub mod prelude {
 /// Functions on `f64` with the same bits on every platform.
 pub use kepler_math::f64 as math;
 pub use state::{Reader, State, Writer};
-pub use system::{Access, Entity, Hit, Pose, System, Tick, component, resource};
+pub use system::{Access, EffectHandle, Entity, Hit, Pose, System, Tick, component, resource};
 pub use task::{Run, Task, Wake};
 
 /// Says what a crate offers, under the names that the game's data uses. A crate has one.
