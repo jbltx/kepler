@@ -3,6 +3,6 @@
   "kepler-ecs/restore": 12760586,
   "kepler-ecs/snapshot": 7461301,
   "kepler-physics/box_stack": 9421713,
-  "kepler-script/call": 4388,
+  "kepler-script/call": 3930,
   "kepler-ugas/apply_effect": 499044
 }
