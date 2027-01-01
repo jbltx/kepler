@@ -165,6 +165,9 @@ impl ProjectShow {
     }
 }
 
+/// The value of an environment variable, if it is set.
+type Var<'a> = dyn Fn(&str) -> Option<std::ffi::OsString> + 'a;
+
 /// Names the folder where the player cooks, as it does for `kepler play`.
 const CACHE: &str = "KEPLER_CACHE";
 
@@ -174,6 +177,15 @@ const CACHE: &str = "KEPLER_CACHE";
 /// # Errors
 /// What is wrong with the project, its code or its screens.
 pub fn open(folder: &Path, seed: u64) -> Result<(ProjectShow, Vec<Screen>), String> {
+    open_with(folder, seed, &|name| std::env::var_os(name))
+}
+
+/// [`open`], with `var` for the environment's variables.
+fn open_with(
+    folder: &Path,
+    seed: u64,
+    var: &Var<'_>,
+) -> Result<(ProjectShow, Vec<Screen>), String> {
     let project = kepler_project::load(folder).map_err(|problems| {
         let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
         format!("{}: {}", folder.display(), lines.join("\n"))
@@ -188,7 +200,7 @@ pub fn open(folder: &Path, seed: u64) -> Result<(ProjectShow, Vec<Screen>), Stri
         };
         let file = folder.join(file);
         let bytes = if file.file_name().is_some_and(|name| name == "Cargo.toml") {
-            cooked(&file, &cook_folder(folder)?, &block.name)?
+            cooked(&file, &cook_folder(folder, var)?, &block.name)?
         } else {
             std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?
         };
@@ -236,9 +248,9 @@ fn cooked(manifest: &Path, folder: &Path, block: &str) -> Result<Vec<u8>, String
 /// The folder where `kepler play` cooks the project in `project`, so that both share a cook: in
 /// `KEPLER_CACHE`, else in the user's cache folder, named by the hash of the project's full path.
 /// Never a folder that the project brings, as a cook empties part of it, and never a relative one.
-fn cook_folder(project: &Path) -> Result<PathBuf, String> {
+fn cook_folder(project: &Path, var: &Var<'_>) -> Result<PathBuf, String> {
     let var = |name| {
-        std::env::var_os(name)
+        var(name)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .filter(|folder| folder.is_absolute())
@@ -545,6 +557,118 @@ mod tests {
             panic!("an empty module started");
         };
         assert!(said.starts_with("the code of the block `drift`"), "{said}");
+    }
+
+    /// A copy of the test project in a new folder named by `name`, whose block's code is at `code`.
+    fn copy(name: &str, code: &str) -> PathBuf {
+        fn copy_all(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let to = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_all(&entry.path(), &to);
+                } else {
+                    std::fs::copy(entry.path(), to).unwrap();
+                }
+            }
+        }
+        let to = std::env::temp_dir().join(format!("kepler-open-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&to);
+        copy_all(&folder(), &to);
+        let manifest = to.join("project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("blocks/drift/drift.wasm", code);
+        std::fs::write(&manifest, text).unwrap();
+        to
+    }
+
+    /// Only `var` names these variables.
+    fn vars(set: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + use<> {
+        let set: BTreeMap<String, String> = set
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| set.get(name).map(Into::into)
+    }
+
+    /// The player cooks where `kepler play` does: in `KEPLER_CACHE`, else in the user's cache
+    /// folder, never in a relative one, and in a folder of its own for each project.
+    #[test]
+    fn a_project_cooks_in_the_cache_folder() {
+        let project = folder();
+        let named = |set: &[(&str, &str)]| cook_folder(&project, &vars(set));
+        let cache = named(&[("KEPLER_CACHE", "/cache"), ("HOME", "/home/me")]).unwrap();
+        assert!(cache.starts_with("/cache/cooked"), "{}", cache.display());
+        let other = cook_folder(&project.join("input"), &vars(&[("KEPLER_CACHE", "/cache")]));
+        assert_ne!(other.unwrap(), cache, "each project cooks apart");
+        if !cfg!(windows) {
+            let home = named(&[("KEPLER_CACHE", "cache"), ("HOME", "/home/me")]).unwrap();
+            assert!(home.starts_with("/home/me/.cache/kepler/cooked"));
+            let xdg = named(&[("XDG_CACHE_HOME", "/xdg"), ("HOME", "/home/me")]).unwrap();
+            assert!(xdg.starts_with("/xdg/kepler/cooked"));
+            let empty = named(&[("XDG_CACHE_HOME", ""), ("HOME", "/home/me")]).unwrap();
+            assert!(empty.starts_with("/home/me/.cache/kepler"));
+        }
+        let none = named(&[]).unwrap_err();
+        assert!(none.contains("KEPLER_CACHE"), "{none}");
+        let missing = project.join("no-such-project");
+        let gone = cook_folder(&missing, &vars(&[("KEPLER_CACHE", "/cache")])).unwrap_err();
+        assert!(gone.contains("no-such-project"), "{gone}");
+    }
+
+    /// A block whose code is a script crate is cooked, and a crate that doesn't cook is named.
+    #[test]
+    fn a_block_that_does_not_cook_is_named() {
+        let manifest = "blocks/drift/systems/drift/Cargo.toml";
+        let project = copy("uncooked", manifest);
+        std::fs::write(project.join(manifest), "not a manifest").unwrap();
+        let cache = std::env::temp_dir().join(format!("kepler-open-cache-{}", std::process::id()));
+        let cache = cache.to_str().unwrap();
+        let Err(said) = open_with(&project, SEED, &vars(&[("KEPLER_CACHE", cache)])) else {
+            panic!("a broken crate cooked");
+        };
+        assert!(said.starts_with("the block `drift` doesn't cook"), "{said}");
+        let Err(said) = open_with(&project, SEED, &vars(&[])) else {
+            panic!("it cooked without a cache folder");
+        };
+        assert!(said.contains("no cache folder"), "{said}");
+    }
+
+    /// `open` gives the project with its code and its screens, ready to play.
+    #[test]
+    fn a_project_opens_with_its_code_and_screens() {
+        let source = folder().join("blocks/drift/systems/drift/Cargo.toml");
+        let cache = std::env::temp_dir().join("kepler-player-cook-drift");
+        let wasm = cooked(&source, &cache, "drift").unwrap();
+        let project = copy("opened", "blocks/drift/drift.wasm");
+        std::fs::write(project.join("blocks/drift/drift.wasm"), wasm).unwrap();
+        let manifest = project.join("project.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str("\n[presentation]\nscreens = [\"ui/hud.json\"]\n");
+        std::fs::write(&manifest, text).unwrap();
+        let screen =
+            r#"{"kind": "Screen", "name": "Hud", "root": {"text": "Offset {drift.offset}"}}"#;
+        std::fs::create_dir_all(project.join("ui")).unwrap();
+        std::fs::write(project.join("ui/hud.json"), screen).unwrap();
+        let (mut show, screens) = open(&project, SEED).unwrap();
+        assert_eq!(screens.len(), 1);
+        assert_eq!(show.project().name, "drift-field");
+        let mut played = show.start();
+        for _ in 0..5 {
+            played.tick().unwrap();
+        }
+        assert_eq!(played.world_mut().tick(), 5);
+        assert_eq!(
+            texts(&screens[0].show(&show.values(&played)).unwrap()),
+            ["Offset 5"]
+        );
+        // Without its screen, the project says which file is missing.
+        std::fs::remove_file(project.join("ui/hud.json")).unwrap();
+        let Err(said) = open(&project, SEED) else {
+            panic!("a missing screen opened");
+        };
+        assert!(said.contains("hud.json"), "{said}");
     }
 
     /// Each start is the same game at tick 0.
