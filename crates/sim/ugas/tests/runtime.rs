@@ -365,9 +365,14 @@ fn content_knows_each_tag_that_a_controller_can_have_and_its_parents() {
         owned_tags: vec![Tag::new("State.Guarding")],
         ..AbilityDef::default()
     };
+    let owner = ControllerDef {
+        name: "Thing".into(),
+        owned_tags: vec![Tag::new("Team.Red")],
+        ..ControllerDef::default()
+    };
     let content = Content::new(Definitions {
         effects: vec![effect, described],
-        controllers: vec![hero(None)],
+        controllers: vec![owner],
         abilities: vec![ability],
         ..Definitions::default()
     })
