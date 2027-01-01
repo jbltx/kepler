@@ -1,0 +1,20 @@
+# How far and how wide an observer sees. Give this set to the controller of each observer.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: PerceptionAttributeSet
+attributes:
+  - name: SightRange
+    defaultBaseValue: 6.0
+    category: Statistic
+    metadata:
+      displayName: Sight range
+      description: How far the observer sees, in metres, up to 1000. Below 0.001 sees nobody
+  - name: SightHalfAngle
+    defaultBaseValue: 45.0
+    category: Statistic
+    metadata:
+      displayName: Sight half angle
+      description: How far from where it faces the observer sees, in degrees. 180 sees all around
+metadata:
+  displayName: Perception
+  description: How far and how wide an observer sees
