@@ -156,7 +156,7 @@ impl Resource for On {
 
 /// The role of each player, by [`Runtime::seat`]: `None` for one who holds none. In the world, so
 /// that a snapshot and a rollback keep who controls what. Only in a world where a role `controls`
-/// an entity.
+/// an entity, and some ability is granted with an `inputId`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Seated(Vec<Option<String>>);
 
@@ -381,6 +381,12 @@ impl Runtime {
         scene::regions(&mut world, &regions);
         world.set_resource(Pending::default());
         world.set_resource(Stream(Pcg32::new(seed, 2)));
+        // Without a grant bound to an input, no input activates anything: the world holds no state
+        // for it.
+        if !project.game.documents.iter().any(|d| binds_input(&d.value)) {
+            controlled.clear();
+            roles.values_mut().for_each(Vec::clear);
+        }
         let by_role = roles.values().any(|entities| !entities.is_empty());
         if by_role {
             controlled.clear();
@@ -739,6 +745,18 @@ fn input_actions(documents: &[Document]) -> BTreeSet<String> {
         .filter_map(Document::name)
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether `value` holds an `inputId` anywhere, such as in an ability that a controller or an effect
+/// grants.
+fn binds_input(value: &Value) -> bool {
+    match value {
+        Value::Map(map) => map
+            .iter()
+            .any(|(key, value)| key == "inputId" || binds_input(value)),
+        Value::List(list) => list.iter().any(binds_input),
+        _ => false,
+    }
 }
 
 /// The trigger of each `InputAction` document, by its name. `OnPressed` if it names none.

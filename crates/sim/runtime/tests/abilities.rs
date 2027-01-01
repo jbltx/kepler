@@ -252,3 +252,22 @@ fn a_snapshot_keeps_the_seats() {
     again.tick().unwrap();
     assert_eq!(counts(&again, "mine"), [2.0, 1.0, 0.0, 0.0]);
 }
+
+/// A project with no ability granted to an input keeps the world it had, even where a role
+/// `controls` an entity: nothing for input to route to.
+#[test]
+fn roles_add_no_state_without_a_grant_bound_to_an_input() {
+    let with = load("project");
+    assert!(with.roles.iter().any(|role| !role.controls.is_empty()));
+    let mut without = with.clone();
+    without.roles.clear();
+    let script = || Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let start = |project: &Project| {
+        let scripts = BTreeMap::from([("drift".to_string(), (script(), 1))]);
+        Runtime::new(project, scripts, SEED).unwrap()
+    };
+    assert_eq!(
+        start(&with).world().hash().unwrap(),
+        start(&without).world().hash().unwrap()
+    );
+}
