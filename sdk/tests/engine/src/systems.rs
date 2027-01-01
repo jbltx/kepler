@@ -70,6 +70,8 @@ fn play(_: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec
         Gameplay::LeaveRegions => (bits + 1).to_le_bytes().to_vec(),
         Gameplay::KeepOut => vec![u8::from(bits == 5)],
         Gameplay::LetIn => vec![u8::from(bits == 6)],
+        // Only entity 5 striking entity 6 starts.
+        Gameplay::Activate => vec![u8::from(bits == 5 && name == "6 Strike")],
     })
 }
 

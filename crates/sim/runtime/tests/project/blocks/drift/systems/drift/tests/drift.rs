@@ -32,7 +32,9 @@ fn near(world: &World, ask: Ask, _: Entity, _: Entity, _: &[f64]) -> Result<Vec<
 
 /// A body's `Speed` is in `t.speed`, at its place in `t.near`. `Warmth` goes to `t.warmed`, and
 /// its handle is its place there, from 1. A handle that a system removes goes to `t.removed`. Who
-/// is kept out of the regions, then who leaves them, goes to `t.shunned` with 1, then 0.
+/// is kept out of the regions, then who leaves them, goes to `t.shunned` with 1, then 0. Each try
+/// of `Strike` goes to `t.tried` as the striker, then the target; only the first body's try on the
+/// second starts.
 fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec<u8>, Error> {
     let bits = entity.to_bits();
     let place = world
@@ -63,6 +65,17 @@ fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result
             let handle: f64 = digits.parse().unwrap();
             world.part_mut::<Values>("t.removed").0.push(handle);
             Ok(vec![])
+        }
+        (Gameplay::Activate, _) => {
+            let (target, ability) = name.split_once(' ').unwrap();
+            assert_eq!(ability, "Strike");
+            let target: u64 = target.parse().unwrap();
+            let mut tried = world.part_mut::<Values>("t.tried");
+            tried
+                .0
+                .extend([f64::from_bits(bits), f64::from_bits(target)]);
+            let starts = place == Some(0) && tried.0.len() == 2;
+            Ok(vec![u8::from(starts)])
         }
         _ => Err(Error::NoEffect(name.into())),
     }
@@ -175,4 +188,28 @@ fn warms_each_body_under_the_threshold_twice_and_takes_the_first_back() {
     );
     // The first of each pair, by its handle.
     assert_eq!(world.part::<Values>("t.removed").0, [1.0, 3.0]);
+}
+
+#[test]
+fn strikes_each_other_body_and_warms_the_striker_where_it_starts() {
+    let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let mut world = World::new();
+    for name in ["t.near", "t.warmed", "t.tried"] {
+        world.add_part(name, Values::default());
+    }
+    let bodies: Vec<f64> = (0..3)
+        .map(|_| f64::from_bits(world.spawn().to_bits()))
+        .collect();
+    world.part_mut::<Values>("t.near").0.clone_from(&bodies);
+    let mut host = Host(vec![], Pcg32::new(1, 1));
+    script.run_system("Strike", &mut world, &mut host).unwrap();
+    let bits = |values: &[f64]| values.iter().map(|b| b.to_bits()).collect::<Vec<_>>();
+    let [a, b, c] = [0, 1, 2].map(|i| bodies[i].to_bits());
+    // Each on each other one, never on itself.
+    assert_eq!(
+        bits(&world.part::<Values>("t.tried").0),
+        [a, b, a, c, b, a, b, c, c, a, c, b]
+    );
+    // Only where it started.
+    assert_eq!(bits(&world.part::<Values>("t.warmed").0), [a]);
 }

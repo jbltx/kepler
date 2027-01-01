@@ -62,9 +62,11 @@ pub enum Error {
     /// A system removes an effect by a handle that the entity doesn't have, or no longer: its
     /// instance ended or went. The handle, then the entity.
     NoHandle(String, String),
+    /// A system tries an ability that the game lacks.
+    NoAbility(String),
     /// A system reads an attribute, by its name, of an entity that lacks it.
     NoAttribute(String, String),
-    /// A system reads or changes the attributes, tags or effects of an entity without a UGAS
+    /// A system reads or changes the attributes, tags, effects or abilities of an entity without a UGAS
     /// controller.
     NoController(String),
     /// UGAS refused what a system did, such as an effect that would write a Base Value beyond `f64`.
@@ -143,6 +145,7 @@ impl fmt::Display for Error {
                 f,
                 "entity {entity} has no effect with the handle `{handle}`: it ended or went"
             ),
+            Self::NoAbility(name) => write!(f, "the game has no ability `{name}`"),
             Self::NoAttribute(name, entity) => {
                 write!(f, "entity {entity} has no attribute `{name}`")
             }

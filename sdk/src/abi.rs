@@ -136,9 +136,10 @@ numbered! {
 }
 
 numbered! {
-    /// What a system reads or does through UGAS, by the name of an attribute, a tag or an effect.
+    /// What a system reads or does through UGAS, by the name of an attribute, a tag, an effect or an
+    /// ability.
     /// The engine goes through the UGAS runtime, so prediction, cues and replays see it as any other
-    /// effect. An attribute, effect or tag that the game lacks is an error.
+    /// effect. An attribute, effect, tag or ability that the game lacks is an error.
     Gameplay {
         /// The Current Value of an attribute of `entity`: one number.
         Attribute,
@@ -173,6 +174,11 @@ numbered! {
         /// Undoes `KeepOut`: `entity` enters regions again where its anchor is inside. The name is
         /// empty. 1 if it was kept out before, else 0.
         LetIn,
+        /// Tries the ability of `entity` with this name on a target, through the UGAS runtime, so
+        /// costs, cooldowns, tags and range apply. The name is the target as decimal digits, a
+        /// space, then the ability, such as `12 Strike`. 1 if it started, else 0. An ability that
+        /// the game lacks is an error.
+        Activate,
     }
 }
 
