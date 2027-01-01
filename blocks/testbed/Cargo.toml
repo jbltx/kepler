@@ -19,8 +19,10 @@ kepler-block-chase = { path = "../chase/systems/chase" }
 kepler-block-minds = { path = "../minds/systems/minds" }
 kepler-block-perception = { path = "../perception/systems/perception" }
 kepler-block-rounds = { path = "../rounds/systems/rounds" }
+kepler-block-walk = { path = "../walk/systems/walk" }
 kepler-cook = { workspace = true }
 kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
 kepler-project = { workspace = true }
 kepler-replay = { workspace = true }
