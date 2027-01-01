@@ -382,6 +382,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         9.0, -1.0, 3.0, // the handle of one applied, one refused, removed
         1.0, 1.0, 0.0, // granted, revoked, none to revoke
         6.0, 1.0, 0.0, 1.0, // regions left, kept out, not let in, let in
+        1.0, 0.0, // an ability started on one target, not on another
     ];
     let line = format!("SystemPlays: Ok(()), answers: {played:?}");
     assert!(native.lines().any(|l| l == line), "{native}");
@@ -398,6 +399,7 @@ const WARM_TICKS: u32 = 40;
 
 /// The example of #943 with real UGAS: `Warm` of the runtime's drift block warms each slow body
 /// near the origin. `Twice`, the example of #975, warms it twice and removes one by its handle.
+/// `Strike`, the example of #1001, tries an ability with a range and a cooldown on each other body.
 /// Then the example of #976 with the runtime's regions too: `Shun` takes a body that a region
 /// warmed out of the regions, and keeps it out.
 #[test]
@@ -413,7 +415,7 @@ fn warm_and_shun_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let native = warm(&mut script, WARM_TICKS) + &shun(&mut script, WARM_TICKS);
     same(&native, &wasmtime);
 
-    for system in ["Warm", "Twice"] {
+    for system in ["Warm", "Twice", "Strike"] {
         let ticks = native
             .lines()
             .filter(|l| l.starts_with(&format!("{system} tick")));
@@ -424,8 +426,13 @@ fn warm_and_shun_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         );
         // Warmed once, not at the threshold, too far away. `Twice` removed one of its two by
         // handle, and left the other.
-        let speeds =
-            format!("{system} speeds: [Some(2.0), Some(1.5), Some(1.0)], effects: [1, 0, 0]");
+        let speeds = match system {
+            // The first struck the second once, in range, and its cooldown held back the rest;
+            // the system warmed the striker at that one start. The second may not strike, and the
+            // third is out of range.
+            "Strike" => "Strike speeds: [Some(2.0), Some(2.5), Some(1.0)], effects: [2, 1, 0]",
+            _ => &format!("{system} speeds: [Some(2.0), Some(1.5), Some(1.0)], effects: [1, 0, 0]"),
+        };
         assert!(native.lines().any(|l| l == speeds), "{native}");
     }
     let ticks = native.lines().filter(|l| l.starts_with("Shun tick"));
