@@ -25,6 +25,7 @@ mod menu;
 mod orbit;
 mod picture;
 mod player;
+mod presented;
 mod project;
 mod remap;
 mod rig;

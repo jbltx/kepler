@@ -10,6 +10,8 @@ const CAUGHT: &str = "seek_caught";
 const REACH: f64 = 1.5;
 /// How far from the body it reached a seeker goes back, in metres.
 const BACK: f64 = 10.0;
+/// Applied to a seeker each time it reaches a driven body. Its cue is for the sounds.
+const CAUGHT_EFFECT: &str = "SeekCaughtEffect";
 
 pub struct Seek;
 
@@ -47,6 +49,7 @@ impl System for Seek {
             };
             if distance < REACH {
                 caught += 1.0;
+                tick.apply_effect(body, CAUGHT_EFFECT);
                 // Straight back, away from it. On top of it, back along X.
                 let (ax, az) = if distance > 0.0 {
                     (dx / distance, dz / distance)

@@ -55,7 +55,7 @@ apps/player/src/remap.rs 4
 apps/player/src/script.rs 5
 apps/player/src/settings.rs 13
 apps/player/src/web.rs 17
-apps/player/src/window.rs 58
+apps/player/src/window.rs 57
 apps/player/web/index.html 12
 apps/player/web/run.mjs 15
 crates/author/audit/tests/questions.rs 112

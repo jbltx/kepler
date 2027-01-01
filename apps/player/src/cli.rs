@@ -371,13 +371,13 @@ fn beside() -> PathBuf {
 /// Plays the project in `folder`, in a window or for `--frames` without one. With `natives`, its
 /// blocks' systems are native code, else their code is cooked to wasm.
 fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives>) -> Result {
-    let (show, screens) = match natives {
+    let (show, screens, table) = match natives {
         Some(natives) => crate::project::open_native(folder, PROJECT_SEED, natives)?,
         None => crate::project::open(folder, PROJECT_SEED)?,
     };
     let controls = crate::drive::Drive::new(show.project());
     let Some(frames) = options.frames else {
-        return window::play_project(show, controls, screens, !options.no_post);
+        return window::play_project(show, controls, screens, table, !options.no_post);
     };
     let presses = options.script.as_deref().map(script::read).transpose()?;
     let gpu = pollster::block_on(Gpu::new())?;

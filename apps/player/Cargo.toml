@@ -48,6 +48,7 @@ kepler-script = { workspace = true, features = ["wasm"] }
 lexopt = { workspace = true }
 png = { workspace = true }
 pollster = { workspace = true }
+toml = { workspace = true, features = ["display"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

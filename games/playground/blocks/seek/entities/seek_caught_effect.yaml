@@ -1,0 +1,14 @@
+# What a seeker gets each time it reaches a driven body. It changes nothing: its cue is for whoever
+# shows the game, such as a sound from where the seeker was.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: GameplayCue.Seek.Caught
+    description: A seeker reached a driven body
+    allowMultiple: false
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: SeekCaughtEffect
+durationPolicy: Instant
+gameplayCues:
+  - GameplayCue.Seek.Caught
