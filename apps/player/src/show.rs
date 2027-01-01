@@ -85,6 +85,16 @@ pub trait Show {
     fn values(&self, _game: &Self::Game) -> Values {
         Values::default()
     }
+
+    /// The player whom the screens show as the person's own, such as for an outcome that is
+    /// theirs: the one that a server gave, or `None` while the person watches. Player 0 until then.
+    fn seat(&mut self, _player: Option<u32>) {}
+
+    /// Whether the game forgets the inputs after each tick, so that what the person holds goes to a
+    /// server again for each tick. The player sends an input only when a key changes.
+    fn forgets_inputs(&self) -> bool {
+        false
+    }
 }
 
 /// Where a character is shown, if not where the game has it, and how fast it moves there.
@@ -172,4 +182,8 @@ pub trait Controls<G: Game> {
     fn held(&self) -> Vec<G::Input> {
         vec![]
     }
+
+    /// The server gave the person this player's number and this role. The keys send for them
+    /// from now on. The keys that were down are released.
+    fn seat(&mut self, _player: u32, _role: &str) {}
 }

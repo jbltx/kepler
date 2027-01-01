@@ -1,6 +1,6 @@
 //! The keys of a project (decision 0012): its `InputMapping` documents bind keys to its input
-//! actions, which player 0 sends with the first role, and the project's camera rig moves by the
-//! same actions. Nothing here knows a game.
+//! actions, which player 0 sends with the first role, or the player and role that a server gives,
+//! and the project's camera rig moves by the same actions. Nothing here knows a game.
 
 use crate::{project::Played, rig::Rig, show::Controls};
 use kepler_input::{DeviceInput, Documents, Router, Store};
@@ -20,11 +20,16 @@ const BEHIND: Vec3 = Vec3::new(0.0, 8.0, -14.0);
 /// done.
 const LAG: f32 = 0.1;
 
-/// Keys to the actions of player 0, and the camera of the project.
+/// Keys to the actions of a player, and the camera of the project. Player 0 with the first role,
+/// until a server gives the person another [`seat`](Controls::seat).
 pub struct Drive {
     controls: kepler_input::Controls,
     router: Router,
-    /// The actions that the first role may send, each once, in the order of its sets.
+    /// The project's roles, for a seat that a server gives.
+    roles: Vec<kepler_project::Role>,
+    /// The player whose actions the keys send.
+    player: u32,
+    /// The actions that the player's role may send, each once, in the order of its sets.
     actions: Vec<String>,
     /// The project's first camera, if it has one.
     rig: Option<Rig>,
@@ -39,12 +44,31 @@ impl Drive {
     pub fn new(project: &Project) -> Self {
         let documents = Documents::read(&project.game.documents);
         let controls = kepler_input::Controls::new(documents, Some(PLATFORM));
-        let mut router = Router::new();
+        let mut drive = Self {
+            controls,
+            router: Router::new(),
+            roles: project.roles.clone(),
+            player: 0,
+            actions: vec![],
+            rig: project.cameras.first().cloned().map(Rig::new),
+            target: Vec3::ZERO,
+            turned: Quat::IDENTITY,
+        };
+        let first = project.roles.first().map(|role| role.name.clone());
+        drive.take(0, first.as_deref());
+        drive
+    }
+
+    /// The keys send the actions of `role` for `player` from now on, or none without a role. The
+    /// router starts again with the role's sets, so no key stays held.
+    fn take(&mut self, player: u32, role: Option<&str>) {
+        self.player = player;
+        self.router = Router::new();
         let mut actions: Vec<String> = vec![];
-        if let Some(role) = project.roles.first() {
+        if let Some(role) = role.and_then(|name| self.roles.iter().find(|r| r.name == name)) {
             for set in &role.sets {
-                router.enable(set);
-                let of_set = controls.action_set(set).map(|s| s.actions.clone());
+                self.router.enable(set);
+                let of_set = self.controls.action_set(set).map(|s| s.actions.clone());
                 actions.extend(of_set.unwrap_or_default());
             }
             actions.extend(role.actions.iter().cloned());
@@ -55,14 +79,7 @@ impl Drive {
             once.push(a.clone());
             new
         });
-        Self {
-            controls,
-            router,
-            actions,
-            rig: project.cameras.first().cloned().map(Rig::new),
-            target: Vec3::ZERO,
-            turned: Quat::IDENTITY,
-        }
+        self.actions = actions;
     }
 
     /// With the keys that the player changed in the menu of keys, kept in `store`.
@@ -84,10 +101,10 @@ impl Drive {
         self.router.value(action)[0]
     }
 
-    /// What player 0 holds now. The runtime takes every action of the role at each tick.
+    /// What the player holds now. The runtime takes every action of the role at each tick.
     fn actions(&self) -> Actions {
         Actions {
-            player: 0,
+            player: self.player,
             values: self
                 .actions
                 .iter()
@@ -183,19 +200,27 @@ impl Controls<Played> for Drive {
             vec![actions]
         }
     }
+
+    fn seat(&mut self, player: u32, role: &str) {
+        self.take(player, Some(role));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::join::Server;
+    use crate::player::{Owner, Player};
     use crate::project::{ProjectShow, Scripts};
     use crate::show::Show;
     use kepler_content::Format;
     use kepler_project::{Axis, Camera, Control};
     use kepler_replay::Game;
     use kepler_script::Script;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::path::Path;
+    use std::rc::Rc;
 
     /// K pushes in the runtime's neutral test project, whose block adds what player 0 pushes to an
     /// offset at each tick, besides one.
@@ -285,6 +310,209 @@ bindings:
         drive.key("Key.K", true);
         let all = drive.release();
         assert_eq!(all[0].values["Push"], 0.0);
+    }
+
+    /// A seat that a server gives sends the actions of its role for its player: the pilot's set
+    /// binds K, and the helper, with one action and no set, binds no key.
+    #[test]
+    fn a_seat_sends_the_actions_of_its_role_for_its_player() {
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        drive.seat(1, "pilot");
+        let pressed = drive.key("Key.K", true);
+        assert_eq!(pressed.len(), 1);
+        assert_eq!(pressed[0].player, 1);
+        assert_eq!(pressed[0].values, BTreeMap::from([("Push".into(), 1.0)]));
+        drive.seat(2, "helper");
+        assert!(drive.held().is_empty(), "the new seat holds no key");
+        assert!(!drive.uses("Key.K"), "the helper has no set that binds K");
+        assert!(drive.key("Key.K", true).is_empty());
+        assert_eq!(drive.actions().player, 2);
+        assert_eq!(
+            drive.actions().values,
+            BTreeMap::from([("Pull".into(), 0.0)])
+        );
+        drive.seat(3, "nobody");
+        assert!(
+            drive.actions().values.is_empty(),
+            "a role the project lacks sends nothing"
+        );
+    }
+
+    /// A server of a project, played by the test: it gives the person the seat that the test
+    /// sets, and keeps what it gets by tick.
+    #[derive(Clone)]
+    struct Seating {
+        sent: Rc<RefCell<BTreeMap<u64, Vec<Actions>>>>,
+        ahead: Rc<RefCell<u64>>,
+        state: Rc<RefCell<Option<Vec<u8>>>>,
+        seat: Rc<RefCell<Option<(u32, String)>>>,
+    }
+
+    impl Server<Actions> for Seating {
+        fn send(&mut self, inputs: Vec<Actions>, tick: Option<u64>) -> Option<u64> {
+            let tick = tick.unwrap_or(0).max(*self.ahead.borrow());
+            self.sent
+                .borrow_mut()
+                .entry(tick)
+                .or_default()
+                .extend(inputs);
+            Some(tick)
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.state.borrow_mut().take()
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn ahead(&mut self) -> Option<u64> {
+            Some(*self.ahead.borrow())
+        }
+
+        fn seat(&self) -> Option<(u32, String)> {
+            self.seat.borrow().clone()
+        }
+    }
+
+    /// The server's runtime forgets the actions after each tick, as the player's does, so a key
+    /// held on a joined project goes to the server for each tick, also for those between two
+    /// frames, until it goes up: the last input of each tick is what the person held then. Frames
+    /// come unevenly, such as one of three ticks after one of one.
+    #[test]
+    fn a_held_key_goes_to_the_server_for_each_tick() {
+        const TICK: Duration = Duration::from_micros(16_667);
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut show = show(project);
+        let state = show.start().world().save().unwrap();
+        let server = Seating {
+            sent: Rc::default(),
+            ahead: Rc::new(RefCell::new(3)),
+            state: Rc::new(RefCell::new(Some(state))),
+            seat: Rc::new(RefCell::new(Some((1, "pilot".into())))),
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(server.clone()))));
+        player.advance(TICK).unwrap();
+        assert_eq!(
+            player.show().viewer(),
+            Some(1),
+            "the screens show player 1's own"
+        );
+        drive.seat(1, "pilot");
+        player.input(drive.key("Key.K", true));
+        let frames = [1, 0, 1, 3, 1, 6, 2, 1];
+        for ticks in frames {
+            player.hold(drive.held());
+            *server.ahead.borrow_mut() += u64::from(ticks);
+            player.advance(TICK * ticks).unwrap();
+        }
+        let last = 3 + frames.iter().sum::<u32>();
+        let sent = server.sent.borrow().clone();
+        for tick in 3..=u64::from(last) {
+            let actions = sent
+                .get(&tick)
+                .unwrap_or_else(|| panic!("nothing for tick {tick}"));
+            let last = actions.last().unwrap();
+            assert_eq!(last.player, 1);
+            assert_eq!(last.values["Push"], 1.0, "tick {tick}");
+        }
+        let released = drive.key("Key.K", false);
+        player.input(released);
+        player.hold(drive.held());
+        let before = server.sent.borrow().len();
+        *server.ahead.borrow_mut() += 5;
+        player.advance(TICK * 5).unwrap();
+        let sent = server.sent.borrow().clone();
+        assert_eq!(sent.len(), before, "nothing is held");
+        let up = *server.ahead.borrow() - 5;
+        assert!(sent.keys().any(|tick| *tick > up), "the keys went ahead");
+        for (tick, actions) in sent.range(up..) {
+            let last = actions.last().unwrap();
+            assert_eq!(last.values["Push"], 0.0, "K went up before tick {tick}");
+        }
+    }
+
+    /// A key held while the server's answer comes was captured for player 0. The seat comes in the
+    /// frame's draw, after the window took the held keys, so they don't go to the server then: they
+    /// are another player's.
+    #[test]
+    fn keys_held_before_the_seat_do_not_go_to_the_server() {
+        const TICK: Duration = Duration::from_micros(16_667);
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut show = show(project);
+        let state = show.start().world().save().unwrap();
+        let server = Seating {
+            sent: Rc::default(),
+            ahead: Rc::new(RefCell::new(3)),
+            state: Rc::new(RefCell::new(Some(state))),
+            seat: Rc::default(),
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(server.clone()))));
+        let mut seated = None;
+        // Before the welcome the server drops the press itself, so only the held keys remain.
+        drive.key("Key.K", true);
+        assert_eq!(drive.held()[0].player, 0);
+        // The window takes the held keys, then the seat comes while it draws.
+        player.hold(drive.held());
+        *server.seat.borrow_mut() = Some((1, "pilot".into()));
+        player.advance(TICK).unwrap();
+        crate::window::seat(&player, &mut drive, &mut seated);
+        for _ in 0..3 {
+            player.hold(drive.held());
+            *server.ahead.borrow_mut() += 1;
+            player.advance(TICK).unwrap();
+        }
+        let sent = server.sent.borrow();
+        assert!(
+            sent.values().flatten().all(|actions| actions.player == 1),
+            "{sent:?}"
+        );
+    }
+
+    /// A server of a project that gave a seat, or none yet.
+    struct Seated(Option<(u32, String)>);
+
+    impl crate::join::Server<Actions> for Seated {
+        fn send(&mut self, _: Vec<Actions>, _: Option<u64>) -> Option<u64> {
+            None
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn seat(&self) -> Option<(u32, String)> {
+            self.0.clone()
+        }
+    }
+
+    /// The window hands the keys the seat that the server gave, and none before it came.
+    #[test]
+    fn the_keys_take_the_seat_of_the_server() {
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut seated = None;
+        let waiting = Player::joined(show(project.clone()), Box::new(Seated(None)));
+        crate::window::seat(&waiting, &mut drive, &mut seated);
+        assert_eq!((drive.actions().player, seated.clone()), (0, None));
+        let player = Player::joined(show(project), Box::new(Seated(Some((1, "pilot".into())))));
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(seated, Some((1, "pilot".into())));
+        assert_eq!(drive.key("Key.K", true)[0].player, 1);
+        // The same seat again changes nothing: K stays down.
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(drive.held()[0].player, 1);
+        let mut server = Seated(None);
+        assert_eq!(server.send(vec![], None), None);
+        assert!(server.newest().is_none() && server.over().is_none());
     }
 
     /// The project's camera turns by the action that its control names, with the key bound to it,

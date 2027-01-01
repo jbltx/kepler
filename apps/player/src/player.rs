@@ -23,6 +23,10 @@ const MOST_PREDICTED: u64 = kepler_client::Config::DEFAULT.most_ticks;
 /// The most ticks that the player predicts past the newest snapshot. Past them the server is gone,
 /// or far behind, and the player waits for it.
 const WINDOW: u64 = kepler_client::Config::DEFAULT.window;
+/// How many ticks past this frame's the held keys go to a server that forgets its inputs: a next
+/// frame up to 100 ms slower at 60 ticks a second still finds each tick held. A key that changes
+/// replaces them, so a longer lead costs inputs, not a later release.
+const HELD_AHEAD: u64 = 6;
 /// As [`Clock`], for the time that the others take between two snapshots.
 const TICKS_PER_SECOND: f32 = 60.0;
 
@@ -78,6 +82,14 @@ pub struct Player<S: Show> {
     /// hero was shown before, and how far the correction moved the hero at that same tick.
     /// [`predict`](Self::predict) shows it.
     corrected: Option<Corrected>,
+    /// What the person holds now, which goes to the server again for each tick if the game
+    /// [forgets its inputs](Show::forgets_inputs).
+    held: Vec<Input<S>>,
+    /// The last tick that [`held`](Self::held) went to the server for.
+    held_sent: Option<u64>,
+    /// The seat that [`held`](Self::held) was captured for. Keys held before the server gave
+    /// another seat are for another player, so they don't go to the server.
+    held_seat: Option<(u32, String)>,
 }
 
 /// Who owns a run that the player only shows.
@@ -134,6 +146,9 @@ impl<S: Show> Player<S> {
             rewind_due: false,
             snapshot: None,
             corrected: None,
+            held: vec![],
+            held_sent: None,
+            held_seat: None,
         }
     }
 
@@ -276,6 +291,17 @@ impl<S: Show> Player<S> {
         };
         let newest = server.newest();
         let ahead = server.ahead();
+        // The person's own outcome is the seat's, and nobody's while they watch.
+        let seat = server.seat();
+        let viewer = if server.watches() {
+            None
+        } else {
+            Some(seat.as_ref().map_or(0, |(player, _)| *player))
+        };
+        if seat != self.held_seat {
+            self.held.clear();
+        }
+        self.show.seat(viewer);
         let was_predicting = self.predicting;
         self.predicting = ahead.is_some() && (self.loaded || newest.is_some());
         if was_predicting && !self.predicting {
@@ -307,8 +333,12 @@ impl<S: Show> Player<S> {
         if !was_predicting && self.predicting && newest.is_none() {
             self.others.snapshot(self.ticks(), self.places_now());
         }
+        let due = self.clock.advance(elapsed);
+        if let (true, Some(ahead)) = (self.predicting, ahead) {
+            self.send_held(ahead, due);
+        }
         // A tick went by without a new one: show it as it is, without blending.
-        if self.clock.advance(elapsed) > 0 || self.predicting {
+        if due > 0 || self.predicting {
             self.before.clear();
         }
         if self.predicting {
@@ -604,6 +634,36 @@ impl<S: Show> Player<S> {
         self.rest();
     }
 
+    /// What the person holds now, such as the keys that are down. A game that
+    /// [forgets its inputs](Show::forgets_inputs) gets them from the server at each tick.
+    pub fn hold(&mut self, held: Vec<Input<S>>) {
+        self.held = held;
+        self.held_seat = self.seat();
+    }
+
+    /// Sends what the person holds for each tick from `ahead`, the first that it still arrives in
+    /// time for, through the ticks that go by before the next frame: as many as this frame's `due`,
+    /// and [`HELD_AHEAD`] more for a next frame that comes later. A tick before `ahead` is too
+    /// late. Each tick once: a key that changes goes again for each tick sent ahead (see
+    /// [`input`](Self::input)).
+    fn send_held(&mut self, ahead: u64, due: u32) {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        if self.held.is_empty() || !self.show.forgets_inputs() || server.over().is_some() {
+            return;
+        }
+        for tick in ahead..=ahead + u64::from(due) + HELD_AHEAD {
+            if self.held_sent.is_some_and(|sent| tick <= sent) {
+                continue;
+            }
+            match server.hold(self.held.clone(), tick) {
+                Some(sent) => self.held_sent = Some(sent),
+                None => return,
+            }
+        }
+    }
+
     /// The next tick applies them.
     pub fn input(&mut self, inputs: Vec<Input<S>>) {
         if let Some(live) = &mut self.live {
@@ -621,7 +681,19 @@ impl<S: Show> Player<S> {
                 let at = self
                     .predicting
                     .then(|| last.filter(|tick| tick + 1 == next).unwrap_or(next));
-                if let (Some(tick), true) = (server.send(inputs.clone(), at), self.predicting) {
+                let sent = server.send(inputs.clone(), at);
+                // The held keys went ahead to later ticks: this change replaces them there, as the
+                // server takes the last input of a tick.
+                if let (Some(tick), Some(ahead), true) =
+                    (sent, self.held_sent, self.show.forgets_inputs())
+                {
+                    for later in tick + 1..=ahead {
+                        if server.hold(inputs.clone(), later).is_none() {
+                            break;
+                        }
+                    }
+                }
+                if let (Some(tick), true) = (sent, self.predicting) {
                     self.inputs.entry(tick).or_default().extend(inputs);
                     if tick < next {
                         self.rewind_due = true;
@@ -679,6 +751,11 @@ impl<S: Show> Player<S> {
                 (seen.key.0, (seen.thing.at.rotation, doing))
             })
             .collect()
+    }
+
+    /// The player's number and role that the server gave the person, once it gave them.
+    pub fn seat(&self) -> Option<(u32, String)> {
+        self.server.as_ref()?.seat()
     }
 
     /// Whether a server owns the run, so that it has [`restored`](Self::restored) hashes.
