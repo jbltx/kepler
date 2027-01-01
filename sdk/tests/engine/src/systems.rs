@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
-use kepler_script::{Ask, Error, Script, Space, SystemHost, Table, Values};
+use kepler_script::{Ask, Error, Gameplay, Play, Script, Space, SystemHost, Table, Values};
 
 /// The order of the project.
 pub const ORDER: [&str; 2] = ["Move", "Countdown"];
@@ -14,6 +14,9 @@ pub const ORDER: [&str; 2] = ["Move", "Countdown"];
 const ANSWERS: &str = "asked.answers";
 /// Where the space writes what `SystemAsks` sets: the entity, then the numbers, for each call.
 const SETS: &str = "asked.sets";
+
+/// Where `SystemPlays` of `kepler-test-mischief` writes each answer that it gets, in order.
+const PLAYED: &str = "played.answers";
 
 struct Players {
     tick: u32,
@@ -33,6 +36,27 @@ impl SystemHost for Players {
     fn space(&self) -> Option<Space> {
         Some(space)
     }
+    fn play(&self) -> Option<Play> {
+        Some(play)
+    }
+}
+
+/// UGAS without content, whose answers come from the entity and the name alone, so that a test can
+/// tell each one apart. A name that starts with `No` is unknown.
+fn play(_: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec<u8>, Error> {
+    if name.starts_with("No") {
+        return Err(Error::NoEffect(name.into()));
+    }
+    let length = name.len() as u64;
+    let bits = entity.to_bits();
+    Ok(match what {
+        Gameplay::Attribute => ((length + bits) as f64).to_le_bytes().to_vec(),
+        Gameplay::BaseAttribute => (-(length as f64)).to_le_bytes().to_vec(),
+        Gameplay::Tag => (length * 2).to_le_bytes().to_vec(),
+        Gameplay::Remove => 3_u64.to_le_bytes().to_vec(),
+        Gameplay::Apply | Gameplay::Grant => vec![u8::from(length.is_multiple_of(2))],
+        Gameplay::Revoke => vec![u8::from(bits == 5)],
+    })
 }
 
 /// A space without physics, whose answers come from the question alone, so that a test can tell
@@ -98,7 +122,7 @@ fn world() -> (World, Vec<Entity>) {
 /// failing system once, with the hash before and after. After the first tick, a line gives the
 /// position of the first entity, and after the last, how many of the first five are alive. At the
 /// end, a line gives what `SystemAsks` got for its questions about bodies and space, and what it
-/// set.
+/// set, and lines give what `SystemPlays` got from UGAS, and how `SystemPlaysUnknown` failed.
 pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String {
     let mut log = String::new();
     let (mut world, first) = world();
@@ -151,5 +175,14 @@ pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String
         "SystemAsks: {result:?}, answers: {answers:?}, sets: {sets:?}"
     )
     .unwrap();
+    world.add_part(PLAYED, Values(vec![]));
+    let result = mischief.run_system("SystemPlays", &mut world, &mut players);
+    let played = world.part::<Values>(PLAYED).0.clone();
+    let result = result.map_err(|f| f.to_string());
+    writeln!(log, "SystemPlays: {result:?}, answers: {played:?}").unwrap();
+    let result = mischief.run_system("SystemPlaysUnknown", &mut world, &mut players);
+    let played = world.part::<Values>(PLAYED).0.clone();
+    let result = result.map_err(|f| f.to_string());
+    writeln!(log, "SystemPlaysUnknown: {result:?}, answers: {played:?}").unwrap();
     log
 }
