@@ -1365,6 +1365,12 @@ impl View<'_> {
         running.chain(self.controller.waiting.iter().map(|w| w.handle))
     }
 
+    /// The effects that wait in a queue (`RunInSequence`), in the order they were applied: the
+    /// handle of each, and its effect.
+    pub fn waiting(&self) -> impl Iterator<Item = (Handle, EffectId)> {
+        self.controller.waiting.iter().map(|w| (w.handle, w.effect))
+    }
+
     /// What the active effects do to an attribute, in the order they became active.
     pub fn modifiers(&self, attribute: AttributeId) -> impl Iterator<Item = ActiveModifier<'_>> {
         let held = self.controller.held(&self.content, attribute);

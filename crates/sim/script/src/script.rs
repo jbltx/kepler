@@ -81,6 +81,11 @@ pub trait SystemHost {
     fn space(&self) -> Option<system::Space> {
         None
     }
+    /// How the game reads and changes attributes, tags and effects for a system. `None`, the
+    /// default, if it has no UGAS: then each call fails.
+    fn play(&self) -> Option<system::Play> {
+        None
+    }
 }
 
 /// What a calculation needs from the game.
@@ -294,6 +299,7 @@ impl Script {
                 actions: host.actions(),
                 world: Some(std::mem::take(world)),
                 space: host.space(),
+                play: host.play(),
             },
             ..Call::default()
         };

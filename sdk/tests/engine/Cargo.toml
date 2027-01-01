@@ -18,4 +18,6 @@ doctest = false
 kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }
 kepler-script = { workspace = true, features = ["wasm"] }
+# Real UGAS, through the runtime's own code for what a system asks of it.
+kepler-ugas = { workspace = true }
 serde = { workspace = true }

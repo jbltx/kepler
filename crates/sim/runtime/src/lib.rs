@@ -14,6 +14,8 @@
 //! - A block system may ask where a body is, how fast it moves, what touches a sphere, a box or a
 //!   cone, what a ray meets and whether one body sees another, with no part to declare. It may set
 //!   where a body is and how fast it moves, in the same way.
+//! - A block system may read an entity's attributes and tags, apply and remove an effect by name,
+//!   and grant and revoke a tag that an effect of the game grants, through the UGAS runtime.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
@@ -26,6 +28,7 @@
 //! The runtime reads no file: the caller makes each block's [`Script`] from its `code`, as wasm in
 //! the sandbox or as native code. All state is in the world, as the rules of `crates/sim` ask.
 
+mod play;
 mod roles;
 mod scene;
 mod session;
@@ -157,6 +160,9 @@ impl SystemHost for Host {
     fn space(&self) -> Option<kepler_script::Space> {
         Some(space::answer)
     }
+    fn play(&self) -> Option<kepler_script::Play> {
+        Some(play::answer)
+    }
 }
 
 /// A system of the tick: the index of its block's script, and its name.
@@ -258,8 +264,9 @@ impl Runtime {
         }
 
         let mut world = World::new();
-        let content = Content::new(project.game.definitions.clone())
-            .map_err(|e| Error::Ugas(e.to_string()))?;
+        let mut definitions = project.game.definitions.clone();
+        play::add_tag_effects(&mut definitions);
+        let content = Content::new(definitions).map_err(|e| Error::Ugas(e.to_string()))?;
         kepler_ugas::install(&mut world, Arc::new(content));
         let mut random = Pcg32::new(seed, 1);
         let mut entities = Vec::new();

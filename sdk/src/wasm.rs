@@ -14,7 +14,7 @@ use core::{
 
 use crate::{
     Script,
-    abi::{Action, Ask, Declare, Host, Operation, Reason},
+    abi::{Action, Ask, Declare, Gameplay, Host, Operation, Reason},
 };
 
 mod imports {
@@ -57,6 +57,8 @@ mod imports {
             numbers: *const u8,
             length: usize,
         ) -> usize;
+        /// Returns a length in bytes, like `text`. Safe, as `put` is.
+        pub safe fn gameplay(what: u32, entity: u64, name: *const u8, length: usize) -> usize;
         pub fn fail(reason: u32, text: *const u8, length: usize);
     }
 }
@@ -148,6 +150,10 @@ impl Host for Engine {
     fn ask(&self, ask: Ask, entity: u64, other: u64, numbers: &[f64]) -> Vec<u8> {
         let bytes: Vec<u8> = numbers.iter().flat_map(|v| v.to_le_bytes()).collect();
         let length = imports::ask(ask.number(), entity, other, bytes.as_ptr(), bytes.len());
+        take(length)
+    }
+    fn gameplay(&self, what: Gameplay, entity: u64, name: &str) -> Vec<u8> {
+        let length = imports::gameplay(what.number(), entity, name.as_ptr(), name.len());
         take(length)
     }
     fn fail(&self, reason: Reason, text: &str) -> ! {
