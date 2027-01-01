@@ -1905,8 +1905,6 @@ dependencies = [
  "egui",
  "egui-winit",
  "epaint_default_fonts",
- "kepler-arena",
- "kepler-content",
  "kepler-ecs",
  "kepler-hub",
  "kepler-math",
