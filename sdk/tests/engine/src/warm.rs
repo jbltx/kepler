@@ -1,6 +1,7 @@
 //! The example of #943 with real UGAS: `Warm` of the runtime's drift block applies `Warmth` to each
-//! body near the origin whose `Speed` is under a threshold. A browser must give the state hashes of
-//! native code and wasmtime.
+//! body near the origin whose `Speed` is under a threshold. `Twice`, the example of #975, applies it
+//! twice and removes the first by its handle. A browser must give the state hashes of native code
+//! and wasmtime.
 //!
 //! What a system asks of UGAS goes through the runtime's own code, so the browser runs what a game
 //! runs. Only the space is simpler: physics needs Jolt, which this engine can't build for a browser.
@@ -120,23 +121,28 @@ fn world() -> (World, Vec<Entity>) {
 }
 
 /// Runs UGAS, then `Warm`, for `ticks` ticks, with a line for the state hash after each. At the
-/// end, a line gives the `Speed` of each body.
+/// end, a line gives the `Speed` of each body. Then the same with `Twice`, in a new world. Each
+/// line starts with the name of the system.
 pub fn warm(drift: &mut Script, ticks: u32) -> String {
     let mut log = String::new();
-    let (mut world, bodies) = world();
-    let mut host = Host(Pcg32::new(9, 3));
-    for tick in 0..ticks {
-        kepler_ugas::tick(&mut world);
-        if let Err(failure) = drift.run_system("Warm", &mut world, &mut host) {
-            writeln!(log, "tick {tick}: {failure}").unwrap();
+    for system in ["Warm", "Twice"] {
+        let (mut world, bodies) = world();
+        let mut host = Host(Pcg32::new(9, 3));
+        for tick in 0..ticks {
+            kepler_ugas::tick(&mut world);
+            if let Err(failure) = drift.run_system(system, &mut world, &mut host) {
+                writeln!(log, "{system} tick {tick}: {failure}").unwrap();
+            }
+            Schedule::new().tick(&mut world).unwrap();
+            let hash = world.hash().unwrap();
+            writeln!(log, "{system} tick {tick}: {hash:016x}").unwrap();
         }
-        Schedule::new().tick(&mut world).unwrap();
-        let hash = world.hash().unwrap();
-        writeln!(log, "tick {tick}: {hash:016x}").unwrap();
+        let speed =
+            |body: &Entity| view(&world, *body).and_then(|v| v.current(AttributeId::of("Speed")));
+        let speeds: Vec<_> = bodies.iter().map(speed).collect();
+        let effects = |body: &Entity| view(&world, *body).map_or(0, |v| v.effects().count());
+        let effects: Vec<_> = bodies.iter().map(effects).collect();
+        writeln!(log, "{system} speeds: {speeds:?}, effects: {effects:?}").unwrap();
     }
-    let speed =
-        |body: &Entity| view(&world, *body).and_then(|v| v.current(AttributeId::of("Speed")));
-    let speeds: Vec<_> = bodies.iter().map(speed).collect();
-    writeln!(log, "speeds: {speeds:?}").unwrap();
     log
 }

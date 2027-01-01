@@ -379,7 +379,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     // Each answer from UGAS came back whole. The fake UGAS of the test engine gives them.
     let played = [
         11.0, -6.0, 10.0, 1.0, // attribute, base, tag count, has tag
-        1.0, 0.0, 3.0, // applied, refused, removed
+        9.0, -1.0, 3.0, // the handle of one applied, one refused, removed
         1.0, 1.0, 0.0, // granted, revoked, none to revoke
         6.0, 1.0, 0.0, 1.0, // regions left, kept out, not let in, let in
     ];
@@ -397,8 +397,9 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
 const WARM_TICKS: u32 = 40;
 
 /// The example of #943 with real UGAS: `Warm` of the runtime's drift block warms each slow body
-/// near the origin. Then the example of #976 with the runtime's regions too: `Shun` takes a body that
-/// a region warmed out of the regions, and keeps it out.
+/// near the origin. `Twice`, the example of #975, warms it twice and removes one by its handle.
+/// Then the example of #976 with the runtime's regions too: `Shun` takes a body that a region
+/// warmed out of the regions, and keeps it out.
 #[test]
 fn warm_and_shun_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let drift = build("kepler-runtime-test-drift");
@@ -412,15 +413,27 @@ fn warm_and_shun_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let native = warm(&mut script, WARM_TICKS) + &shun(&mut script, WARM_TICKS);
     same(&native, &wasmtime);
 
+    for system in ["Warm", "Twice"] {
+        let ticks = native
+            .lines()
+            .filter(|l| l.starts_with(&format!("{system} tick")));
+        assert_eq!(
+            ticks.count(),
+            WARM_TICKS as usize,
+            "no system failed: {native}"
+        );
+        // Warmed once, not at the threshold, too far away. `Twice` removed one of its two by
+        // handle, and left the other.
+        let speeds =
+            format!("{system} speeds: [Some(2.0), Some(1.5), Some(1.0)], effects: [1, 0, 0]");
+        assert!(native.lines().any(|l| l == speeds), "{native}");
+    }
     let ticks = native.lines().filter(|l| l.starts_with("tick"));
     assert_eq!(
         ticks.count(),
-        2 * WARM_TICKS as usize,
+        WARM_TICKS as usize,
         "no system failed: {native}"
     );
-    // Warmed once, not at the threshold, too far away.
-    let speeds = "speeds: [Some(2.0), Some(1.5), Some(1.0)]";
-    assert!(native.lines().any(|l| l == speeds), "{native}");
     // Shunned, in a region too far away for `Shun`, in no region.
     let speeds = "speeds: [Some(1.0), Some(2.0), Some(1.0)]";
     assert!(native.lines().any(|l| l == speeds), "{native}");

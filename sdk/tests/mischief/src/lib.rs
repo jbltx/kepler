@@ -553,8 +553,12 @@ impl kepler_sdk::System for SystemPlays {
             tick.tag_count(5, "State") as f64,
             yes(tick.has_tag(5, "State")),
         ];
-        answers.push(yes(tick.apply_effect(5, "Burn")));
-        answers.push(yes(tick.apply_effect(5, "Burns")));
+        let handle = tick.apply_effect(5, "Burn");
+        answers.push(handle.map_or(-1.0, |h| h as f64));
+        answers.push(tick.apply_effect(5, "Burns").map_or(-1.0, |h| h as f64));
+        if let Some(handle) = handle {
+            tick.remove_effect_by_handle(5, handle);
+        }
         answers.push(tick.remove_effect(5, "Burn") as f64);
         answers.push(yes(tick.grant_tag(6, "Cold")));
         answers.push(yes(tick.revoke_tag(5, "Cold")));
