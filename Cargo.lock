@@ -1750,6 +1750,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-block-chase"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-blocks"
 version = "0.0.0"
 dependencies = [
@@ -1762,6 +1769,21 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "toml",
+]
+
+[[package]]
+name = "kepler-blocks-testbed"
+version = "0.0.0"
+dependencies = [
+ "kepler-block-chase",
+ "kepler-cook",
+ "kepler-ecs",
+ "kepler-physics",
+ "kepler-project",
+ "kepler-replay",
+ "kepler-runtime",
+ "kepler-script",
+ "kepler-ugas",
 ]
 
 [[package]]
