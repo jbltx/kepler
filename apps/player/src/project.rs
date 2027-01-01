@@ -43,14 +43,42 @@ pub struct Played {
     runtime: Runtime,
     /// By player, the last actions that it sent.
     held: BTreeMap<u32, Actions>,
+    /// The tick of the world that [`held`](Self::held) is for.
+    at: u64,
+    /// What was held at the start of each recent tick. It isn't in the world, so a load of an
+    /// older state, such as a prediction that rewinds to a server's snapshot, takes it from here:
+    /// the ticks run again hold what they held then, not what is held now.
+    history: BTreeMap<u64, BTreeMap<u32, Actions>>,
 }
+
+/// How many ticks of [`Played::history`] stay, far more than a prediction runs ahead of the
+/// server's newest snapshot.
+const HELD_HISTORY: u64 = 1024;
 
 impl Played {
     fn new(runtime: Runtime) -> Self {
+        let at = runtime.world().tick();
         Self {
             runtime,
             held: BTreeMap::new(),
+            at,
+            history: BTreeMap::from([(at, BTreeMap::new())]),
         }
+    }
+
+    /// After a load of another tick, holds what was held at its start. A tick without a record,
+    /// such as one newer than any that ran here, keeps what is held now.
+    fn sync(&mut self) {
+        let tick = self.runtime.world().tick();
+        if tick == self.at {
+            return;
+        }
+        if let Some(held) = self.history.get(&tick) {
+            self.held.clone_from(held);
+        }
+        // What was recorded after it is another timeline's, and runs again from here.
+        self.history.split_off(&(tick + 1));
+        self.at = tick;
     }
 }
 
@@ -66,18 +94,24 @@ impl Game for Played {
     type Error = kepler_runtime::Error;
 
     fn input(&mut self, input: &Actions) -> Result<(), Self::Error> {
+        self.sync();
         self.runtime.input(input)?;
         self.held.insert(input.player, input.clone());
         Ok(())
     }
 
     fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.sync();
         for held in self.held.values() {
             self.runtime
                 .input(held)
                 .expect("the runtime took these actions before");
         }
-        self.runtime.tick()
+        self.runtime.tick()?;
+        self.at = self.runtime.world().tick();
+        self.history.insert(self.at, self.held.clone());
+        self.history = self.history.split_off(&self.at.saturating_sub(HELD_HISTORY));
+        Ok(())
     }
 
     fn world(&self) -> &kepler_ecs::World {
@@ -1035,6 +1069,61 @@ mod tests {
         let again = show.start();
         assert_eq!(again.world().tick(), 0);
         assert_eq!(again.world().hash().unwrap(), hash);
+    }
+
+    /// A prediction that rewinds to a state between a press and its release runs the ticks again
+    /// with the key down until the release, as they ran the first time: what is held isn't in the
+    /// world, so the load doesn't bring it back by itself.
+    #[test]
+    fn a_rewind_holds_what_was_held_at_its_tick() {
+        let push = |value: f64| Actions {
+            player: 0,
+            values: BTreeMap::from([("Push".to_owned(), value)]),
+        };
+        let release = Actions {
+            player: 0,
+            values: BTreeMap::new(),
+        };
+        let mut show = show(false);
+        let mut game = show.start();
+        game.tick().unwrap();
+        game.input(&push(1.0)).unwrap();
+        game.tick().unwrap();
+        let pressed = game.world().save().unwrap();
+        let pressed_at = game.world().tick();
+        game.tick().unwrap();
+        game.input(&release).unwrap();
+        game.tick().unwrap();
+        let hashes = |game: &mut Played| -> Vec<u64> {
+            (0..3)
+                .map(|_| {
+                    game.tick().unwrap();
+                    game.world().hash().unwrap()
+                })
+                .collect()
+        };
+        let first = hashes(&mut game);
+
+        // Back to the tick after the press: the key is still down there.
+        game.world_mut().load(&pressed).unwrap();
+        assert_eq!(game.world().tick(), pressed_at);
+        game.sync();
+        assert_eq!(game.held, BTreeMap::from([(0, push(1.0))]));
+        game.tick().unwrap();
+        game.input(&release).unwrap();
+        game.tick().unwrap();
+        assert_eq!(game.held, BTreeMap::from([(0, release.clone())]));
+        assert_eq!(hashes(&mut game), first);
+
+        // A press after the state that it rewinds to isn't held before it comes again.
+        let mut game = show.start();
+        game.tick().unwrap();
+        let before = game.world().save().unwrap();
+        game.input(&push(1.0)).unwrap();
+        game.tick().unwrap();
+        game.world_mut().load(&before).unwrap();
+        game.tick().unwrap();
+        assert!(game.held.is_empty(), "{:?}", game.held);
     }
 
     /// With no outcome, the show says nothing of one, and its screens see no flag.
