@@ -14,6 +14,10 @@ systems = ["Move", "Stop"]
 [presentation]
 screens = ["ui/hud.toml"]
 sounds = "sounds.toml"
+states = "states.toml"
+models = ["models"]
+figures = "figures.toml"
+cameras = "cameras.toml"
 
 [[roles]]
 name = "pilot"
