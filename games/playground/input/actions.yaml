@@ -1,0 +1,19 @@
+# Two axes move the driven ball on the ground. Whoever plays binds keys or a stick to them.
+kind: InputAction
+name: MoveX
+valueType: Axis1D
+---
+kind: InputAction
+name: MoveZ
+valueType: Axis1D
+---
+kind: InputAction
+name: Look
+valueType: Axis1D
+---
+kind: InputActionSet
+name: Driving
+actions:
+  - MoveX
+  - MoveZ
+  - Look
