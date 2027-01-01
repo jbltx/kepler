@@ -1,0 +1,334 @@
+//! `kepler serve-game <project>`: runs any project through `kepler-runtime` for players on the
+//! wire. The project's roles say who may send which actions: [`Seats`] gives them in the order that
+//! players ask for a seat.
+//!
+//! A player asks reliably with [`TAKE`] and `person` or `agent`. The server answers with [`SEAT`],
+//! the player's number in the runtime's [`Actions`] and the role's name, such as `seat 0 pilot`, or
+//! with [`WATCH`] if no role takes it. Until it asks, a player watches.
+
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::{Duration, Instant},
+};
+
+use kepler_replay::Game;
+use kepler_runtime::{Actions, Seats, Taker};
+use kepler_server::{Config, Host, Note, Player, Rules};
+
+use super::{Options, Pace, SEED, Seat, linger, listen, micros, next_out, pump, stop_on_signal};
+use crate::{
+    games::Start,
+    lag::Lagged,
+    play::{DONE, FAILED, Failure, may_replace, write, wrong},
+    project::{Folder, Run},
+};
+
+/// What a player sends reliably to take a seat, followed by `person` or `agent`.
+pub const TAKE: &str = "take ";
+/// What the server answers, followed by the player's number and its role: `seat 0 pilot`.
+pub const SEAT: &str = "seat ";
+/// What the server answers when no role takes the player.
+pub const WATCH: &str = "watch";
+
+/// The project's roles, and the runtime's player of each player on the wire that took a seat.
+#[derive(Clone)]
+struct Seating {
+    seats: Rc<RefCell<Seats>>,
+    players: Rc<RefCell<BTreeMap<Player, u32>>>,
+}
+
+impl Seating {
+    fn new(seats: Seats) -> Self {
+        Self {
+            seats: Rc::new(RefCell::new(seats)),
+            players: Rc::default(),
+        }
+    }
+
+    /// The answer to what a player sent reliably: a seat for [`TAKE`], the same one if it has one
+    /// already. `None` for anything else.
+    fn take(&self, player: Player, bytes: &[u8]) -> Option<String> {
+        let taker = match std::str::from_utf8(bytes).ok()?.strip_prefix(TAKE)? {
+            "person" => Taker::Person,
+            "agent" => Taker::Agent,
+            _ => return None,
+        };
+        let mut seats = self.seats.borrow_mut();
+        let mut players = self.players.borrow_mut();
+        if let Some(number) = players.get(&player) {
+            let role = seats.role(*number)?;
+            return Some(format!("{SEAT}{number} {role}"));
+        }
+        let (number, role) = seats.join(taker);
+        let role = role?.to_owned();
+        players.insert(player, number);
+        Some(format!("{SEAT}{number} {role}"))
+    }
+}
+
+impl Rules<Actions> for Seating {
+    /// Only a player with a seat, for its own number, and only actions of its role.
+    fn allows(&self, player: Player, input: &Actions) -> bool {
+        let Some(number) = self.players.borrow().get(&player).copied() else {
+            return false;
+        };
+        self.seats.borrow().allows(number, input)
+    }
+}
+
+pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
+    let failed = |why: String| Failure(FAILED, why);
+    if options.hub.is_some() {
+        return Err(wrong("--hub doesn't host a project's run yet"));
+    }
+    if let Some(out) = &options.out {
+        may_replace(out)?;
+    }
+    let project = Folder::read(folder)?;
+    let seating = Seating::new(Seats::new(project.project()));
+    let config = Config {
+        tick_micros: 1_000_000 / options.tick_rate,
+        most_players: options.players,
+        keep: options.keep,
+        ..Config::DEFAULT
+    };
+    let mut host = Host::with_rules(
+        project.start(SEED)?,
+        project.header(SEED)?,
+        config,
+        seating.clone(),
+    )
+    .map_err(|e| failed(e.to_string()))?;
+    let mut listener = listen(options, &project.project().name)?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
+
+    let tick = Duration::from_micros(config.tick_micros.into());
+    let start = Instant::now();
+    let mut pace = Pace::new(start, tick);
+    let mut seats: Vec<Seat> = vec![];
+    while options.ticks.is_none_or(|ticks| pace.done < ticks) && !stop.load(SeqCst) {
+        let due = pace.due();
+        loop {
+            let wake = next_out(&seats, start).map_or(due, |out| out.min(due));
+            let left = wake.saturating_duration_since(Instant::now());
+            if let Some(connection) = listener.wait_accept(left) {
+                let player = host.connect();
+                let seed = SEED ^ u64::from(player.0);
+                let clock = Box::new(move || micros(start.elapsed()));
+                let connection = Lagged::new(connection, options.lag, seed, clock);
+                seats.push(Seat {
+                    player,
+                    connection,
+                    refused: None,
+                });
+            }
+            pump(&mut seats, micros(start.elapsed()));
+            if Instant::now() >= due {
+                break;
+            }
+        }
+        if let Some(stalled) = pace.ran(Instant::now()) {
+            eprintln!(
+                "the server stalled for {} ms at tick {}, and skips the ticks it missed",
+                stalled.as_millis(),
+                host.next()
+            );
+        }
+        let now = micros(start.elapsed());
+        receive(&mut host, &mut seats, &seating, now)?;
+        for (player, note) in host.tick(now).map_err(|e| failed(e.to_string()))? {
+            if let Note::Input { refused, .. } = note {
+                eprintln!("{player}: {refused}");
+            }
+        }
+        if let Some(first) = host.game().failures().first() {
+            return Err(failed(first.clone()));
+        }
+        send(&host, &mut seats);
+        pump(&mut seats, micros(start.elapsed()));
+    }
+    settle(&mut host, &mut seats, &seating, options, start, tick)?;
+    drop(seats);
+    let (replay, run) = host.finish().map_err(|e| failed(e.to_string()))?;
+    let state = run.world().hash().map_err(|e| failed(e.to_string()))?;
+    if let Some(out) = &options.out {
+        write(out, &replay)?;
+        println!(
+            "the replay of ticks {} to {} is in {}",
+            replay.first(),
+            replay.last(),
+            out.display()
+        );
+    }
+    println!(
+        "stopped after {} ticks, with the state hash {state:016x}",
+        replay.last()
+    );
+    Ok(DONE)
+}
+
+fn send(host: &Host<Run, Seating>, seats: &mut [Seat]) {
+    for seat in seats {
+        if host.players().any(|p| p == seat.player)
+            && let Err(e) = host.send(seat.player, &mut seat.connection)
+        {
+            eprintln!("{}: {e}", seat.player);
+        }
+    }
+}
+
+/// After the last tick, sends the last snapshot again, once a tick, to each player that hasn't kept
+/// it, while what is on its way through the simulated network arrives. Gives up after `linger`.
+fn settle(
+    host: &mut Host<Run, Seating>,
+    seats: &mut Vec<Seat>,
+    seating: &Seating,
+    options: &Options,
+    start: Instant,
+    tick: Duration,
+) -> Result<(), Failure> {
+    let last = host.next();
+    let deadline = Instant::now() + linger(options.lag);
+    loop {
+        receive(host, seats, seating, micros(start.elapsed()))?;
+        let behind: Vec<Player> = host
+            .players()
+            .filter(|player| host.acked(*player).is_none_or(|kept| kept < last))
+            .collect();
+        // Without lag, a snapshot sent is on the socket already.
+        let waits = !options.lag.is_none() && !behind.is_empty();
+        if !waits && next_out(seats, start).is_none() || Instant::now() >= deadline {
+            return Ok(());
+        }
+        for seat in seats.iter_mut().filter(|s| behind.contains(&s.player)) {
+            if let Err(e) = host.send(seat.player, &mut seat.connection) {
+                eprintln!("{}: {e}", seat.player);
+            }
+        }
+        pump(seats, micros(start.elapsed()));
+        let again = Instant::now() + tick;
+        let wake = next_out(seats, start).map_or(again, |out| out.min(again));
+        // Not past the next tick: what a player sends back comes only when the server looks.
+        std::thread::sleep(wake.min(deadline).saturating_duration_since(Instant::now()));
+    }
+}
+
+/// Reads what each player sent, answers those that ask for a seat, and forgets those that left.
+fn receive(
+    host: &mut Host<Run, Seating>,
+    seats: &mut Vec<Seat>,
+    seating: &Seating,
+    now: u64,
+) -> Result<(), Failure> {
+    let mut gone = vec![];
+    for seat in seats.iter_mut() {
+        seat.connection.pump(now);
+        if seat.connection.inner().is_closed() {
+            gone.push(seat.player);
+            continue;
+        }
+        let notes = host
+            .receive(seat.player, &mut seat.connection, now)
+            .map_err(|e| wrong(e.to_string()))?;
+        for note in notes {
+            match note {
+                Note::Joined => println!(
+                    "{} joined from {}",
+                    seat.player,
+                    seat.connection.inner().remote_address()
+                ),
+                Note::Refused(refusal) => {
+                    eprintln!("{} was refused: {refusal:?}", seat.player);
+                    gone.push(seat.player);
+                }
+                Note::Reliable(bytes) => {
+                    let Ok(text) = std::str::from_utf8(&bytes) else {
+                        continue;
+                    };
+                    if !text.starts_with(TAKE) {
+                        continue;
+                    }
+                    let answer = seating
+                        .take(seat.player, &bytes)
+                        .unwrap_or_else(|| WATCH.to_owned());
+                    println!("{} takes {answer}", seat.player);
+                    let bytes = answer.into_bytes();
+                    if let Err(e) = host.send_reliable(seat.player, &mut seat.connection, bytes) {
+                        eprintln!("{}: {e}", seat.player);
+                    }
+                }
+                Note::Input { refused, .. } => eprintln!("{}: {refused}", seat.player),
+                Note::Dropped(e) => eprintln!("{}: {e}", seat.player),
+                Note::Queued { .. } => {}
+            }
+        }
+    }
+    for player in gone {
+        let joined = host.players().any(|p| p == player);
+        host.disconnect(player);
+        seats.retain(|seat| seat.player != player);
+        if joined {
+            println!("{player} left");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn still() -> Seating {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
+        let project = Folder::read(&folder).unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        Seating::new(Seats::new(project.project()))
+    }
+
+    fn push(player: u32) -> Actions {
+        Actions {
+            player,
+            values: BTreeMap::from([("Push".to_owned(), 1.0)]),
+        }
+    }
+
+    #[test]
+    fn players_take_the_roles_of_the_project_in_the_order_they_ask() {
+        let seating = still();
+        let (a, b, c) = (Player(4), Player(7), Player(9));
+        assert!(
+            !seating.allows(a, &push(0)),
+            "a player without a seat watches"
+        );
+        assert_eq!(
+            seating.take(a, b"take agent").as_deref(),
+            Some("seat 0 pilot")
+        );
+        assert_eq!(
+            seating.take(a, b"take agent").as_deref(),
+            Some("seat 0 pilot")
+        );
+        assert_eq!(
+            seating.take(b, b"take person").as_deref(),
+            Some("seat 1 watcher")
+        );
+        assert_eq!(seating.take(c, b"hello"), None);
+        assert_eq!(seating.take(c, b"take robot"), None);
+
+        assert!(seating.allows(a, &push(0)));
+        assert!(!seating.allows(a, &push(1)), "only for its own number");
+        assert!(
+            !seating.allows(b, &push(1)),
+            "the watcher's role sends no action"
+        );
+        assert!(!seating.allows(c, &push(2)));
+    }
+}

@@ -912,3 +912,104 @@ fn a_batch_of_long_words_over_lag_reaches_the_replay_whole() {
     assert_eq!(said.len(), words.len(), "{answers}");
     assert_eq!(said, words, "every word, in order");
 }
+
+/// Any project serves through the runtime: a scripted agent takes the first role of the neutral
+/// project, senses what that role controls, sends the project's own action, and the replay of the
+/// server plays to the hashes that the agent saw.
+#[test]
+fn an_agent_joins_a_project_through_its_roles_and_actions() {
+    use std::io::Write;
+
+    let folder = support::Project::new(&[]);
+    let still = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
+    let still = still.to_str().unwrap();
+    let out = folder.root.join("run.replay");
+    let hashes = folder.root.join("agent.hashes");
+    let server = Server::start(&[still, "--port", "0", "--out", out.to_str().unwrap()]);
+    let first = server.line_with("still-field runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = said.rsplit(' ').next().unwrap();
+
+    let mut agent = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args([
+            "play",
+            still,
+            "--join",
+            url,
+            "--cert-hash",
+            hash,
+            "--hashes",
+        ])
+        .arg(&hashes)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let requests = [
+        r#"{"type": "sense"}"#,
+        r#"{"type": "act", "action": {"Push": 1}}"#,
+        r#"{"type": "act", "action": {"Fire": 1}}"#,
+    ];
+    let mut stdin = agent.stdin.take().unwrap();
+    for request in requests {
+        writeln!(stdin, "{request}").unwrap();
+    }
+    drop(stdin);
+    let output = agent.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let answers: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    let sense = &answers[0];
+    assert_eq!(sense["player"], 0, "{sense}");
+    assert_eq!(sense["role"], "pilot", "{sense}");
+    assert_eq!(sense["actions"], json!(["Push"]), "{sense}");
+    assert_eq!(
+        sense["controls"],
+        json!([{"instance": "thing-1", "controller": "Thing", "attributes": {"Speed": 1.0}}]),
+        "only what the role controls: {sense}"
+    );
+    assert!(answers[1]["tick"].as_u64().unwrap() > 0, "{answers:?}");
+    assert_eq!(
+        answers[2]["error"], "the role can't send Fire",
+        "{answers:?}"
+    );
+    assert!(server.line_with("takes seat").ends_with("seat 0 pilot"));
+
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["replay", "check"])
+        .arg(&out)
+        .args(["--project", still, "--hashes"])
+        .arg(&hashes)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(
+        said.ends_with("each of the 1 clients has the server's hashes\n"),
+        "{said}"
+    );
+    // The push is in the journal, at the tick that the agent was given.
+    let bytes = std::fs::read(&out).unwrap();
+    let replay: Replay<kepler_runtime::Actions> = Replay::from_bytes(&bytes).unwrap();
+    let tick = answers[1]["tick"].as_u64().unwrap();
+    let pushed: Vec<_> = replay.inputs_at(tick).collect();
+    let push = kepler_runtime::Actions {
+        player: 0,
+        values: [("Push".to_owned(), 1.0)].into(),
+    };
+    assert_eq!(pushed, [&push]);
+}

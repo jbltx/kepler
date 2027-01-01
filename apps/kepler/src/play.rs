@@ -26,6 +26,7 @@ const USAGE: &str = "usage: kepler play <project> --script <file> [--out <file>]
                                [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]
        kepler play --join <url> --cert-hash <hash> [--as <character>] [--hashes <file>]
                    [--documents <folder>]
+       kepler play <project> --join <url> --cert-hash <hash> [--hashes <file>]
 
 Runs the steps of a script and records them.
 
@@ -92,6 +93,10 @@ A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
                  and \"restart\". A goblin's are those of a hub session: {\"walk\": [x, z]},
                  {\"chase\": <name>}, \"stand\" and {\"say\": <words>}. The end of stdin
                  leaves the run. docs/characters.md says more
+                 With a project, the agent takes a seat of the project's roles. \"sense\"
+                 gives its player, its role, the actions it may send and the entities its
+                 role controls, and an action is the values of the project's actions, such
+                 as {\"Push\": 1}
   --cert-hash <hash>
                  the certificate's SHA-256 that `kepler serve-game` prints
   --as <character>
@@ -214,15 +219,28 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
         }
     }
     if let Some(url) = join {
+        // A project folder in place of a game: the run of `kepler serve-game <project>`.
+        let project = game
+            .as_deref()
+            .filter(|game| positional && games::find(game).is_err())
+            .map(Path::new)
+            .filter(|folder| crate::project::is_project(folder))
+            .map(Path::to_path_buf);
         let alone = hub || script.is_some() || out.is_some() || only_live.is_some();
         if alone
-            || game
-                .as_deref()
-                .is_some_and(|game| game != kepler_arena::Arena::NAME)
+            || project.is_none()
+                && game
+                    .as_deref()
+                    .is_some_and(|game| game != kepler_arena::Arena::NAME)
         {
             return Err(wrong(
-                "--join plays a run of `kepler serve-game`: it takes only --cert-hash, --as, \
-                 --hashes and --documents",
+                "--join plays a run of `kepler serve-game`: it takes only a project, \
+                 --cert-hash, --as, --hashes and --documents",
+            ));
+        }
+        if project.is_some() && documents.is_some() {
+            return Err(wrong(
+                "a project brings its own documents: leave out --documents",
             ));
         }
         let hash = cert_hash.ok_or_else(|| wrong("--join needs the server's --cert-hash"))?;
@@ -232,6 +250,7 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
             character,
             hashes,
             documents,
+            project,
         })));
     }
     if let Some(name) = [("cert-hash", &cert_hash), ("as", &character)]
@@ -614,6 +633,7 @@ mod tests {
                 character: Some("goblin-1".into()),
                 hashes: Some(PathBuf::from("a.hashes")),
                 documents: None,
+                project: None,
             }
         );
         let url = "https://127.0.0.1:4433";

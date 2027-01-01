@@ -157,12 +157,56 @@ impl Start for Folder {
 }
 
 impl Folder {
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
     /// The names of the project's input actions, so that a step that sets another fails itself.
     fn actions(&self) -> BTreeSet<&str> {
         let documents = self.project.game.documents.iter();
         let actions = documents.filter(|d| d.kind == Kind::InputAction);
         actions.filter_map(kepler_content::Document::name).collect()
     }
+}
+
+/// A general view of the entities that `role` controls, as the project's roles name them: by the
+/// instance of a placement or by a controller. The runtime spawns one entity for each placement,
+/// in the order of the scenes and their placements, so the placement's index finds its entity.
+/// Each gives its instance, its controller and the current value of each attribute.
+pub fn controlled(
+    project: &Project,
+    role: &str,
+    world: &kepler_ecs::World,
+) -> Vec<serde_json::Value> {
+    let Some(role) = project.roles.iter().find(|r| r.name == role) else {
+        return Vec::new();
+    };
+    let placements = project.game.scenes.iter().flat_map(|s| &s.placements);
+    let mut seen = Vec::new();
+    for (index, placement) in (0u32..).zip(placements) {
+        let named = |name: &str| role.controls.iter().any(|c| c == name);
+        if !placement.instance.as_deref().is_some_and(named) && !named(&placement.controller) {
+            continue;
+        }
+        // The first generation of an index is 1: see `kepler_ecs::Entity`.
+        let entity = kepler_ecs::Entity::from_bits(1 << 32 | u64::from(index));
+        let Some(view) = kepler_ugas::view(world, entity) else {
+            continue;
+        };
+        let attributes: serde_json::Map<String, serde_json::Value> = view
+            .attributes()
+            .map(|name| {
+                let value = view.current(kepler_ugas::AttributeId::of(name));
+                (name.to_owned(), serde_json::json!(value))
+            })
+            .collect();
+        seen.push(serde_json::json!({
+            "instance": placement.instance,
+            "controller": placement.controller,
+            "attributes": attributes,
+        }));
+    }
+    seen
 }
 
 /// Runs the steps of a playtest. An action that a step sets keeps its value until a step sets it
