@@ -2191,6 +2191,7 @@ dependencies = [
  "kepler-example-combat",
  "kepler-example-motion",
  "kepler-math",
+ "kepler-runtime-test-drift",
  "kepler-script",
  "kepler-test-engine",
  "kepler-test-mischief",
@@ -2228,6 +2229,7 @@ dependencies = [
  "kepler-ecs",
  "kepler-math",
  "kepler-script",
+ "kepler-ugas",
  "serde",
 ]
 

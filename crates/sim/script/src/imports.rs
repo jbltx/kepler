@@ -1,7 +1,7 @@
 //! The functions of `kepler_sdk::abi::Host` for a script that runs as wasm. wasmtime and the browser
 //! only differ in how they reach the script's memory, which a [`Guest`] hides.
 
-use kepler_sdk::abi::{Action, Ask, Declare, Operation, Reason};
+use kepler_sdk::abi::{Action, Ask, Declare, Gameplay, Operation, Reason};
 use wasmparser::{FuncType, ValType};
 
 use crate::{
@@ -42,6 +42,7 @@ macro_rules! functions {
             players() -> u32;
             action(player: u32, at: u32, length: u32) -> f64;
             ask(what: u32, entity: u64, other: u64, at: u32, length: u32) -> u32;
+            gameplay(what: u32, entity: u64, at: u32, length: u32) -> u32;
             fail(reason: u32, at: u32, length: u32) -> ();
         }
     };
@@ -224,6 +225,20 @@ pub fn ask(
     let answer = call
         .tick
         .ask(what, entity, other, &numbers, &mut call.budget)?;
+    offer(call, answer)
+}
+
+pub fn gameplay(
+    g: &mut impl Guest,
+    what: u32,
+    entity: u64,
+    at: u32,
+    length: u32,
+) -> Result<u32, Error> {
+    let name = string(g, at, length)?;
+    let what = known(Gameplay::from_number(what))?;
+    let call = g.call();
+    let answer = call.tick.gameplay(what, entity, &name, &mut call.budget)?;
     offer(call, answer)
 }
 

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::{
-    abi::{Ask, Declare, Host, Reason},
+    abi::{Ask, Declare, Gameplay, Host, Reason},
     calc::index,
 };
 
@@ -278,6 +278,70 @@ impl Tick<'_> {
     #[must_use]
     pub fn sees(&self, from: Entity, to: Entity) -> bool {
         self.host.ask(Ask::Sight, from, to, &[]) == [1]
+    }
+}
+
+/// Attributes, tags and effects (UGAS). A system needs to declare nothing for these: it goes through
+/// the UGAS runtime, as a region does, and never writes UGAS parts itself. A name that the game
+/// lacks, or an entity without a controller, is an error.
+impl Tick<'_> {
+    fn number_of(&self, what: Gameplay, entity: Entity, name: &str) -> f64 {
+        let bytes = self.host.gameplay(what, entity, name);
+        let (each, _) = bytes.as_chunks::<8>();
+        each.first().map_or(0.0, |b| f64::from_le_bytes(*b))
+    }
+
+    fn count_of(&self, what: Gameplay, entity: Entity, name: &str) -> u64 {
+        let bytes = self.host.gameplay(what, entity, name);
+        let (each, _) = bytes.as_chunks::<8>();
+        each.first().map_or(0, |b| u64::from_le_bytes(*b))
+    }
+
+    /// The Current Value of an attribute: the Base Value with all active effects, clamped.
+    #[must_use]
+    pub fn attribute(&self, entity: Entity, name: &str) -> f64 {
+        self.number_of(Gameplay::Attribute, entity, name)
+    }
+
+    /// The Base Value of an attribute.
+    #[must_use]
+    pub fn base_attribute(&self, entity: Entity, name: &str) -> f64 {
+        self.number_of(Gameplay::BaseAttribute, entity, name)
+    }
+
+    /// How often an entity has a tag or one below it, such as `State.Debuff` for
+    /// `State.Debuff.Stunned`.
+    #[must_use]
+    pub fn tag_count(&self, entity: Entity, tag: &str) -> u64 {
+        self.count_of(Gameplay::Tag, entity, tag)
+    }
+
+    /// Whether an entity has a tag or one below it.
+    #[must_use]
+    pub fn has_tag(&self, entity: Entity, tag: &str) -> bool {
+        self.tag_count(entity, tag) > 0
+    }
+
+    /// Applies an effect of the game by its name, at level 1. `false` if a rule of the effect
+    /// refused it, such as a tag that blocks it.
+    pub fn apply_effect(&mut self, entity: Entity, effect: &str) -> bool {
+        self.host.gameplay(Gameplay::Apply, entity, effect) == [1]
+    }
+
+    /// Removes every instance of an effect from an entity, and says how many went.
+    pub fn remove_effect(&mut self, entity: Entity, effect: &str) -> u64 {
+        self.count_of(Gameplay::Remove, entity, effect)
+    }
+
+    /// Grants a tag until [`Tick::revoke_tag`]. The tag is one that an effect of the game grants.
+    /// `false` if UGAS refused it.
+    pub fn grant_tag(&mut self, entity: Entity, tag: &str) -> bool {
+        self.host.gameplay(Gameplay::Grant, entity, tag) == [1]
+    }
+
+    /// Takes back the earliest [`Tick::grant_tag`] of a tag. `false` if there was none.
+    pub fn revoke_tag(&mut self, entity: Entity, tag: &str) -> bool {
+        self.host.gameplay(Gameplay::Revoke, entity, tag) == [1]
     }
 }
 

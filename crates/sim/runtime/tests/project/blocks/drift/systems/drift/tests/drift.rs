@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use kepler_ecs::World;
+use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
-use kepler_script::{Script, SystemHost, Values};
+use kepler_script::{Ask, Error, Gameplay, Play, Script, Space, SystemHost, Values};
 
 struct Host(Vec<BTreeMap<String, f64>>, Pcg32);
 
@@ -14,6 +14,43 @@ impl SystemHost for Host {
     }
     fn random(&mut self) -> &mut Pcg32 {
         &mut self.1
+    }
+    fn space(&self) -> Option<Space> {
+        Some(near)
+    }
+    fn play(&self) -> Option<Play> {
+        Some(play)
+    }
+}
+
+/// Each body in `t.near` is near the origin.
+fn near(world: &World, ask: Ask, _: Entity, _: Entity, _: &[f64]) -> Result<Vec<u8>, Error> {
+    assert_eq!(ask, Ask::OverlapSphere);
+    let bodies = &world.part::<Values>("t.near").0;
+    Ok(bodies.iter().flat_map(|b| b.to_le_bytes()).collect())
+}
+
+/// A body's `Speed` is in `t.speed`, at its place in `t.near`. `Warmth` goes to `t.warmed`.
+fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec<u8>, Error> {
+    let bits = entity.to_bits();
+    let place = world
+        .part::<Values>("t.near")
+        .0
+        .iter()
+        .position(|b| b.to_bits() == bits);
+    match (what, name) {
+        (Gameplay::Attribute, "Speed") => {
+            let speed = world.part::<Values>("t.speed").0[place.unwrap()];
+            Ok(speed.to_le_bytes().to_vec())
+        }
+        (Gameplay::Apply, "Warmth") => {
+            world
+                .part_mut::<Values>("t.warmed")
+                .0
+                .push(f64::from_bits(bits));
+            Ok(vec![1])
+        }
+        _ => Err(Error::NoEffect(name.into())),
     }
 }
 
@@ -53,5 +90,27 @@ fn scores_at_the_goal_and_starts_again() {
     assert_eq!(
         kepler_sdk::session::decode(&outcome),
         Some(("reached".to_string(), vec![0]))
+    );
+}
+
+#[test]
+fn warms_each_body_under_the_threshold() {
+    let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let mut world = World::new();
+    for name in ["t.near", "t.speed", "t.warmed"] {
+        world.add_part(name, Values::default());
+    }
+    // Under, at and over 1.5.
+    let bodies: Vec<f64> = (0..3)
+        .map(|_| f64::from_bits(world.spawn().to_bits()))
+        .collect();
+    world.part_mut::<Values>("t.near").0.clone_from(&bodies);
+    world.part_mut::<Values>("t.speed").0 = vec![1.0, 1.5, 2.0];
+    let mut host = Host(vec![], Pcg32::new(1, 1));
+    script.run_system("Warm", &mut world, &mut host).unwrap();
+    let warmed = &world.part::<Values>("t.warmed").0;
+    assert_eq!(
+        warmed.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
+        [bodies[0].to_bits()]
     );
 }
