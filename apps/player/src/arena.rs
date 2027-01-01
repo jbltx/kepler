@@ -738,10 +738,13 @@ impl Show for ArenaShow {
         parts.join(" | ")
     }
 
-    fn result(&self, arena: &Arena) -> Option<&'static str> {
-        arena.outcome().map(|outcome| match outcome {
-            Outcome::Won => "Victory",
-            Outcome::Lost => "Defeat",
+    fn result(&self, arena: &Arena) -> Option<String> {
+        arena.outcome().map(|outcome| {
+            match outcome {
+                Outcome::Won => "Victory",
+                Outcome::Lost => "Defeat",
+            }
+            .to_owned()
         })
     }
 

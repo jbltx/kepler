@@ -66,7 +66,7 @@ pub trait Show {
 
     /// How the round ended, such as `Defeat`, once it did. `None` while it goes on, or if the game
     /// has no rounds.
-    fn result(&self, _game: &Self::Game) -> Option<&'static str> {
+    fn result(&self, _game: &Self::Game) -> Option<String> {
         None
     }
 
