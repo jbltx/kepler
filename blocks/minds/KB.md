@@ -35,7 +35,7 @@ A decision that the unit can't take, such as a way outside -1 to 1 or a target t
 | `mind_decision` | the block | `[kind, a, b, left]`: the decision that holds. For a walk, the way in `a` and `b`; for a chase, the target in `a`. `left` is how many more ticks it holds. Gone when none holds |
 | `mind_says` | the block | `[line, left]`: the line that shows, and for how many more ticks |
 | `mind_kept` | the block | `[had, entity, …]`: what `chase_targets` held before the decision took the unit, or was written there since. `had` is 0 if it held nothing |
-| `chase_targets` | the block too, while a decision holds | a chase: `[target]`. A walk or a stand: nothing |
+| `chase_targets` | the block too, while a decision holds | a chase: `[target, -1]`. The chase skips -1, as it is no entity; it tells the block's own write apart from a perception's. A walk or a stand: nothing |
 | `chase_facing` | the block too, on a walk | `[x, z]`, of length one: the way it walks |
 
 The line is a number, because an action is a number. The game holds the words, such as in a table of its screens, and shows the line above the unit while `mind_says` has it.
@@ -44,7 +44,7 @@ The line is a number, because an action is a number. The game holds the words, s
 
 - When a decision ends, the unit gets back what `mind_kept` holds as its `chase_targets`, and stands until the chase moves it.
 - A decision ends at once if the unit or its target gets the tag `State.Dead`, or if the unit loses its `mind_driver`.
-- Only what `chase_targets` holds says whom a unit perceives. While a decision holds, that is what `mind_kept` holds.
+- Only what `chase_targets` holds says whom a unit perceives. While a decision holds, that is what `mind_kept` holds: each tick, before a decision changes or ends, anything in `chase_targets` but the block's own write goes into `mind_kept`, also a removal, and also a list of only the target of the chase.
 - A walk sets the velocity of the body along X and Z, with `MindSpeed`, and keeps how fast it falls. A stand sets it to 0 along X and Z.
 - A `mind_driver` that is no player who sends actions drives nothing.
 - Change how fast a driven unit walks with `MindSpeed` in `entities/mind_attribute_set.yaml`, or with an effect on that attribute.

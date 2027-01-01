@@ -18,6 +18,20 @@ const REACH: f64 = 1.5;
 const WALK: f64 = 1.0;
 const CHASE: f64 = 2.0;
 const STAND: f64 = 3.0;
+/// What ends the `chase_targets` that a chase decision writes.
+const OURS: f64 = -1.0;
+
+fn forget(runtime: &mut Runtime, who: &str) {
+    let who = entity(runtime, who);
+    runtime
+        .world_mut()
+        .part_mut::<Table>("chase_targets")
+        .despawn(who);
+}
+
+fn decided(runtime: &Runtime, who: &str) -> Option<Vec<f64>> {
+    component(runtime, "mind_decision", who)
+}
 
 fn drive(runtime: &mut Runtime, who: &str, player: f64) {
     let who = entity(runtime, who);
@@ -94,7 +108,7 @@ fn a_chase_takes_the_chase_over_and_gives_it_back() {
         &[("MindDecide", CHASE), ("MindTarget", mark)],
     );
     ticks(&mut runtime, 60);
-    assert_eq!(targets(&runtime, "walker-1"), Some(vec![mark]));
+    assert_eq!(targets(&runtime, "walker-1"), Some(vec![mark, OURS]));
     let [x, z] = at(&runtime, "walker-1");
     assert!(x > 2.0 && z.abs() < 0.01, "{x}, {z}");
 
@@ -131,10 +145,131 @@ fn what_is_written_while_a_decision_holds_comes_back_after() {
         &[("MindDecide", CHASE), ("MindTarget", mark)],
     );
     ticks(&mut runtime, 1);
-    assert_eq!(targets(&runtime, "walker-1"), Some(vec![mark]));
+    assert_eq!(targets(&runtime, "walker-1"), Some(vec![mark, OURS]));
     ticks(&mut runtime, 120);
     assert_eq!(targets(&runtime, "walker-1"), Some(vec![mark]));
     assert_eq!(component(&runtime, "mind_decision", "walker-1"), None);
+}
+
+#[test]
+fn a_new_decision_keeps_whom_the_unit_perceived_before_the_chase() {
+    let mut runtime = native("replaced");
+    drive(&mut runtime, "walker-1", 0.0);
+    perceive(&mut runtime, "walker-1", &["mark-1", "mark-2"]);
+    let [one, two] = numbers(&runtime, &["mark-1", "mark-2"])[..] else {
+        unreachable!()
+    };
+    send(
+        &mut runtime,
+        0,
+        &[("MindDecide", CHASE), ("MindTarget", one)],
+    );
+    ticks(&mut runtime, 5);
+    // A chase of the other one replaces it, then a stand: both still count as perceived.
+    send(
+        &mut runtime,
+        0,
+        &[("MindDecide", CHASE), ("MindTarget", two)],
+    );
+    ticks(&mut runtime, 5);
+    assert_eq!(decided(&runtime, "walker-1").unwrap()[..2], [CHASE, two]);
+    send(&mut runtime, 0, &[("MindDecide", STAND)]);
+    ticks(&mut runtime, 5);
+    send(
+        &mut runtime,
+        0,
+        &[("MindDecide", CHASE), ("MindTarget", one)],
+    );
+    ticks(&mut runtime, 1);
+    assert_eq!(decided(&runtime, "walker-1").unwrap()[..2], [CHASE, one]);
+    assert_eq!(
+        component(&runtime, "mind_kept", "walker-1"),
+        Some(vec![1.0, one, two])
+    );
+    ticks(&mut runtime, 121);
+    assert_eq!(decided(&runtime, "walker-1"), None);
+    assert_eq!(targets(&runtime, "walker-1"), Some(vec![one, two]));
+}
+
+#[test]
+fn a_perception_on_the_tick_a_decision_ends_is_what_comes_back() {
+    let mut runtime = native("ending");
+    drive(&mut runtime, "walker-1", 0.0);
+    perceive(&mut runtime, "walker-1", &["mark-1", "mark-2"]);
+    let mark = number(entity(&runtime, "mark-1"));
+    send(
+        &mut runtime,
+        0,
+        &[("MindDecide", CHASE), ("MindTarget", mark)],
+    );
+    ticks(&mut runtime, 10);
+    // Its target goes down, and the perception sees only the other one, on the same tick.
+    down(&mut runtime, "mark-1");
+    perceive(&mut runtime, "walker-1", &["mark-2"]);
+    ticks(&mut runtime, 1);
+    assert_eq!(decided(&runtime, "walker-1"), None);
+    assert_eq!(
+        targets(&runtime, "walker-1"),
+        Some(numbers(&runtime, &["mark-2"]))
+    );
+
+    // A decision that runs out, and a perception that changes on that tick.
+    send(&mut runtime, 0, &[("MindDecide", STAND)]);
+    ticks(&mut runtime, 120);
+    assert_eq!(decided(&runtime, "walker-1").unwrap()[3], 0.0);
+    perceive(&mut runtime, "walker-1", &[]);
+    ticks(&mut runtime, 1);
+    assert_eq!(decided(&runtime, "walker-1"), None);
+    assert_eq!(targets(&runtime, "walker-1"), Some(vec![]));
+}
+
+#[test]
+fn a_perception_that_narrows_to_the_target_or_clears_during_a_chase_counts() {
+    let mut runtime = native("narrowed");
+    drive(&mut runtime, "walker-1", 0.0);
+    perceive(&mut runtime, "walker-1", &["mark-1", "mark-2"]);
+    let [one, two] = numbers(&runtime, &["mark-1", "mark-2"])[..] else {
+        unreachable!()
+    };
+    send(
+        &mut runtime,
+        0,
+        &[("MindDecide", CHASE), ("MindTarget", one)],
+    );
+    ticks(&mut runtime, 5);
+    // It sees only the one it chases now: the other is no longer one it may chase.
+    perceive(&mut runtime, "walker-1", &["mark-1"]);
+    ticks(&mut runtime, 1);
+    assert_eq!(
+        component(&runtime, "mind_kept", "walker-1"),
+        Some(vec![1.0, one])
+    );
+    send(
+        &mut runtime,
+        0,
+        &[("MindDecide", CHASE), ("MindTarget", two)],
+    );
+    ticks(&mut runtime, 1);
+    assert_eq!(decided(&runtime, "walker-1").unwrap()[..2], [CHASE, one]);
+    ticks(&mut runtime, 121);
+    assert_eq!(targets(&runtime, "walker-1"), Some(vec![one]));
+
+    // It perceives nobody now: after the chase, it gets nothing back.
+    send(
+        &mut runtime,
+        0,
+        &[("MindDecide", CHASE), ("MindTarget", one)],
+    );
+    ticks(&mut runtime, 5);
+    forget(&mut runtime, "walker-1");
+    ticks(&mut runtime, 1);
+    assert_eq!(
+        component(&runtime, "mind_kept", "walker-1"),
+        Some(vec![0.0])
+    );
+    ticks(&mut runtime, 121);
+    assert_eq!(decided(&runtime, "walker-1"), None);
+    assert_eq!(targets(&runtime, "walker-1"), None);
 }
 
 #[test]

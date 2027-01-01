@@ -1,7 +1,7 @@
 //! Drives each unit with `mind_driver` by what its player sends: a decision to walk a way, chase one
 //! it perceives or stand, which holds for [`HOLDS`] ticks, and a line to say for [`SHOWS`] ticks.
 //! A decision takes the unit from the chase block: it writes `chase_targets` while it holds, and
-//! gives back what was there when it ends.
+//! gives back what was there when it ends, or what somebody else wrote there since.
 
 use kepler_sdk::prelude::Vec;
 
@@ -20,6 +20,10 @@ const SAYS: &str = "mind_says";
 const KEPT: &str = "mind_kept";
 /// The chase block's. The decision writes it while it holds.
 const TARGETS: &str = "chase_targets";
+/// Ends what a chase decision writes into `chase_targets`, after its target. The chase skips it,
+/// as it is no entity, and a perception never writes it: so what the decision wrote is told apart
+/// from a perception that sees only that target.
+const OURS: f64 = -1.0;
 /// The chase block's: `[x, z]`, of length one.
 const FACING: &str = "chase_facing";
 
@@ -57,6 +61,10 @@ impl System for Mind {
     ];
 
     fn run(tick: &mut Tick) {
+        // Before a decision changes or ends: what somebody else wrote this tick is kept.
+        for unit in tick.entities(DECISION) {
+            keep(tick, unit);
+        }
         for unit in tick.entities(SAYS) {
             let mut says = tick.get(SAYS, unit).unwrap_or_default();
             match says.get_mut(1) {
@@ -121,34 +129,33 @@ fn decision(tick: &mut Tick, unit: Entity, player: u32) -> Option<[f64; 3]> {
     }
 }
 
-/// Whom `unit` perceives: its `chase_targets`, or while a decision holds, those it had.
-fn perceived(tick: &mut Tick, unit: Entity) -> Vec<f64> {
+/// Whom `unit` perceives: its `chase_targets`, or while a decision holds, those it kept.
+fn perceived(tick: &Tick, unit: Entity) -> Vec<f64> {
     if tick.get(DECISION, unit).is_some() {
-        let ours = ours(tick, unit);
-        keep(tick, unit, ours);
         let kept = tick.get(KEPT, unit).unwrap_or_default();
         return kept.into_iter().skip(1).collect();
     }
     tick.get(TARGETS, unit).unwrap_or_default()
 }
 
-/// What the decision of `unit` writes into `chase_targets`: its target for a chase, and nothing
-/// otherwise.
-fn ours(tick: &Tick, unit: Entity) -> Option<f64> {
+/// What the decision of `unit` wrote into `chase_targets` last tick: its target and [`OURS`] for
+/// a chase, and nothing otherwise.
+fn ours(tick: &Tick, unit: Entity) -> Option<Vec<f64>> {
     let decision = tick.get(DECISION, unit)?;
-    (decision.first() == Some(&CHASE)).then(|| decision.get(1).copied().unwrap_or(-1.0))
+    (decision.first() == Some(&CHASE))
+        .then(|| [decision.get(1).copied().unwrap_or(-1.0), OURS].to_vec())
 }
 
-/// Keeps what somebody else wrote into `chase_targets` while the decision holds, such as a
-/// perception, to give it back when the decision ends.
-fn keep(tick: &mut Tick, unit: Entity, ours: Option<f64>) {
-    let Some(targets) = tick.get(TARGETS, unit) else {
-        return;
-    };
-    if ours.is_some_and(|target| targets == [target]) {
+/// Keeps what somebody else wrote into `chase_targets` while the decision of `unit` holds, such as
+/// a perception, to give it back when the decision ends. Anything but what the decision wrote is
+/// theirs, also a removal during a chase.
+fn keep(tick: &mut Tick, unit: Entity) {
+    let targets = tick.get(TARGETS, unit);
+    if targets == ours(tick, unit) {
         return;
     }
-    tick.set(KEPT, unit, &[&[1.0][..], &targets].concat());
+    let kept = targets.map_or_else(|| [0.0].to_vec(), |targets| [&[1.0][..], &targets].concat());
+    tick.set(KEPT, unit, &kept);
 }
 
 /// Does what the decision of `unit` says for one tick, or ends it.
@@ -167,11 +174,9 @@ fn hold(tick: &mut Tick, unit: Entity) {
         end(tick, unit);
         return;
     }
-    let ours = target.map(|_| a);
-    keep(tick, unit, ours);
     let velocity = tick.velocity(unit);
-    if let Some(target) = ours {
-        tick.set(TARGETS, unit, &[target]);
+    if target.is_some() {
+        tick.set(TARGETS, unit, &[a, OURS]);
     } else {
         tick.remove(TARGETS, unit);
         let [x, z] = if kind == WALK { [a, b] } else { [0.0, 0.0] };
