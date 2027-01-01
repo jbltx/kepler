@@ -30,7 +30,9 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
   <project folder>      plays the project in this folder, the one with its project.toml. Its
                         InputMapping documents bind the keys to the actions of its first role, its
                         screens read its resources by name, and its first camera rig follows. Goes
-                        alone, or with --frames, --script, --screenshot and --no-post
+                        alone, or with --frames, --script, --screenshot and --no-post. With --join,
+                        it joins the server of the project, such as `kepler serve-game <project>`,
+                        and the keys send the actions of the role that the server gives
 
   --bodies <n>          plays a pile of this many bodies instead of arena, at most 10000
   --frames <n>          plays this many ticks without a window, and says how long they took
@@ -87,6 +89,10 @@ In the window:
   V            write a replay since the start, to --replay or else to arena.replay. Once
                joined: the hashes restored from the server, to --hashes or else to arena.hashes
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
+
+/// What may go with a project folder.
+const PROJECT_GOES: &str = "a project folder goes alone, with --frames, --script, --screenshot or \
+--no-post, or with --join, --cert-hash, --hashes, --no-post or --trace";
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
@@ -168,11 +174,18 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         no_post: options.no_post,
         ..Options::default()
     };
-    if options.project.is_some() && options != project {
-        return Err(
-            "a project folder goes alone, or with --frames, --script, --screenshot or --no-post"
-                .into(),
-        );
+    // A project joins the server of a project, without --model.
+    let joins_project = Options {
+        project: options.project.clone(),
+        join: options.join.clone(),
+        cert_hash: options.cert_hash,
+        restored: options.restored.clone(),
+        no_post: options.no_post,
+        trace: options.trace,
+        ..Options::default()
+    };
+    if options.project.is_some() && options != project && options != joins_project {
+        return Err(PROJECT_GOES.into());
     }
     let joins = Options {
         join: options.join.clone(),
@@ -183,7 +196,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         trace: options.trace,
         ..Options::default()
     };
-    if options.join.is_some() && options != joins {
+    if options.join.is_some() && options != joins && options != joins_project {
         return Err("--join goes alone, or with --hashes, --model, --no-post or --trace".into());
     }
     if options.trace && options.join.is_none() {
@@ -354,7 +367,10 @@ fn play_project(folder: &Path, options: &Options) -> Result {
     let (show, screens, table) = crate::project::open(folder, PROJECT_SEED)?;
     let controls = crate::drive::Drive::new(show.project());
     let Some(frames) = options.frames else {
-        return window::play_project(show, controls, screens, table, !options.no_post);
+        let server = join_project(options)?;
+        let restored = options.restored.clone();
+        let post = !options.no_post;
+        return window::play_project((show, controls), (screens, table), post, server, restored);
     };
     let presses = options.script.as_deref().map(script::read).transpose()?;
     let gpu = pollster::block_on(Gpu::new())?;
@@ -376,6 +392,23 @@ fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_a
     let connection = kepler_wire::socket::connect(url, hash)
         .map_err(|e| format!("can't join the server at {url}: {e}"))?;
     let remote = crate::join::Remote::join(connection)?;
+    if options.trace {
+        return Ok(Some(Box::new(remote.traced(|line| eprintln!("{line}")))));
+    }
+    Ok(Some(Box::new(remote)))
+}
+
+/// The server of a project's `--join`, once it took the hello. It asks for a seat, see
+/// [`Remote::take_seat`](crate::join::Remote::take_seat).
+fn join_project(
+    options: &Options,
+) -> Result<Option<Box<dyn crate::join::Server<kepler_runtime::Actions>>>> {
+    let (Some(url), Some(hash)) = (&options.join, options.cert_hash) else {
+        return Ok(None);
+    };
+    let connection = kepler_wire::socket::connect(url, hash)
+        .map_err(|e| format!("can't join the server at {url}: {e}"))?;
+    let remote = crate::join::Remote::take_seat(connection)?;
     if options.trace {
         return Ok(Some(Box::new(remote.traced(|line| eprintln!("{line}")))));
     }
@@ -500,6 +533,32 @@ mod tests {
 
     fn parse(args: &[&str]) -> std::result::Result<Option<Options>, String> {
         options(lexopt::Parser::from_args(args)).map_err(|e| e.to_string())
+    }
+
+    /// A project joins the server of a project, with what goes with --join but --model.
+    #[test]
+    fn a_project_joins_a_server() {
+        let hash = "ab".repeat(32);
+        let joins = ["my-project", "--join", "https://x:1", "--cert-hash", &hash];
+        let options = parse(&joins).unwrap().unwrap();
+        assert_eq!(options.project, Some("my-project".into()));
+        assert_eq!(options.join.as_deref(), Some("https://x:1"));
+        let with = [
+            &joins[..],
+            &["--hashes", "a.hashes", "--no-post", "--trace"],
+        ]
+        .concat();
+        let options = parse(&with).unwrap().unwrap();
+        assert_eq!(options.restored, Some("a.hashes".into()));
+        assert!(options.no_post && options.trace);
+        for bad in [
+            &["--model", "a.glb"][..],
+            &["--frames", "9"],
+            &["--bodies", "3"],
+        ] {
+            let said = parse(&[&joins[..], bad].concat()).unwrap_err();
+            assert_eq!(said, PROJECT_GOES, "{bad:?}");
+        }
     }
 
     #[test]

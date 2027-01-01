@@ -172,4 +172,8 @@ pub trait Controls<G: Game> {
     fn held(&self) -> Vec<G::Input> {
         vec![]
     }
+
+    /// The server gave the person this player's number and this role. The keys send for them
+    /// from now on. The keys that were down are released.
+    fn seat(&mut self, _player: u32, _role: &str) {}
 }

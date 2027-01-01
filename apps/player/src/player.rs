@@ -681,6 +681,11 @@ impl<S: Show> Player<S> {
             .collect()
     }
 
+    /// The player's number and role that the server gave the person, once it gave them.
+    pub fn seat(&self) -> Option<(u32, String)> {
+        self.server.as_ref()?.seat()
+    }
+
     /// Whether a server owns the run, so that it has [`restored`](Self::restored) hashes.
     pub fn has_server(&self) -> bool {
         self.server.is_some()

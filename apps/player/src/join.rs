@@ -34,6 +34,12 @@ pub trait Server<I> {
     fn ahead(&mut self) -> Option<u64> {
         None
     }
+
+    /// The player's number in the project's actions and its role, once the server of a project
+    /// gave it a seat.
+    fn seat(&self) -> Option<(u32, String)> {
+        None
+    }
 }
 
 /// A connection that knows when it closed.
@@ -62,6 +68,22 @@ const LEAD: u64 = 2;
 /// `kepler serve-game` when the driver left. A player that watches sends no inputs.
 pub const WATCH: &[u8] = b"watch";
 pub const DRIVE: &[u8] = b"drive";
+/// As `kepler serve-game <project>`: a player asks reliably for a seat with this and `person`, and
+/// the server answers with [`SEAT`], its number and its role, such as `seat 0 pilot`, or with
+/// [`WATCH`] if no role of the project takes it.
+// The page loads no project yet, so it asks for no seat.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub const TAKE: &str = "take ";
+pub const SEAT: &str = "seat ";
+
+/// The number and the role of a [`SEAT`] answer, if `bytes` is one.
+fn seat_of(bytes: &[u8]) -> Option<(u32, String)> {
+    let (number, role) = std::str::from_utf8(bytes)
+        .ok()?
+        .strip_prefix(SEAT)?
+        .split_once(' ')?;
+    Some((number.parse().ok()?, role.to_owned()))
+}
 
 /// How long a snapshot counts for the estimate of the server's tick, in microseconds. Long enough
 /// for several that came without delay, short enough to follow a server that fell behind.
@@ -136,6 +158,10 @@ pub struct Remote<T> {
     ticks: Option<Ticks>,
     /// Whether the server said that this player watches.
     watches: bool,
+    /// What it asks the server reliably once welcomed, such as [`TAKE`] for a seat.
+    asks: Option<Vec<u8>>,
+    /// The seat that the server gave it, see [`Server::seat`].
+    seat: Option<(u32, String)>,
     /// The tick of the last input. The next never goes earlier, though the estimate may drop:
     /// a release that the server ran before its press would leave the key held.
     last_tick: u64,
@@ -159,9 +185,24 @@ impl<T: Closes> Remote<T> {
             over: None,
             ticks: None,
             watches: false,
+            asks: None,
+            seat: None,
             last_tick: 0,
             trace: None,
         })
+    }
+
+    /// Says hello to the server of a project, such as `kepler serve-game <project>`, and asks it
+    /// for a seat as a person once welcomed. It watches until the server gives it a role.
+    ///
+    /// # Errors
+    /// If the connection refuses the hello.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn take_seat(connection: T) -> crate::Result<Self> {
+        let mut remote = Self::join(connection)?;
+        remote.asks = Some(format!("{TAKE}person").into_bytes());
+        remote.watches = true;
+        Ok(remote)
     }
 
     /// Measures the delay of the inputs and the frame time, and hands `write` a line about them
@@ -280,8 +321,21 @@ impl<T: Closes> Remote<T> {
                 }
                 ClientEvent::Reliable(bytes) if bytes == WATCH => self.watches = true,
                 ClientEvent::Reliable(bytes) if bytes == DRIVE => self.watches = false,
+                ClientEvent::Reliable(bytes) => {
+                    if let Some(seat) = seat_of(&bytes) {
+                        self.seat = Some(seat);
+                        self.watches = false;
+                    }
+                }
+                ClientEvent::Welcome(_) => {
+                    if let Some(ask) = self.asks.take()
+                        && let Err(e) = self.client.send_reliable(&mut self.connection, ask)
+                    {
+                        self.end(format!("can't ask the server for a seat: {e}"));
+                    }
+                }
                 ClientEvent::Refused(why) => self.end(format!("the server refused us: {why:?}")),
-                ClientEvent::Welcome(_) | ClientEvent::Reliable(_) | ClientEvent::Dropped(_) => {}
+                ClientEvent::Dropped(_) => {}
             }
         }
         // The pings keep the clock right, and the inputs go again until the server has them.
@@ -324,6 +378,10 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
     fn ahead(&mut self) -> Option<u64> {
         let now = self.now();
         self.ahead_at(now)
+    }
+
+    fn seat(&self) -> Option<(u32, String)> {
+        self.seat.clone()
     }
 }
 
@@ -379,6 +437,69 @@ pub(crate) mod tests {
         fn over(&self) -> Option<String> {
             self.over.borrow().clone()
         }
+    }
+
+    /// A server that gave a seat.
+    struct Seated(Option<(u32, String)>);
+
+    impl Server<Throw> for Seated {
+        fn send(&mut self, _: Vec<Throw>, _: Option<u64>) -> Option<u64> {
+            None
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn seat(&self) -> Option<(u32, String)> {
+            self.0.clone()
+        }
+    }
+
+    /// Controls that keep each seat they are given.
+    #[derive(Default)]
+    struct Seats(Vec<(u32, String)>);
+
+    impl crate::show::Controls<Scene> for Seats {
+        fn view(&self) -> kepler_render::View {
+            crate::orbit::Orbit::new(1).view()
+        }
+        fn follow(&mut self, _: Vec3, _: Duration) {}
+        fn reset(&mut self) {}
+        fn zoom(&mut self, _: f32) {}
+        fn mouse(&mut self, _: f32, _: f32) {}
+        fn key(&mut self, _: &str, _: bool) -> Vec<Throw> {
+            vec![]
+        }
+        fn uses(&self, _: &str) -> bool {
+            false
+        }
+        fn release(&mut self) -> Vec<Throw> {
+            vec![]
+        }
+        fn seat(&mut self, player: u32, role: &str) {
+            self.0.push((player, role.to_owned()));
+        }
+    }
+
+    /// The window hands the controls the seat of the server once, and no seat before it came.
+    #[test]
+    fn the_controls_get_the_seat_of_the_server_once() {
+        let mut controls = Seats::default();
+        let mut seated = None;
+        let waiting = Player::joined(Pile { bodies: 1 }, Box::new(Seated(None)));
+        crate::window::seat(&waiting, &mut controls, &mut seated);
+        assert!(controls.0.is_empty());
+        let seat = Some((1, "pilot".to_owned()));
+        let player = Player::joined(Pile { bodies: 1 }, Box::new(Seated(seat.clone())));
+        crate::window::seat(&player, &mut controls, &mut seated);
+        crate::window::seat(&player, &mut controls, &mut seated);
+        assert_eq!(controls.0, [(1, "pilot".to_owned())]);
+        assert_eq!(seated, seat);
     }
 
     #[test]
@@ -1019,6 +1140,53 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(said, [false, true, false]);
+    }
+
+    /// The server of a project: the player asks it for a seat as a person once welcomed, watches
+    /// until the answer, and then sends for the player and role that it gives.
+    #[test]
+    fn a_remote_takes_the_seat_that_the_server_gives() {
+        let network = Rc::new(RefCell::new(Network::symmetric(700, Impairments::NONE)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let player = host.connect();
+        let mut remote = Remote::take_seat(Sim(network.clone(), Side::B)).unwrap();
+        assert!(Server::<Throw>::watches(&remote), "no seat yet");
+        let mut asked = vec![];
+        let mut answered = false;
+        for t in (0..SECOND).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            for note in host.receive(player, &mut theirs, t).unwrap() {
+                if let Note::Reliable(bytes) = note {
+                    asked.push(String::from_utf8(bytes).unwrap());
+                }
+            }
+            if !asked.is_empty() && !answered {
+                host.send_reliable(player, &mut theirs, b"seat 1 helper".to_vec())
+                    .unwrap();
+                answered = true;
+            }
+            remote.newest_at(t);
+        }
+        assert_eq!(asked, ["take person"], "it asks once");
+        assert_eq!(Server::<Throw>::seat(&remote), Some((1, "helper".into())));
+        assert!(!Server::<Throw>::watches(&remote));
+    }
+
+    /// Only a `seat` with a number and a role is one.
+    #[test]
+    fn a_seat_takes_a_number_and_a_role() {
+        assert_eq!(seat_of(b"seat 0 pilot"), Some((0, "pilot".into())));
+        assert_eq!(seat_of(b"seat x pilot"), None);
+        assert_eq!(seat_of(b"seat 0"), None);
+        assert_eq!(seat_of(b"watch"), None);
+        assert_eq!(seat_of(&[0xff]), None);
     }
 
     /// The lines of `--trace` of 16 s of a run 150 ms away each way, as `kepler serve-game --lag
