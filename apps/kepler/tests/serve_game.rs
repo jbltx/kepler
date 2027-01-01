@@ -938,7 +938,7 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
     assert_eq!(
         join,
         format!("join with: kepler play {still} --join {url} --cert-hash {hash}"),
-        "the project's own client, not the arena's"
+        "the client that reads the project"
     );
 
     let mut agent = Command::new(env!("CARGO_BIN_EXE_kepler"))
