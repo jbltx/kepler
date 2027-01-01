@@ -151,6 +151,10 @@ fn install_with(
         let _ = std::fs::remove_dir_all(staged);
         Err(why)
     };
+    // Checked before too, but the folder may have changed since.
+    if let Err(why) = record_is_a_file(out) {
+        return give_up(why);
+    }
     // The earlier player may have had another name: the project's name changed since.
     let earlier = std::fs::read_to_string(&record)
         .ok()
@@ -391,12 +395,25 @@ fn writable(folder: &Path, out: &Path) -> Result<(), String> {
     }
     let made = std::fs::read_to_string(out.join("Cargo.toml")).is_ok_and(|t| t.starts_with(MADE));
     if made {
-        Ok(())
+        record_is_a_file(out)
     } else {
         Err(format!(
             "{}: holds files that `kepler build` didn't write; choose an empty or new --out",
             out.display()
         ))
+    }
+}
+
+/// Whether the record at `out`, if there is one, is a plain file. A folder or a link there is
+/// someone else's: a rebuild moves the record aside and removes it, with all it holds.
+fn record_is_a_file(out: &Path) -> Result<(), String> {
+    let record = out.join(PLAYER);
+    match record.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => Err(format!(
+            "{}: not a file that `kepler build` wrote; move it away",
+            record.display()
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -1305,6 +1322,34 @@ mod tests {
         let mut expected = vec![file.clone(), DATA.to_owned(), PLAYER.to_owned()];
         expected.sort();
         assert_eq!(names, expected);
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A folder at the record's path is someone else's: the build stops, and never moves or
+    /// removes it or what it holds.
+    #[test]
+    fn a_folder_at_the_record_is_kept() {
+        let project = neutral("record-folder");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        no_compile(&project, &out).unwrap();
+        std::fs::create_dir_all(out.join(PLAYER)).unwrap();
+        std::fs::write(out.join(PLAYER).join("mine.txt"), "kept").unwrap();
+        let Err(Failure(code, said)) = no_compile(&project, &out) else {
+            panic!("rebuilt over a folder at the record");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.contains("not a file"), "{said}");
+        let kept = std::fs::read_to_string(out.join(PLAYER).join("mine.txt")).unwrap();
+        assert_eq!(kept, "kept");
+
+        // The check in the install too, for a folder made after the first one.
+        let staged = fresh_folder(&out, STAGED).unwrap();
+        let said = install(&out, "alpha", None, &staged).unwrap_err();
+        assert!(said.contains("not a file"), "{said}");
+        let kept = std::fs::read_to_string(out.join(PLAYER).join("mine.txt")).unwrap();
+        assert_eq!(kept, "kept");
+        assert!(!staged.exists());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
