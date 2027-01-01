@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 /// The scripts of the project's blocks, new for each start, by block, each with its hash.
 pub type Scripts = Box<dyn Fn() -> Result<BTreeMap<String, (Script, u64)>, String>>;
 
+/// The systems of a project's blocks as native code, by block: what `kepler build` links into the
+/// player of a project.
+pub type Natives = &'static [(&'static str, kepler_sdk::Script)];
+
 /// The flag of an outcome that is for the player of this show.
 const MINE: &str = "session.outcome.mine";
 
@@ -227,10 +231,60 @@ fn open_with(
     seed: u64,
     var: &Var<'_>,
 ) -> Result<(ProjectShow, Vec<Screen>), String> {
-    let project = kepler_project::load(folder).map_err(|problems| {
+    let project = loaded(folder)?;
+    let scripts = wasm_scripts(folder, &project, var)?;
+    shown(folder, project, scripts, seed)
+}
+
+/// The project in `folder`, as [`open`] gives it, but with the systems of its blocks from
+/// `natives`, linked into this program, instead of their code. Both give the same state for the
+/// same inputs: the runtime can't tell them apart.
+///
+/// # Errors
+/// What is wrong with the project or its screens, or a block with systems that `natives` lacks.
+pub fn open_native(
+    folder: &Path,
+    seed: u64,
+    natives: Natives,
+) -> Result<(ProjectShow, Vec<Screen>), String> {
+    let project = loaded(folder)?;
+    let mut linked = BTreeMap::new();
+    for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
+        let Some((_, script)) = natives.iter().find(|(name, _)| *name == block.name) else {
+            return Err(format!(
+                "the block `{}` has systems, but its code isn't linked into this player: run \
+                 `kepler build` again",
+                block.name
+            ));
+        };
+        // The header of a replay names the code by this hash: native code has no bytes to hash,
+        // so the name of its block stands for it.
+        let hash = xxhash_rust::xxh3::xxh3_64(format!("native:{}", block.name).as_bytes());
+        linked.insert(block.name.clone(), (*script, hash));
+    }
+    let scripts: Scripts = Box::new(move || {
+        let mut scripts = BTreeMap::new();
+        for (block, (script, hash)) in &linked {
+            let script = Script::native(*script)
+                .map_err(|e| format!("the code of the block `{block}`: {e}"))?;
+            scripts.insert(block.clone(), (script, *hash));
+        }
+        Ok(scripts)
+    });
+    shown(folder, project, scripts, seed)
+}
+
+/// The project in `folder`.
+fn loaded(folder: &Path) -> Result<Project, String> {
+    kepler_project::load(folder).map_err(|problems| {
         let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
         format!("{}: {}", folder.display(), lines.join("\n"))
-    })?;
+    })
+}
+
+/// The scripts of the blocks of `project`, from their code: a wasm file, or a script crate that is
+/// cooked here.
+fn wasm_scripts(folder: &Path, project: &Project, var: &Var<'_>) -> Result<Scripts, String> {
     let mut code = BTreeMap::new();
     for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
         let Some(file) = &block.code else {
@@ -258,6 +312,16 @@ fn open_with(
         }
         Ok(scripts)
     });
+    Ok(scripts)
+}
+
+/// The project with `scripts`, ready to show from `seed`, and its screens.
+fn shown(
+    folder: &Path,
+    project: Project,
+    scripts: Scripts,
+    seed: u64,
+) -> Result<(ProjectShow, Vec<Screen>), String> {
     let mut texts = vec![];
     for path in &project.presentation.screens {
         let file = folder.join(path);
@@ -763,6 +827,48 @@ mod tests {
             panic!("a missing screen opened");
         };
         assert!(said.contains("hud.json"), "{said}");
+    }
+
+    /// A native build plays the same game as the wasm sandbox: the same hash at each tick, over a
+    /// few thousand ticks and with a player's input.
+    #[test]
+    fn native_code_plays_with_the_bits_of_the_cooked_code() {
+        const NATIVES: Natives = &[("drift", kepler_runtime_test_drift::SCRIPT)];
+        let source = folder().join("blocks/drift/systems/drift/Cargo.toml");
+        let cache = std::env::temp_dir().join("kepler-player-cook-drift");
+        let wasm = cooked(&source, &cache, "drift").unwrap();
+        let project = copy("native", "blocks/drift/drift.wasm");
+        std::fs::write(project.join("blocks/drift/drift.wasm"), wasm).unwrap();
+        let (mut sandboxed, _) = open(&project, SEED).unwrap();
+        let (mut native, _) = open_native(&project, SEED, NATIVES).unwrap();
+        let (mut sandboxed, mut native) = (sandboxed.start(), native.start());
+        for tick in 0..3000_u32 {
+            if tick % 7 == 0 {
+                let push = Actions {
+                    player: 0,
+                    values: BTreeMap::from([("Push".to_owned(), f64::from(tick % 5))]),
+                };
+                sandboxed.input(&push).unwrap();
+                native.input(&push).unwrap();
+            }
+            sandboxed.tick().unwrap();
+            native.tick().unwrap();
+            assert_eq!(
+                native.world().hash().unwrap(),
+                sandboxed.world().hash().unwrap(),
+                "tick {tick}"
+            );
+        }
+        assert!(native.runtime().values("drift.offset").unwrap()[0] > 3000.0);
+    }
+
+    /// A block with systems that the native build didn't link can't play.
+    #[test]
+    fn a_native_build_names_the_block_it_lacks() {
+        let Err(said) = open_native(&folder(), SEED, &[]) else {
+            panic!("a project opened without its block's code");
+        };
+        assert!(said.starts_with("the block `drift` has systems"), "{said}");
     }
 
     /// Each start is the same game at tick 0.

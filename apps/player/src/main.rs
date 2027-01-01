@@ -1,53 +1,57 @@
-//! `kepler-player` plays arena in a window, or without one. `--help` says how. As wasm it plays on a
-//! web page, see `web.rs`.
+//! `kepler-player` plays in a window, or without one. `--help` says how. As wasm it plays on a
+//! web page, see `web.rs`. The native program is the library's, see `lib.rs`.
 
+#[cfg(target_arch = "wasm32")]
 mod arena;
+#[cfg(target_arch = "wasm32")]
 mod bench;
+#[cfg(target_arch = "wasm32")]
 mod bubbles;
+#[cfg(target_arch = "wasm32")]
 mod calm;
-#[cfg(not(target_arch = "wasm32"))]
-mod cli;
+#[cfg(target_arch = "wasm32")]
 mod clock;
-#[cfg(not(target_arch = "wasm32"))]
-mod drive;
+#[cfg(target_arch = "wasm32")]
 mod figure;
-#[cfg(not(target_arch = "wasm32"))]
-mod file;
+#[cfg(target_arch = "wasm32")]
 mod follow;
+#[cfg(target_arch = "wasm32")]
 mod hashes;
+#[cfg(target_arch = "wasm32")]
 mod hud;
+#[cfg(target_arch = "wasm32")]
 mod join;
+#[cfg(target_arch = "wasm32")]
 mod keys;
+#[cfg(target_arch = "wasm32")]
 mod live;
+#[cfg(target_arch = "wasm32")]
 mod look;
-#[cfg(not(target_arch = "wasm32"))]
-mod marks;
-#[cfg(not(target_arch = "wasm32"))]
-mod menu;
+#[cfg(target_arch = "wasm32")]
 mod orbit;
-#[cfg(not(target_arch = "wasm32"))]
-mod picture;
+#[cfg(target_arch = "wasm32")]
 mod player;
-#[cfg(not(target_arch = "wasm32"))]
-mod project;
+#[cfg(target_arch = "wasm32")]
 mod remap;
-#[cfg(not(target_arch = "wasm32"))]
-mod rig;
+#[cfg(target_arch = "wasm32")]
 mod scene;
-#[cfg(not(target_arch = "wasm32"))]
-mod script;
+#[cfg(target_arch = "wasm32")]
 mod settings;
+#[cfg(target_arch = "wasm32")]
 mod show;
+#[cfg(target_arch = "wasm32")]
 mod trace;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
 mod window;
 
+#[cfg(target_arch = "wasm32")]
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
-    cli::run()
+    kepler_player::run()
 }
 
 /// The page calls the functions in `web.rs` instead.

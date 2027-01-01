@@ -2,6 +2,7 @@
 
 mod audit;
 mod block;
+mod build;
 mod games;
 mod hub;
 mod join;
@@ -24,6 +25,7 @@ const USAGE: &str = "usage: kepler <command>
 
   audit    follows a value back to the edits, reasons and playtests behind it
   block    adds reusable parts to a game, and updates them
+  build    makes a native player of a project, with its blocks' code linked to the engine
   hub      lets several agents work on one game
   mcp      gives an agent the hub as tools, over the Model Context Protocol
   play     runs a script on a scene or on a project, and records a replay. With --join, an
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
     match args.next() {
         Ok(Some(lexopt::Arg::Value(command))) if command == "audit" => audit::run_audit(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "block" => block::run(args),
+        Ok(Some(lexopt::Arg::Value(command))) if command == "build" => build::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "hub" => hub::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "mcp" => mcp::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "play" => play::run(args),

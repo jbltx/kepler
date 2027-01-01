@@ -1,0 +1,52 @@
+//! The native player as a library: `kepler-player` runs it, and so does the player that `kepler
+//! build` makes for a project, with the code of the project's blocks linked in (decision 0012). As
+//! wasm, the binary holds the modules itself, see `main.rs`.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+mod arena;
+mod bench;
+mod bubbles;
+mod calm;
+mod cli;
+mod clock;
+mod drive;
+mod figure;
+mod file;
+mod follow;
+mod hashes;
+mod hud;
+mod join;
+mod keys;
+mod live;
+mod look;
+mod marks;
+mod menu;
+mod orbit;
+mod picture;
+mod player;
+mod project;
+mod remap;
+mod rig;
+mod scene;
+mod script;
+mod settings;
+mod show;
+mod trace;
+mod window;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub use project::Natives;
+
+/// Runs the player with the arguments of the command line, as `kepler-player` does.
+pub fn run() -> std::process::ExitCode {
+    cli::run(None)
+}
+
+/// Runs the player of a project that `kepler build` made: each block's systems are native code,
+/// linked into the program, and not cooked to wasm. Without a project folder on the command line,
+/// it plays the folder `project` beside the program.
+pub fn run_native(natives: Natives) -> std::process::ExitCode {
+    cli::run(Some(natives))
+}

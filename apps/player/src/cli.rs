@@ -268,9 +268,16 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     Ok(Some(options))
 }
 
-pub fn run() -> ExitCode {
+/// With `natives`, the blocks' systems are linked into the program, and without a project folder
+/// it plays [`BESIDE`].
+pub fn run(natives: Option<crate::Natives>) -> ExitCode {
     let options = match options(lexopt::Parser::from_env()) {
-        Ok(Some(options)) => options,
+        Ok(Some(mut options)) => {
+            if natives.is_some() && options.project.is_none() {
+                options.project = Some(beside());
+            }
+            options
+        }
         Ok(None) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -280,14 +287,14 @@ pub fn run() -> ExitCode {
             return ExitCode::from(USED_WRONG);
         }
     };
-    if let Err(e) = play(&options) {
+    if let Err(e) = play(&options, natives) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn play(options: &Options) -> Result {
+fn play(options: &Options, natives: Option<crate::Natives>) -> Result {
     if options.controls {
         for line in crate::menu::Menu::kept().lines() {
             println!("{line}");
@@ -331,7 +338,7 @@ fn play(options: &Options) -> Result {
         file::may_replace_restored(path)?;
     }
     if let Some(folder) = &options.project {
-        return play_project(folder, options);
+        return play_project(folder, options, natives);
     }
     match (options.hashes, options.frames) {
         (Some(ticks), _) => print_hashes(options.bodies, ticks),
@@ -349,9 +356,25 @@ fn play(options: &Options) -> Result {
 /// The seed of a project in the player. A replay of the window isn't kept yet, so any seed does.
 const PROJECT_SEED: u64 = 7;
 
-/// Plays the project in `folder`, in a window or for `--frames` without one.
-fn play_project(folder: &Path, options: &Options) -> Result {
-    let (show, screens) = crate::project::open(folder, PROJECT_SEED)?;
+/// The folder of the project that a native build plays, beside its program: `kepler build` copies
+/// the project's data there.
+pub const BESIDE: &str = "project";
+
+/// [`BESIDE`], next to this program, or in the current folder if the program can't say where it is.
+fn beside() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|folder| folder.join(BESIDE)))
+        .unwrap_or_else(|| PathBuf::from(BESIDE))
+}
+
+/// Plays the project in `folder`, in a window or for `--frames` without one. With `natives`, its
+/// blocks' systems are native code, else their code is cooked to wasm.
+fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives>) -> Result {
+    let (show, screens) = match natives {
+        Some(natives) => crate::project::open_native(folder, PROJECT_SEED, natives)?,
+        None => crate::project::open(folder, PROJECT_SEED)?,
+    };
     let controls = crate::drive::Drive::new(show.project());
     let Some(frames) = options.frames else {
         return window::play_project(show, controls, screens, !options.no_post);
@@ -562,7 +585,7 @@ mod tests {
             restored: Some(notes.clone()),
             ..Options::default()
         };
-        let said = play(&options).unwrap_err().to_string();
+        let said = play(&options, None).unwrap_err().to_string();
         assert!(said.ends_with("has no hashes, so it is kept"), "{said}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -630,7 +653,7 @@ mod tests {
     #[test]
     fn the_bubble_is_tracked_without_a_window() {
         let options = parse(&["--bubble", "3"]).unwrap().unwrap();
-        play(&options).unwrap();
+        play(&options, None).unwrap();
     }
 
     #[test]
