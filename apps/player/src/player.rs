@@ -99,6 +99,8 @@ pub struct Picture {
     pub figures: Vec<Figure>,
     /// Where the camera should look, if the game has an opinion.
     pub focus: Option<Vec3>,
+    /// How what the camera looks at is turned.
+    pub turned: Quat,
     /// UI in the world, at points of the world.
     pub tags: Vec<kepler_ui::Tag>,
 }
@@ -816,6 +818,7 @@ impl<S: Show> Player<S> {
             }
             if seen.is_focus {
                 picture.focus = Some(thing.at.position);
+                picture.turned = thing.at.rotation;
             }
             picture
                 .tags

@@ -2049,6 +2049,7 @@ dependencies = [
  "kepler-audio",
  "kepler-client",
  "kepler-content",
+ "kepler-cook",
  "kepler-ecs",
  "kepler-input",
  "kepler-math",
@@ -2075,6 +2076,7 @@ dependencies = [
  "web-time",
  "wgpu",
  "winit",
+ "xxhash-rust",
 ]
 
 [[package]]

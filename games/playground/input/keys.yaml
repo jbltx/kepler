@@ -1,0 +1,30 @@
+# The keys that play the playground on a computer. The camera starts behind the driven ball and looks
+# along +Z, so the right of the picture is -X: D gives MoveX -1. Q and E turn the camera.
+kind: InputMapping
+actionSet: Driving
+platform: PC
+bindings:
+  - action: MoveX
+    compositeInputs:
+      left:
+        device: Keyboard
+        input: Key.D
+      right:
+        device: Keyboard
+        input: Key.A
+  - action: MoveZ
+    compositeInputs:
+      up:
+        device: Keyboard
+        input: Key.W
+      down:
+        device: Keyboard
+        input: Key.S
+  - action: Look
+    compositeInputs:
+      left:
+        device: Keyboard
+        input: Key.Q
+      right:
+        device: Keyboard
+        input: Key.E

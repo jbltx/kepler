@@ -29,10 +29,6 @@ fn index(axis: Axis) -> usize {
 
 /// A camera that moves as the actions of its controls say.
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the generic project show of #946 drives it")
-)]
 pub struct Rig {
     camera: Camera,
     /// Where each axis goes, in the order of [`AXES`].
@@ -41,10 +37,6 @@ pub struct Rig {
     shown: [f32; 7],
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the generic project show of #946 drives it")
-)]
 impl Rig {
     pub fn new(camera: Camera) -> Self {
         let start = start(&camera);
@@ -56,16 +48,19 @@ impl Rig {
     }
 
     /// The name of its camera, as the project writes it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests ask yet"))]
     pub fn name(&self) -> &str {
         &self.camera.name
     }
 
     /// What the camera follows, a placement instance or a controller, if anything.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests ask yet"))]
     pub fn follows(&self) -> Option<&str> {
         self.camera.follow.as_deref()
     }
 
     /// The value of an axis now.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests ask yet"))]
     pub fn value(&self, axis: Axis) -> f32 {
         self.shown[index(axis)]
     }
