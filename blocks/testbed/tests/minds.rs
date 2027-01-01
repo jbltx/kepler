@@ -273,6 +273,36 @@ fn a_perception_that_narrows_to_the_target_or_clears_during_a_chase_counts() {
 }
 
 #[test]
+fn a_perception_that_sees_nobody_during_a_walk_or_stand_counts() {
+    for kind in [WALK, STAND] {
+        let mut runtime = native("cleared");
+        drive(&mut runtime, "walker-1", 0.0);
+        perceive(&mut runtime, "walker-1", &["mark-1", "mark-2"]);
+        let one = number(entity(&runtime, "mark-1"));
+        send(&mut runtime, 0, &[("MindDecide", kind), ("MindWalkX", 1.0)]);
+        ticks(&mut runtime, 5);
+        // It sees nobody now: whom it saw before it may no longer chase, nor get back.
+        perceive(&mut runtime, "walker-1", &[]);
+        ticks(&mut runtime, 1);
+        assert_eq!(
+            component(&runtime, "mind_kept", "walker-1"),
+            Some(vec![1.0]),
+            "{kind}"
+        );
+        send(
+            &mut runtime,
+            0,
+            &[("MindDecide", CHASE), ("MindTarget", one)],
+        );
+        ticks(&mut runtime, 1);
+        assert_eq!(decided(&runtime, "walker-1").unwrap()[0], kind);
+        ticks(&mut runtime, 121);
+        assert_eq!(decided(&runtime, "walker-1"), None);
+        assert_eq!(targets(&runtime, "walker-1"), Some(vec![]), "{kind}");
+    }
+}
+
+#[test]
 fn a_stand_holds_the_unit_still() {
     let mut runtime = native("stand");
     drive(&mut runtime, "walker-1", 0.0);

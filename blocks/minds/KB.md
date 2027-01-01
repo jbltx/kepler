@@ -45,6 +45,7 @@ The line is a number, because an action is a number. The game holds the words, s
 - When a decision ends, the unit gets back what `mind_kept` holds as its `chase_targets`, and stands until the chase moves it.
 - A decision ends at once if the unit or its target gets the tag `State.Dead`, or if the unit loses its `mind_driver`.
 - Only what `chase_targets` holds says whom a unit perceives. While a decision holds, that is what `mind_kept` holds: each tick, before a decision changes or ends, anything in `chase_targets` but the block's own write goes into `mind_kept`, also a removal, and also a list of only the target of the chase.
+- A perception that sees nobody writes `[]`, not a removal. To the chase block, a removal means that somebody else drives the agent, and during a walk or a stand the block removes `chase_targets` itself, so a removal then changes nothing. `[]` always counts: the unit may chase nobody it perceived before, and gets `[]` back.
 - A walk sets the velocity of the body along X and Z, with `MindSpeed`, and keeps how fast it falls. A stand sets it to 0 along X and Z.
 - A `mind_driver` that is no player who sends actions drives nothing.
 - Change how fast a driven unit walks with `MindSpeed` in `entities/mind_attribute_set.yaml`, or with an effect on that attribute.
