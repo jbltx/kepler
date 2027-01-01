@@ -386,16 +386,7 @@ fn play_project(folder: &Path, options: &Options) -> Result {
 
 /// The server of `--join`, once it took the hello.
 fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_arena::Input>>>> {
-    let (Some(url), Some(hash)) = (&options.join, options.cert_hash) else {
-        return Ok(None);
-    };
-    let connection = kepler_wire::socket::connect(url, hash)
-        .map_err(|e| format!("can't join the server at {url}: {e}"))?;
-    let remote = crate::join::Remote::join(connection)?;
-    if options.trace {
-        return Ok(Some(Box::new(remote.traced(|line| eprintln!("{line}")))));
-    }
-    Ok(Some(Box::new(remote)))
+    remote(options, false)
 }
 
 /// The server of a project's `--join`, once it took the hello. It asks for a seat, see
@@ -403,12 +394,24 @@ fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_a
 fn join_project(
     options: &Options,
 ) -> Result<Option<Box<dyn crate::join::Server<kepler_runtime::Actions>>>> {
+    remote(options, true)
+}
+
+/// The server of `--join`, asking it for a seat if `seat`.
+fn remote<I: serde::Serialize>(
+    options: &Options,
+    seat: bool,
+) -> Result<Option<Box<dyn crate::join::Server<I>>>> {
     let (Some(url), Some(hash)) = (&options.join, options.cert_hash) else {
         return Ok(None);
     };
     let connection = kepler_wire::socket::connect(url, hash)
         .map_err(|e| format!("can't join the server at {url}: {e}"))?;
-    let remote = crate::join::Remote::take_seat(connection)?;
+    let remote = if seat {
+        crate::join::Remote::take_seat(connection)?
+    } else {
+        crate::join::Remote::join(connection)?
+    };
     if options.trace {
         return Ok(Some(Box::new(remote.traced(|line| eprintln!("{line}")))));
     }
@@ -648,6 +651,9 @@ mod tests {
             said.starts_with(&format!("can't join the server at {url}")),
             "{said}"
         );
+        let said = join_project(&options).err().unwrap().to_string();
+        assert!(said.starts_with(&format!("can't join the server at {url}")));
+        assert!(join_project(&Options::default()).unwrap().is_none());
         assert!(join(&Options::default()).unwrap().is_none());
     }
 

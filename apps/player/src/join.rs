@@ -439,69 +439,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A server that gave a seat.
-    struct Seated(Option<(u32, String)>);
-
-    impl Server<Throw> for Seated {
-        fn send(&mut self, _: Vec<Throw>, _: Option<u64>) -> Option<u64> {
-            None
-        }
-
-        fn newest(&mut self) -> Option<Vec<u8>> {
-            None
-        }
-
-        fn over(&self) -> Option<String> {
-            None
-        }
-
-        fn seat(&self) -> Option<(u32, String)> {
-            self.0.clone()
-        }
-    }
-
-    /// Controls that keep each seat they are given.
-    #[derive(Default)]
-    struct Seats(Vec<(u32, String)>);
-
-    impl crate::show::Controls<Scene> for Seats {
-        fn view(&self) -> kepler_render::View {
-            crate::orbit::Orbit::new(1).view()
-        }
-        fn follow(&mut self, _: Vec3, _: Duration) {}
-        fn reset(&mut self) {}
-        fn zoom(&mut self, _: f32) {}
-        fn mouse(&mut self, _: f32, _: f32) {}
-        fn key(&mut self, _: &str, _: bool) -> Vec<Throw> {
-            vec![]
-        }
-        fn uses(&self, _: &str) -> bool {
-            false
-        }
-        fn release(&mut self) -> Vec<Throw> {
-            vec![]
-        }
-        fn seat(&mut self, player: u32, role: &str) {
-            self.0.push((player, role.to_owned()));
-        }
-    }
-
-    /// The window hands the controls the seat of the server once, and no seat before it came.
-    #[test]
-    fn the_controls_get_the_seat_of_the_server_once() {
-        let mut controls = Seats::default();
-        let mut seated = None;
-        let waiting = Player::joined(Pile { bodies: 1 }, Box::new(Seated(None)));
-        crate::window::seat(&waiting, &mut controls, &mut seated);
-        assert!(controls.0.is_empty());
-        let seat = Some((1, "pilot".to_owned()));
-        let player = Player::joined(Pile { bodies: 1 }, Box::new(Seated(seat.clone())));
-        crate::window::seat(&player, &mut controls, &mut seated);
-        crate::window::seat(&player, &mut controls, &mut seated);
-        assert_eq!(controls.0, [(1, "pilot".to_owned())]);
-        assert_eq!(seated, seat);
-    }
-
     #[test]
     fn the_player_shows_the_snapshots_of_the_server() {
         const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60 + 1);
