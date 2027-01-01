@@ -20,7 +20,7 @@ apps/kepler/src/play.rs 86
 apps/kepler/src/player.rs 29
 apps/kepler/src/replay.rs 4
 apps/kepler/src/serve/stage.rs 42
-apps/kepler/src/serve.rs 167
+apps/kepler/src/serve.rs 166
 apps/kepler/src/show.rs 8
 apps/kepler/tests/arena.rs 50
 apps/kepler/tests/audit.rs 12

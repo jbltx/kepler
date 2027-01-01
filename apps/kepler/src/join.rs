@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 
 use crate::play::{DONE, FAILED, Failure, wrong};
 
+mod project;
+
 /// What `kepler serve-game` sends reliably: see its `WATCH`, `DRIVE`, `PLAY` and `NOT`.
 const WATCH: &[u8] = b"watch";
 const DRIVE: &[u8] = b"drive";
@@ -50,6 +52,8 @@ pub struct Options {
     /// Where the tick and state hash of each snapshot go when it ends.
     pub hashes: Option<PathBuf>,
     pub documents: Option<PathBuf>,
+    /// A project folder: the run is of that project, through the runtime.
+    pub project: Option<PathBuf>,
 }
 
 /// What the hero does, as `kepler-player`'s keys would: `{"walk": [x, z]}`, `{"press": "Fire"}`
@@ -150,6 +154,9 @@ struct Player {
 }
 
 pub fn run(options: &Options) -> Result<u8, Failure> {
+    if let Some(folder) = &options.project {
+        return project::run(options, folder);
+    }
     let failed = |why: String| Failure(FAILED, why);
     let setup = match &options.documents {
         Some(folder) => {

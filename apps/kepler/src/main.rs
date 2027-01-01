@@ -32,7 +32,8 @@ const USAGE: &str = "usage: kepler <command>
   replay   checks a recorded run, branches it, compares two, or explains a value
   retro    counts conflicts, refused calls, edits taken back, failed playtests and waiting
   serve-game
-           runs arena for players on other programs and devices, over WebTransport";
+           runs a project, or arena, for players on other programs and devices, over
+           WebTransport";
 
 fn main() -> ExitCode {
     let mut args = lexopt::Parser::from_env();
