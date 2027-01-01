@@ -130,6 +130,31 @@ numbered! {
 }
 
 numbered! {
+    /// What a system reads or does through UGAS, by the name of an attribute, a tag or an effect.
+    /// The engine goes through the UGAS runtime, so prediction, cues and replays see it as any other
+    /// effect. An attribute, effect or tag that the game lacks is an error.
+    Gameplay {
+        /// The Current Value of an attribute of `entity`: one number.
+        Attribute,
+        /// The Base Value of an attribute of `entity`: one number.
+        BaseAttribute,
+        /// How often `entity` has a tag or one below it: one number of 8 bytes.
+        Tag,
+        /// Applies an effect to `entity` at level 1, with nobody as the instigator: 1 if UGAS took
+        /// it, 0 if a rule of the effect refused it, as one byte.
+        Apply,
+        /// Removes every instance of an effect from `entity`: how many went, as a number of 8
+        /// bytes.
+        Remove,
+        /// Grants a tag to `entity`, with an effect that the engine makes for each tag that the
+        /// game's effects grant: 1 or 0 as `Apply`.
+        Grant,
+        /// Takes back the earliest grant of a tag by `Grant`: 1 if there was one, else 0.
+        Revoke,
+    }
+}
+
+numbered! {
     /// How the result of a calculation changes the base value (UGAS 9.5).
     Operation { Add, Multiply, AddPost, Override }
 }
@@ -184,6 +209,8 @@ pub trait Host {
     /// `entity` and `other` are 0 where the question has none. The answer's bytes are as [`Ask`]
     /// says.
     fn ask(&self, ask: Ask, entity: u64, other: u64, numbers: &[f64]) -> Vec<u8>;
+    /// `name` is of an attribute, a tag or an effect. The answer's bytes are as [`Gameplay`] says.
+    fn gameplay(&self, what: Gameplay, entity: u64, name: &str) -> Vec<u8>;
 
     fn fail(&self, reason: Reason, text: &str) -> !;
 }

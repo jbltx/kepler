@@ -7,7 +7,7 @@ use kepler_ecs::{
     codec::{CodecError, Reader, Writer},
 };
 
-use kepler_sdk::abi::Ask;
+use kepler_sdk::abi::{Ask, Gameplay};
 
 use crate::{Error, call::Budget};
 
@@ -15,6 +15,11 @@ use crate::{Error, call::Budget};
 /// other one that it names or 0, and its numbers, which are finite. The bytes are as [`Ask`] says.
 /// The world is the game's, during the call.
 pub type Space = fn(&World, Ask, Entity, Entity, &[f64]) -> Result<Vec<u8>, Error>;
+
+/// How a game reads and changes the attributes, tags and effects of an entity for a system: a
+/// [`Gameplay`], the entity, and the name of an attribute, a tag or an effect. The bytes are as
+/// [`Gameplay`] says. The world is the game's, during the call.
+pub type Play = fn(&mut World, Gameplay, Entity, &str) -> Result<Vec<u8>, Error>;
 
 /// The components of one name that scripts use: a list of numbers for each entity that has one.
 /// A game adds it to the world with [`World::add_part`] under that name.
@@ -107,6 +112,8 @@ pub struct Tick {
     pub world: Option<World>,
     /// `None` if the game has no bodies.
     pub space: Option<Space>,
+    /// `None` if the game has no UGAS.
+    pub play: Option<Play>,
 }
 
 fn no_world() -> Error {
@@ -263,6 +270,25 @@ impl Tick {
     }
 }
 
+impl Tick {
+    /// Pays for the answer before the script gets it, as [`Tick::ask`] does.
+    pub fn gameplay(
+        &mut self,
+        what: Gameplay,
+        entity: u64,
+        name: &str,
+        budget: &mut Budget,
+    ) -> Result<Vec<u8>, Error> {
+        let world = self.world.as_mut().ok_or_else(no_world)?;
+        let play = self
+            .play
+            .ok_or_else(|| Error::Gameplay("the game has no attributes, tags or effects".into()))?;
+        let answer = play(world, what, Entity::from_bits(entity), name)?;
+        budget.pay(answer.len())?;
+        Ok(answer)
+    }
+}
+
 /// Reads the numbers that a script handed over.
 pub fn numbers(bytes: &[u8]) -> Result<Vec<f64>, Error> {
     let (each, rest) = bytes.as_chunks::<8>();
@@ -289,6 +315,7 @@ mod tests {
             actions: vec![],
             world: Some(world),
             space: None,
+            play: None,
         }
     }
 
@@ -676,6 +703,53 @@ mod tests {
         ));
         let mut empty = Tick::default();
         crashed_without_world(empty.ask(Ask::Ray, 0, 0, &[], &mut budget));
+    }
+
+    #[test]
+    fn gameplay_reaches_the_game_and_its_answer_is_paid_for() {
+        use kepler_sdk::abi::Gameplay;
+        fn play(
+            world: &mut World,
+            what: Gameplay,
+            entity: kepler_ecs::Entity,
+            name: &str,
+        ) -> Result<Vec<u8>, Error> {
+            match what {
+                Gameplay::Apply => Err(Error::NoEffect(name.into())),
+                Gameplay::Grant => {
+                    world.spawn();
+                    Ok(vec![1])
+                }
+                _ => Ok(vec![u8::try_from(entity.to_bits()).unwrap(); name.len()]),
+            }
+        }
+        let mut budget = Budget::default();
+        let mut tick = tick(World::new(), vec![]);
+        let played = tick.gameplay(Gameplay::Tag, 0, "A", &mut budget);
+        assert!(matches!(played, Err(Error::Gameplay(why)) if why.contains("no attributes")));
+        tick.play = Some(play);
+        assert!(matches!(
+            tick.gameplay(Gameplay::Apply, 0, "Burn", &mut budget),
+            Err(Error::NoEffect(name)) if name == "Burn"
+        ));
+        assert_eq!(
+            tick.gameplay(Gameplay::Attribute, 4, "abc", &mut budget)
+                .unwrap(),
+            [4, 4, 4]
+        );
+        // It changes the world of the call.
+        assert_eq!(
+            tick.gameplay(Gameplay::Grant, 0, "", &mut budget).unwrap(),
+            [1]
+        );
+        assert_eq!(tick.world.as_ref().unwrap().entity_count(), 1);
+        budget.pay(MAX_BYTES - 3 * ITEM_COST - 4 - 2).unwrap();
+        assert!(matches!(
+            tick.gameplay(Gameplay::Attribute, 4, "abc", &mut budget),
+            Err(Error::TooMuch)
+        ));
+        let mut empty = Tick::default();
+        crashed_without_world(empty.gameplay(Gameplay::Tag, 0, "", &mut budget));
     }
 
     fn crashed_without_world<T>(result: Result<T, Error>) {

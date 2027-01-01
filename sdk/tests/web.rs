@@ -372,6 +372,23 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     ];
     let line = format!("SystemAsks: Ok(()), answers: {answers:?}");
     assert!(native.lines().any(|l| l == line), "{native}");
+    // Each answer from UGAS came back whole. The fake UGAS of the test engine gives them.
+    let played = [
+        11.0, -6.0, 10.0, 1.0, // attribute, base, tag count, has tag
+        1.0, 0.0, 3.0, // applied, refused, removed
+        1.0, 1.0, 0.0, // granted, revoked, none to revoke
+    ];
+    let line = format!("SystemPlays: Ok(()), answers: {played:?}");
+    assert!(native.lines().any(|l| l == line), "{native}");
+    let line = native
+        .lines()
+        .find(|l| l.starts_with("SystemPlaysUnknown: "));
+    let line = line.unwrap_or_else(|| panic!("{native}"));
+    assert!(line.contains("the game has no effect `Nothing`"), "{line}");
+    assert!(
+        line.ends_with("answers: [11.0, -6.0, 10.0, 1.0, 1.0, 0.0, 3.0, 1.0, 1.0, 0.0]"),
+        "{line}"
+    );
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`

@@ -532,6 +532,41 @@ impl kepler_sdk::System for SystemAsks {
     }
 }
 
+/// Reads and changes attributes, tags and effects, and writes the answers, in order, to
+/// `played.answers`.
+struct SystemPlays;
+impl kepler_sdk::System for SystemPlays {
+    const READS: &'static [kepler_sdk::Access] = &[];
+    const WRITES: &'static [kepler_sdk::Access] = &[kepler_sdk::resource("played.answers")];
+    fn run(tick: &mut kepler_sdk::Tick) {
+        let yes = |b: bool| f64::from(u8::from(b));
+        let mut answers = vec![
+            tick.attribute(5, "Health"),
+            tick.base_attribute(5, "Health"),
+            tick.tag_count(5, "State") as f64,
+            yes(tick.has_tag(5, "State")),
+        ];
+        answers.push(yes(tick.apply_effect(5, "Burn")));
+        answers.push(yes(tick.apply_effect(5, "Burns")));
+        answers.push(tick.remove_effect(5, "Burn") as f64);
+        answers.push(yes(tick.grant_tag(6, "Cold")));
+        answers.push(yes(tick.revoke_tag(5, "Cold")));
+        answers.push(yes(tick.revoke_tag(6, "Cold")));
+        tick.set_resource("played.answers", &answers);
+    }
+}
+
+/// Writes, then names an effect that the game lacks.
+struct SystemPlaysUnknown;
+impl kepler_sdk::System for SystemPlaysUnknown {
+    const READS: &'static [kepler_sdk::Access] = &[];
+    const WRITES: &'static [kepler_sdk::Access] = &[kepler_sdk::resource("played.answers")];
+    fn run(tick: &mut kepler_sdk::Tick) {
+        tick.set_resource("played.answers", &[]);
+        tick.apply_effect(5, "Nothing");
+    }
+}
+
 /// Written by hand, because `script!` has no way to list the raw entries.
 pub const SCRIPT: Script = Script {
     entries: &[
@@ -573,6 +608,8 @@ pub const SCRIPT: Script = Script {
         Entry::system::<SystemUndeclared>("SystemUndeclared"),
         Entry::system::<SystemReadOnly>("SystemReadOnly"),
         Entry::system::<SystemAsks>("SystemAsks"),
+        Entry::system::<SystemPlays>("SystemPlays"),
+        Entry::system::<SystemPlaysUnknown>("SystemPlaysUnknown"),
     ],
 };
 
