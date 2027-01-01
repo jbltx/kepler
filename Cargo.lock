@@ -2152,10 +2152,16 @@ name = "kepler-scenes"
 version = "0.0.0"
 dependencies = [
  "kepler-arena",
+ "kepler-content",
  "kepler-ecs",
  "kepler-math",
  "kepler-physics",
+ "kepler-project",
  "kepler-replay",
+ "kepler-runtime",
+ "kepler-runtime-test-drift",
+ "kepler-script",
+ "kepler-sdk",
  "kepler-spatial",
  "kepler-ugas",
  "serde",
