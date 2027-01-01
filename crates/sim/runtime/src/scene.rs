@@ -15,7 +15,7 @@ use kepler_physics::{Body, Motion, Physics, Shape};
 use kepler_project::Project;
 use kepler_script::Gameplay;
 use kepler_spatial::{Region, RegionId, Regions};
-use kepler_ugas::{Anchor, EffectId, EffectSpec, Handle, apply_from_world, remove};
+use kepler_ugas::{Anchor, EffectId, EffectSpec, Handle, Overflow, apply_from_world, remove};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -180,12 +180,14 @@ pub(crate) fn regions(world: &mut World, effects: &[Vec<EffectId>]) {
             all.0.entry((place, entity)).or_default().extend(applied);
         }
     }
-    take_back(world, &ids);
+    // UGAS tries again at the next update what fails here.
+    let _ = take_back(world, &ids);
 }
 
 /// Takes back what each region applied to those who are no longer inside. Forgets the marks of
-/// entities that are gone.
-fn take_back(world: &mut World, ids: &[RegionId]) {
+/// entities that are gone. Returns the removals that failed.
+fn take_back(world: &mut World, ids: &[RegionId]) -> Vec<Overflow> {
+    let mut failed = Vec::new();
     let mut all = std::mem::take(&mut world.resource_mut::<Applied>().0);
     all.retain(|(place, entity), handles| {
         let Some(id) = usize::try_from(*place).ok().and_then(|i| ids.get(i)) else {
@@ -198,10 +200,17 @@ fn take_back(world: &mut World, ids: &[RegionId]) {
         drop(regions);
         // A removal fails if the effect that waited for this one can't start. Then it changed
         // nothing, and the next tick tries again.
-        handles.retain(|handle| remove(world, *entity, *handle).is_err());
+        handles.retain(|handle| match remove(world, *entity, *handle) {
+            Ok(_) => false,
+            Err(overflow) => {
+                failed.push(overflow);
+                true
+            }
+        });
         !handles.is_empty()
     });
     world.resource_mut::<Applied>().0 = all;
+    failed
 }
 
 /// What a block system does to the regions of an entity: [`Gameplay::LeaveRegions`],
@@ -222,7 +231,7 @@ pub(crate) fn answer(
             .insert(mark, vec![])
             .is_none(),
         Gameplay::LetIn => world.resource_mut::<Applied>().0.remove(&mark).is_some(),
-        _ => return Ok(leave(world, entity).to_le_bytes().to_vec()),
+        _ => return Ok(leave(world, entity)?.to_le_bytes().to_vec()),
     };
     Ok(vec![u8::from(changed)])
 }
@@ -230,7 +239,11 @@ pub(crate) fn answer(
 /// Takes an entity out of each region it is in, and takes back what that region applied. Returns
 /// how many regions it left. Who left before and still holds what a region applied, because a
 /// removal failed, gets another try: the next update would give it one anyway.
-fn leave(world: &mut World, entity: Entity) -> u64 {
+///
+/// # Errors
+/// If a removal from this entity fails. The system fails, so the world is as before: else the
+/// entity would enter again with the old effect still on it.
+fn leave(world: &mut World, entity: Entity) -> Result<u64, kepler_script::Error> {
     let ids: Vec<RegionId> = world.part::<Regions>(Regions::NAME).ids().collect();
     let mut left = 0;
     for &id in &ids {
@@ -239,6 +252,9 @@ fn leave(world: &mut World, entity: Entity) -> u64 {
         let others = others.filter(|e| *e != entity).collect();
         left += regions.visit(id, others).left.len() as u64;
     }
-    take_back(world, &ids);
-    left
+    let mut failed = take_back(world, &ids).into_iter();
+    match failed.find(|overflow| overflow.target == entity) {
+        Some(overflow) => Err(kepler_script::Error::Gameplay(overflow.to_string())),
+        None => Ok(left),
+    }
 }

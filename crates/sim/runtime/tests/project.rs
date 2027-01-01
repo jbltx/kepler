@@ -776,6 +776,23 @@ mod systems {
         }
     }
 
+    /// Queues one more `Warmth` on each warmed body behind the region's, then takes the body out of
+    /// the regions. `t.left` holds how many regions it left.
+    pub struct Pile;
+    impl System for Pile {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.left")];
+        fn run(tick: &mut Tick) {
+            for body in tick.overlap_sphere([0.0; 3], 30.0) {
+                if tick.attribute(body, "Speed") > 1.0 {
+                    tick.apply_effect(body, "Warmth");
+                    let left = tick.leave_regions(body) as f64;
+                    tick.set_resource("t.left", &[left]);
+                }
+            }
+        }
+    }
+
     /// Takes an entity that isn't alive out of the regions.
     pub struct NoOne;
     impl System for NoOne {
@@ -846,6 +863,7 @@ mod systems {
         system "Ghost" = Ghost;
         system "Leave" = Leave;
         system "Gate" = Gate;
+        system "Pile" = Pile;
         system "NoOne" = NoOne;
         system "Vanish" = Vanish;
         system "Blink" = Blink;
@@ -1411,6 +1429,45 @@ fn leaving_the_regions_needs_an_entity_that_is_alive() {
     assert!(failures[0].contains("NoOne: "), "{failures:?}");
     assert!(failures[0].ends_with("isn't alive"), "{failures:?}");
     assert_eq!(runtime.values("t.left"), Some(vec![]));
+}
+
+#[test]
+fn a_failed_removal_on_leaving_the_regions_fails_the_system() {
+    use kepler_ugas::content::{ExecutionPolicy, Magnitude, Modifier, Operation, Period};
+    let mut project = loaded();
+    // The region's `Warmth` adds the largest number to the base of `Speed` as it starts. A second
+    // one waits for it, and can't start once it goes: the base would not be finite.
+    let mut effects = project.game.definitions.effects.iter_mut();
+    let warmth = effects.find(|e| e.name == "Warmth").unwrap();
+    warmth.execution_policy = ExecutionPolicy::RunInSequence;
+    warmth.period = Some(Period {
+        seconds: 1000.0,
+        execute_on_application: true,
+    });
+    warmth.modifiers = vec![Modifier {
+        attribute: AttributeId::of("Speed"),
+        operation: Operation::Add,
+        magnitude: Magnitude::Value(f64::MAX),
+        channel: None,
+    }];
+    let mut runtime = with_systems_of(project, &["Pile"]).unwrap();
+    let box_ = runtime.entity("thing-2").unwrap();
+    let mut failures = Vec::new();
+    for _ in 0..120 {
+        runtime.tick().unwrap();
+        failures = runtime.take_failures();
+        if !failures.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("Pile: "), "{failures:?}");
+    assert!(failures[0].contains("not be finite"), "{failures:?}");
+    // The system changed nothing: the box is still inside, with the region's one `Warmth`.
+    assert_eq!(runtime.values("t.left"), Some(vec![]));
+    assert!(inside(&runtime).contains(&box_));
+    let view = kepler_ugas::view(runtime.world(), box_).unwrap();
+    assert_eq!(view.handles().count(), 1);
 }
 
 #[test]
