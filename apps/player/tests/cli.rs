@@ -53,3 +53,13 @@ fn a_replay_never_goes_over_another_file() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("isn't a replay, so it is kept"));
     assert_eq!(std::fs::read(&path).unwrap(), b"my notes");
 }
+
+/// A folder to play is read before a window opens, so this needs no graphics card.
+#[test]
+fn a_folder_without_a_project_is_named() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-project-here");
+    let out = player(&["--frames", "5", folder.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no-project-here"));
+}

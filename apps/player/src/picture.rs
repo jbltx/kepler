@@ -74,7 +74,9 @@ pub fn play<S: Show>(
         let picture = player.picture();
         if let Some(focus) = picture.focus {
             controls.follow(focus, Duration::from_secs(1) / 60);
+            controls.turn(picture.turned);
         }
+        controls.drive(Duration::from_secs(1) / 60);
         let (things, signs) = (&picture.things, &picture.signs);
         let frame = canvas.frame();
         renderer.draw_with_figures(

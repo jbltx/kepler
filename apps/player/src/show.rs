@@ -1,7 +1,7 @@
 use crate::figure::Posed;
 use kepler_audio::Cue;
 use kepler_ecs::Entity;
-use kepler_math::Vec3;
+use kepler_math::{Quat, Vec3};
 use kepler_render::{Thing, View};
 use kepler_replay::{Game, Header};
 use kepler_ui::{Tag, Values};
@@ -133,6 +133,14 @@ pub trait Controls<G: Game> {
 
     /// The camera goes on to what it follows. After a long time it's there.
     fn follow(&mut self, focus: Vec3, elapsed: Duration);
+
+    /// How what the camera follows is turned now. A camera that turns with it reads it.
+    fn turn(&mut self, _turned: Quat) {}
+
+    /// The controls of the camera act for the time of one frame, whether or not it follows
+    /// something. Apart from [`follow`](Self::follow), so that a camera put in place at once at a
+    /// restart doesn't act for that long too.
+    fn drive(&mut self, _elapsed: Duration) {}
 
     /// Puts the camera back.
     fn reset(&mut self);

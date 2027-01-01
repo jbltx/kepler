@@ -8,6 +8,8 @@ mod calm;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
 mod clock;
+#[cfg(not(target_arch = "wasm32"))]
+mod drive;
 mod figure;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;

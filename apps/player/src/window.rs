@@ -98,6 +98,26 @@ pub fn play(
     )
 }
 
+/// Plays a project in a window until somebody closes it, with its screens.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn play_project(
+    show: crate::project::ProjectShow,
+    controls: crate::drive::Drive,
+    screens: Vec<Shown>,
+    post: bool,
+) -> Result {
+    let attributes = Window::default_attributes()
+        .with_title(NAME)
+        .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
+    open(
+        Player::new(show),
+        controls,
+        None,
+        (attributes, post),
+        screens,
+    )
+}
+
 /// Plays in a canvas. It returns at once, and the browser calls us from then on. With an `owner`,
 /// it shows the run of arena that a host or a server owns. Without post effects if `post` is false.
 #[cfg(target_arch = "wasm32")]
@@ -193,8 +213,10 @@ fn run(future: impl Future<Output = ()>) {
 
 /// Puts the camera where it wants to be, without the way to there.
 pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>) {
-    if let Some(focus) = player.picture().focus {
+    let picture = player.picture();
+    if let Some(focus) = picture.focus {
         controls.follow(focus, Duration::MAX);
+        controls.turn(picture.turned);
     }
 }
 
@@ -372,7 +394,9 @@ impl Open {
         let picture = player.picture();
         if let Some(focus) = picture.focus {
             controls.follow(focus, elapsed.unwrap_or_default());
+            controls.turn(picture.turned);
         }
+        controls.drive(elapsed.unwrap_or_default());
         let (things, signs) = (&picture.things, &picture.signs);
         self.settings.apply(&mut self.renderer, &self.gpu, post);
         self.renderer.draw_with_figures(
