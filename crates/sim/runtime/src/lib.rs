@@ -15,7 +15,8 @@
 //!   cone, what a ray meets and whether one body sees another, with no part to declare. It may set
 //!   where a body is and how fast it moves, in the same way.
 //! - A block system may read an entity's attributes and tags, apply and remove an effect by name,
-//!   and grant and revoke a tag that an effect of the game grants, through the UGAS runtime.
+//!   remove one instance of it by the handle that applying it gave, and grant and revoke a tag that
+//!   an effect of the game grants, through the UGAS runtime.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send

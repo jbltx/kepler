@@ -347,13 +347,15 @@ impl Script {
         else {
             return Err(Error::NoFunction(name.into()));
         };
-        let read = |capture: &Capture| {
+        // A loop into a Vec of the right size, not `collect` into a `Result`: that one grows the
+        // Vec step by step, and the compiler inlines it or not from one build to the next.
+        let mut values = Vec::with_capacity(calculation.captures.len());
+        for capture in &calculation.captures {
             let value = host.capture(capture);
-            value.ok_or_else(|| Error::UnknownAttribute(capture.attribute.clone()))
-        };
-        let values = calculation.captures.iter().map(read);
+            values.push(value.ok_or_else(|| Error::UnknownAttribute(capture.attribute.clone()))?);
+        }
         let call = Call {
-            values: values.collect::<Result<_, _>>()?,
+            values,
             random: Some(host.random().clone()),
             ..Call::default()
         };
