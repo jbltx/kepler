@@ -1,31 +1,24 @@
-//! The screens of a game, such as arena's `ui/hud.json`, over the picture. They read values that
+//! The screens of a project, such as its `ui/hud.json`, over the picture. They read values that
 //! the show takes from the state, and change nothing.
 
-use kepler_arena::{SCREEN_FLAGS, SCREEN_NUMBERS};
 use kepler_render::{Batch, Frame, Gpu, Overlay, Thing, View};
 use kepler_ui::{
     Align, AtlasChange, Color, Direction, Names, Painter, Screen, Shown, ShownContent, Tag, Values,
 };
 use wgpu::TextureFormat;
 
-/// What arena's screens can show. [`ArenaShow`](crate::arena::ArenaShow) fills them in.
-pub const NAMES: Names<'static> = Names {
-    numbers: &SCREEN_NUMBERS,
-    flags: &SCREEN_FLAGS,
-};
-
 /// The flag of the menu of keys. Only the window knows whether it is open.
 pub const KEYS: &str = "keys";
 
-/// Reads screens, each with its name.
+/// Reads screens, each with its name, that may show the values of `names`.
 ///
 /// # Errors
 /// All that is wrong with them.
-pub fn read(texts: &[(&str, &str)], folder: &str) -> Result<Vec<Screen>, String> {
+pub fn read(texts: &[(&str, &str)], folder: &str, names: &Names) -> Result<Vec<Screen>, String> {
     let mut screens = vec![];
     let mut problems = vec![];
     for (name, text) in texts {
-        match Screen::read(&format!("{folder}{name}"), text, &NAMES) {
+        match Screen::read(&format!("{folder}{name}"), text, names) {
             Ok(screen) => screens.push(screen),
             Err(found) => problems.extend(found.iter().map(ToString::to_string)),
         }
@@ -173,13 +166,52 @@ impl Hud {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kepler_arena::SCREENS;
+    use kepler_math::Vec3;
+
+    /// What the screens of these tests may show, as a project's systems would declare them.
+    const NAMES: Names<'static> = Names {
+        numbers: &["fuel", "maxFuel"],
+        flags: &["done", KEYS],
+    };
+
+    /// A screen of values with a bar, a line shown by a flag, and one shown with the menu of keys.
+    const SCREENS: [(&str, &str); 2] = [
+        (
+            "hud.json",
+            r##"{ "kind": "Screen", "name": "Hud", "root": { "padding": 20, "children": [
+                { "background": "#181a22c0", "padding": 14, "gap": 6, "children": [
+                    { "text": "Fuel {fuel:1} / {maxFuel}", "size": 20, "color": "#56d65c" },
+                    { "bar": "fuel", "max": "maxFuel", "width": 240, "height": 10,
+                      "color": "#56d65c", "background": "#00000099" },
+                    { "text": "Done", "size": 20, "when": "done" } ] } ] } }"##,
+        ),
+        (
+            "keys.json",
+            r##"{ "kind": "Screen", "name": "Keys", "root": { "when": "keys", "align": "center",
+                "justify": "center", "children": [ { "text": "W: up", "size": 20 } ] } }"##,
+        ),
+    ];
+
+    fn screens() -> Vec<Screen> {
+        read(&SCREENS, "ui/", &NAMES).unwrap()
+    }
+
+    /// Looks at the origin, as a project without a camera rig does.
+    fn view() -> View {
+        View {
+            eye: Vec3::new(0.0, 8.0, -14.0),
+            target: Vec3::ZERO,
+            angle: 0.8,
+            to_sun: Vec3::new(-0.5, 1.0, 0.35),
+            shadows: 18.0,
+            sight: 90.0,
+        }
+    }
 
     #[test]
-    fn the_screens_of_arena_are_valid() {
-        let screens = read(&SCREENS, "ui/").unwrap();
-        let names: Vec<&str> = screens.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["End", "Hud", "Keys", "Settings"]);
+    fn screens_are_read_in_order_with_their_names() {
+        let names: Vec<String> = screens().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Hud", "Keys"]);
     }
 
     /// On a device that draws nothing. wgpu still checks each call.
@@ -188,12 +220,11 @@ mod tests {
         let gpu = Gpu::noop();
         let canvas = kepler_render::Canvas::new(&gpu, [320, 200]);
         let format = kepler_render::Canvas::FORMAT;
-        let mut hud = Hud::new(&gpu, format, read(&SCREENS, "ui/").unwrap());
+        let mut hud = Hud::new(&gpu, format, screens());
         let mut values = Values::default();
-        values.set_flag("won", true);
-        use crate::show::Controls as _;
-        let setup = kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).unwrap();
-        let view = crate::follow::Follow::new(&setup).view();
+        values.set_number("fuel", 3.5);
+        values.set_number("maxFuel", 10.0);
+        let view = view();
         let tag = Tag {
             at: kepler_math::Vec3::ZERO,
             lift: 0.0,
@@ -209,9 +240,7 @@ mod tests {
         };
         hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
         hud.keys = true;
-        for flag in ["settings", "lowOn", "atHigh"] {
-            values.set_flag(flag, true);
-        }
+        values.set_flag("done", true);
         hud.status = "Playing | tick 12 | 00000000deadbeef | 8.0 ms".into();
         hud.draw(&gpu, &canvas.frame(), &world, &values, 2.0);
     }
@@ -224,10 +253,8 @@ mod tests {
         let gpu = Gpu::noop();
         let canvas = kepler_render::Canvas::new(&gpu, [320, 200]);
         let format = kepler_render::Canvas::FORMAT;
-        let mut hud = Hud::new(&gpu, format, read(&SCREENS, "ui/").unwrap());
-        use crate::show::Controls as _;
-        let setup = kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).unwrap();
-        let view = crate::follow::Follow::new(&setup).view();
+        let mut hud = Hud::new(&gpu, format, screens());
+        let view = view();
         let world = World {
             tags: &[],
             view: &view,
@@ -270,7 +297,7 @@ mod tests {
     #[test]
     fn a_wrong_screen_names_its_file_and_place() {
         let text = r#"{ "kind": "Screen", "name": "Hud", "root": { "text": "{helth}" } }"#;
-        let why = read(&[("hud.json", text)], "ui/").unwrap_err();
+        let why = read(&[("hud.json", text)], "ui/", &NAMES).unwrap_err();
         assert!(why.contains("ui/hud.json#/root/text: "), "{why}");
         assert!(why.contains("no value `helth`"), "{why}");
     }

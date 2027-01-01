@@ -3,11 +3,10 @@
 use crate::{
     bubbles,
     figure::{self, Characters},
-    hashes,
+    follow, hashes,
     live::{Heard, Link},
     player::Owner,
-    remap::{self, Remaps},
-    window,
+    remap, window,
 };
 use kepler_arena::Input;
 use std::{cell::RefCell, rc::Rc};
@@ -166,7 +165,7 @@ impl Link<Input> for Socket {
 pub fn keys(change: &str) -> String {
     let setup =
         kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).expect("arena's documents");
-    let mut remaps = Remaps::kept(&setup);
+    let mut remaps = follow::kept(&setup);
     let said = if change == "reset" {
         remaps
             .reset()

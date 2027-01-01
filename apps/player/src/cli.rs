@@ -1,17 +1,15 @@
 use crate::{
     Result,
-    arena::ArenaShow,
+    arena::{ArenaShow, screens},
     bench, bubbles,
     figure::{self, Character, Characters},
     file,
-    follow::Follow,
-    hashes, hud, marks,
+    follow::{self, Follow},
+    hashes, marks,
     orbit::Orbit,
-    picture,
-    remap::{self, Remaps},
-    scene, script, window,
+    picture, remap, scene, script, window,
 };
-use kepler_arena::{DOCUMENTS, SCREENS, Setup};
+use kepler_arena::{DOCUMENTS, Setup};
 use kepler_render::Gpu;
 use std::{
     path::{Path, PathBuf},
@@ -289,7 +287,8 @@ pub fn run() -> ExitCode {
 
 fn play(options: &Options) -> Result {
     if options.controls {
-        for line in crate::menu::Menu::kept().lines() {
+        let documents = crate::menu::documents(&DOCUMENTS);
+        for line in crate::menu::Menu::kept(documents, follow::KEPT).lines() {
             println!("{line}");
         }
         return Ok(());
@@ -432,8 +431,7 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let follow = Follow::new(&setup);
     out.replay = options.replay.as_deref();
     let show = ArenaShow::new(setup).with_characters(characters(options)?);
-    let screens = hud::read(&SCREENS, "ui/")?;
-    picture::play(&gpu, show, follow, &presses, frames, out, screens)
+    picture::play(&gpu, show, follow, &presses, frames, out, screens()?)
 }
 
 /// See [`bench`]. Each try measures every case once, so that a graphics card that speeds up or
@@ -477,7 +475,7 @@ fn measure() -> Result {
 
 fn change_keys(options: &Options) -> Result {
     let setup = Setup::from_texts(&DOCUMENTS)?;
-    let mut remaps = Remaps::kept(&setup);
+    let mut remaps = follow::kept(&setup);
     if let Some(change) = &options.key {
         println!("{}", remap::change(&mut remaps, change)?);
     } else {

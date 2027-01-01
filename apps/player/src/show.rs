@@ -81,7 +81,7 @@ pub trait Show {
         vec![]
     }
 
-    /// What the screens of the game show now, such as its HUD. See [`crate::hud::NAMES`].
+    /// What the screens of the game show now, such as its HUD. See [`crate::hud::read`].
     fn values(&self, _game: &Self::Game) -> Values {
         Values::default()
     }
