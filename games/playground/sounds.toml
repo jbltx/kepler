@@ -1,0 +1,5 @@
+# A knock each time a seeker reaches the driven ball. There is no file yet: the placeholder plays.
+[[sound]]
+tag = "GameplayCue.Seek.Caught"
+file = "caught.wav"
+placeholder = "knock"

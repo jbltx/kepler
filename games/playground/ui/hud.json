@@ -1,0 +1,17 @@
+{
+  "$comment": "How many times a seeker reached the driven ball: the runtime's resource seek_caught, by its own name.",
+  "kind": "Screen",
+  "name": "Hud",
+  "root": {
+    "padding": 20,
+    "children": [
+      {
+        "background": "#181a22c0",
+        "padding": 14,
+        "children": [
+          { "text": "Caught {seek_caught}", "size": 20, "color": "#ffffff" }
+        ]
+      }
+    ]
+  }
+}

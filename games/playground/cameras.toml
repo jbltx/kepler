@@ -1,0 +1,13 @@
+# A camera that follows the driven ball from above and behind. `Look` turns it around the ball.
+
+[[camera]]
+name = "follow"
+follow = "driven"
+position = [0, 6, -10]
+rotation = [0, -25, 0]
+
+[[camera.control]]
+axis = "yaw"
+action = "Look"
+rate = 90
+smoothing = 0.1
