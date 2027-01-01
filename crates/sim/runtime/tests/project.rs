@@ -263,7 +263,7 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cook = Cook::new(folder("build"), Store::new(folder("store")));
     let manifest = source().join("blocks/drift/systems/drift/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
-    assert_eq!(cooked.names, ["Drift", "Score"]);
+    assert_eq!(cooked.names, ["Drift", "Score", "Warm"]);
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
     let wasm = |project: &Project| {
@@ -284,6 +284,25 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert!(scored.take_failures().is_empty());
     assert_eq!(scored.session(), reached(2));
     assert_eq!(hashes, run(&mut start(&scoring())));
+
+    // The example of #943, with real UGAS: `Warm` applies an effect by a threshold.
+    let mut warmed = wasm(&warming());
+    let hashes = run(&mut warmed);
+    assert!(warmed.take_failures().is_empty());
+    assert_eq!(speed(&warmed, "thing-1"), 2.0);
+    assert_eq!(hashes, run(&mut start(&warming())));
+}
+
+/// The project with `Warm` after `Drift`.
+fn warming() -> Project {
+    let mut project = loaded();
+    project.blocks[0].systems.push("Warm".into());
+    project.tick.push(kepler_project::SystemRef {
+        block: "drift".into(),
+        system: "Warm".into(),
+    });
+    project.order.push(Step::System(1));
+    project
 }
 
 /// The project with `Score` after `Drift`: a round ends when the offset reaches 20.
@@ -573,6 +592,93 @@ mod systems {
         }
     }
 
+    /// Warms each body near the origin whose `Speed` is under 1.5, then grants and revokes a
+    /// tag, and writes what it saw: the speeds, then the tag counts.
+    pub struct Tend;
+    impl System for Tend {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.tend")];
+        fn run(tick: &mut Tick) {
+            let mut seen = vec![];
+            let bodies = tick.overlap_sphere([0.0; 3], 30.0);
+            for body in &bodies {
+                if tick.attribute(*body, "Speed") < 1.5 {
+                    assert!(tick.apply_effect(*body, "Warmth"));
+                }
+                seen.push(tick.attribute(*body, "Speed"));
+                seen.push(tick.base_attribute(*body, "Speed"));
+            }
+            let first = bodies[0];
+            let count =
+                |tick: &Tick| f64::from(u32::try_from(tick.tag_count(first, "State")).unwrap());
+            assert!(tick.grant_tag(first, "State.Cold"));
+            assert!(tick.grant_tag(first, "State.Cold"));
+            seen.push(count(tick));
+            assert!(tick.has_tag(first, "State.Cold"));
+            assert!(tick.revoke_tag(first, "State.Cold"));
+            seen.push(count(tick));
+            assert!(tick.revoke_tag(first, "State.Cold"));
+            assert!(!tick.revoke_tag(first, "State.Cold"));
+            seen.push(count(tick));
+            tick.set_resource("t.tend", &seen);
+        }
+    }
+
+    /// Removes the warmth of each body, and writes how many went.
+    pub struct Cool;
+    impl System for Cool {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.tend")];
+        fn run(tick: &mut Tick) {
+            let bodies = tick.overlap_sphere([0.0; 3], 30.0);
+            let gone: u64 = bodies
+                .iter()
+                .map(|b| tick.remove_effect(*b, "Warmth"))
+                .sum();
+            tick.set_resource("t.tend", &[f64::from(u32::try_from(gone).unwrap())]);
+        }
+    }
+
+    /// Applies `Line`, which waits in a queue, twice to the first body, then removes it, and writes
+    /// how many went.
+    pub struct Queue;
+    impl System for Queue {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.tend")];
+        fn run(tick: &mut Tick) {
+            let first = tick.overlap_sphere([0.0; 3], 30.0)[0];
+            assert!(tick.apply_effect(first, "Line"));
+            assert!(tick.apply_effect(first, "Line"));
+            let gone = tick.remove_effect(first, "Line");
+            tick.set_resource("t.tend", &[f64::from(u32::try_from(gone).unwrap())]);
+        }
+    }
+
+    /// Each of these names something that the game lacks, after a first write.
+    macro_rules! unknown {
+        ($name:ident, |$tick:ident, $body:ident| $what:expr) => {
+            pub struct $name;
+            impl System for $name {
+                const READS: &'static [Access] = &[];
+                const WRITES: &'static [Access] = &[resource("t.tend")];
+                fn run($tick: &mut Tick) {
+                    $tick.set_resource("t.tend", &[1.0]);
+                    let $body = $tick.overlap_sphere([0.0; 3], 30.0)[0];
+                    let _ = $what;
+                }
+            }
+        };
+    }
+    unknown!(NoEffect, |tick, body| tick.apply_effect(body, "Frost"));
+    unknown!(NoRemoval, |tick, body| tick.remove_effect(body, "Frost"));
+    unknown!(NoAttribute, |tick, body| tick.attribute(body, "Mood"));
+    unknown!(NoTag, |tick, body| tick.grant_tag(body, "State.Hot"));
+    unknown!(NoTagToRead, |tick, body| tick.has_tag(body, "State.Hot"));
+    unknown!(NoController, |tick, _body| {
+        let new = tick.spawn();
+        tick.attribute(new, "Speed")
+    });
+
     /// Moves the ball up and turns it, sends the box the other way, and writes what it reads back.
     pub struct Move;
     impl System for Move {
@@ -625,6 +731,15 @@ mod systems {
     }
 
     kepler_sdk::script! {
+        system "Tend" = Tend;
+        system "Cool" = Cool;
+        system "NoEffect" = NoEffect;
+        system "NoRemoval" = NoRemoval;
+        system "NoAttribute" = NoAttribute;
+        system "NoTag" = NoTag;
+        system "NoTagToRead" = NoTagToRead;
+        system "Queue" = Queue;
+        system "NoController" = NoController;
         system "Move" = Move;
         system "Still" = Still;
         system "Ghost" = Ghost;
@@ -649,7 +764,10 @@ mod systems {
 
 /// The project with the test systems in place of `Drift`, ticked in this order.
 fn with_systems(tick: &[&str]) -> Result<Runtime, Error> {
-    let mut project = loaded();
+    with_systems_of(loaded(), tick)
+}
+
+fn with_systems_of(mut project: Project, tick: &[&str]) -> Result<Runtime, Error> {
     project.blocks[0].systems = tick.iter().map(|s| (*s).to_string()).collect();
     project.tick = tick
         .iter()
@@ -967,6 +1085,105 @@ fn a_question_about_an_entity_without_a_body_fails_clearly() {
     // The failed system changed nothing.
     assert_eq!(runtime.world().entity_count(), before);
     assert_eq!(runtime.values("t.look"), Some(vec![]));
+}
+
+/// The project with two more effects: `Chill` grants `State.Cold`, and `Line` waits in a queue.
+fn with_a_tag(tick: &[&str]) -> Result<Runtime, Error> {
+    use kepler_ugas::content::{Duration, EffectDef, ExecutionPolicy, Tag};
+    let mut project = loaded();
+    project.game.definitions.effects.push(EffectDef {
+        name: "Chill".into(),
+        duration: Duration::Infinite,
+        granted_tags: vec![Tag::new("State.Cold")],
+        ..EffectDef::default()
+    });
+    project.game.definitions.effects.push(EffectDef {
+        name: "Line".into(),
+        duration: Duration::Infinite,
+        execution_policy: ExecutionPolicy::RunInSequence,
+        ..EffectDef::default()
+    });
+    with_systems_of(project, tick)
+}
+
+#[test]
+fn a_system_reads_attributes_and_applies_effects_and_tags() {
+    let mut runtime = with_a_tag(&["Tend"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    // Each of the three bodies was under 1.5, and got one warmth: only its Current Value changed.
+    let once = [2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 0.0];
+    assert_eq!(runtime.values("t.tend").unwrap(), once);
+    for instance in ["thing-1", "thing-2", "floor"] {
+        assert_eq!(speed(&runtime, instance), 2.0);
+    }
+    // None is under 1.5 now, so none gets more.
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert_eq!(runtime.values("t.tend").unwrap()[..6], once[..6]);
+}
+
+#[test]
+fn a_system_removes_effects_by_name() {
+    let mut runtime = with_a_tag(&["Tend", "Cool"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert_eq!(runtime.values("t.tend").unwrap(), [3.0]);
+    assert_eq!(speed(&runtime, "thing-1"), 1.0);
+}
+
+#[test]
+fn a_removed_effect_leaves_no_instance_waiting_in_its_queue() {
+    let mut runtime = with_a_tag(&["Queue"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert_eq!(runtime.values("t.tend").unwrap(), [2.0]);
+    let entity = runtime.entity("thing-1").unwrap();
+    let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+    assert_eq!(view.handles().count(), 0);
+}
+
+#[test]
+fn a_system_that_names_what_the_game_lacks_fails_clearly() {
+    let failing = [
+        "NoEffect",
+        "NoRemoval",
+        "NoAttribute",
+        "NoTag",
+        "NoTagToRead",
+        "NoController",
+    ];
+    let mut runtime = with_a_tag(&failing).unwrap();
+    let before = runtime.world().entity_count();
+    runtime.tick().unwrap();
+    let failures = runtime.take_failures();
+    let endings = [
+        "the game has no effect `Frost`",
+        "the game has no effect `Frost`",
+        "has no attribute `Mood`",
+        "no effect of the game grants the tag `State.Hot`",
+        "the game has no tag `State.Hot`",
+        "has no UGAS controller",
+    ];
+    assert_eq!(failures.len(), endings.len(), "{failures:?}");
+    for ((failure, system), ending) in failures.iter().zip(failing).zip(endings) {
+        assert!(failure.contains(&format!("{system}: ")), "{failure}");
+        assert!(failure.ends_with(ending), "{failure}");
+    }
+    // The failed systems changed nothing.
+    assert_eq!(runtime.world().entity_count(), before);
+    assert_eq!(runtime.values("t.tend"), Some(vec![]));
+}
+
+#[test]
+fn a_tag_that_no_effect_grants_needs_a_document() {
+    let mut runtime = with_systems(&["Tend"]).unwrap();
+    runtime.tick().unwrap();
+    let failures = runtime.take_failures();
+    assert!(
+        failures[0].ends_with("grants the tag `State.Cold`"),
+        "{failures:?}"
+    );
 }
 
 #[test]

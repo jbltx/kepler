@@ -3,7 +3,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
 };
 
-use kepler_sdk::abi::{Action, Ask, Declare, Host, Operation, Reason};
+use kepler_sdk::abi::{Action, Ask, Declare, Gameplay, Host, Operation, Reason};
 
 use crate::{
     Error,
@@ -157,6 +157,11 @@ impl Host for Native {
     fn ask(&self, ask: Ask, entity: u64, other: u64, numbers: &[f64]) -> Vec<u8> {
         self.take(numbers.len() * 8, |call| {
             call.tick.ask(ask, entity, other, numbers, &mut call.budget)
+        })
+    }
+    fn gameplay(&self, what: Gameplay, entity: u64, name: &str) -> Vec<u8> {
+        self.take(name.len(), |call| {
+            call.tick.gameplay(what, entity, name, &mut call.budget)
         })
     }
     fn fail(&self, reason: Reason, text: &str) -> ! {

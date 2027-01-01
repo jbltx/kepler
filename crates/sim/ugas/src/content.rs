@@ -874,6 +874,16 @@ impl Content {
         self.effects.get(&id)
     }
 
+    /// Whether a controller can ever have this tag, or one below it: a controller owns it, an
+    /// effect grants it or an ability gives it while it runs. Tag counts ask for no other tags.
+    #[must_use]
+    pub fn knows_tag(&self, tag: TagId) -> bool {
+        let owned = self.controllers.values().flat_map(|c| &c.owned_tags);
+        let granted = self.effects.values().flat_map(|e| &e.granted_tags);
+        let running = self.abilities.values().flat_map(|a| &a.owned_tags);
+        owned.chain(granted).chain(running).any(|t| t.matches(tag))
+    }
+
     pub(crate) fn controller(&self, id: ControllerId) -> Option<&Config> {
         self.controllers.get(&id)
     }
