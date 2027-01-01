@@ -256,22 +256,7 @@ impl ProjectShow {
             numbers: &numbers,
             flags: &flags,
         };
-        let mut screens = vec![];
-        let mut problems = vec![];
-        for (name, text) in texts {
-            match Screen::read(name, text, &names) {
-                Ok(screen) => screens.push(screen),
-                Err(found) => problems.extend(found.iter().map(ToString::to_string)),
-            }
-        }
-        if problems.is_empty() {
-            Ok(screens)
-        } else {
-            Err(format!(
-                "the screens can't be shown:\n{}",
-                problems.join("\n")
-            ))
-        }
+        crate::hud::read(texts, "", &names)
     }
 
     pub fn project(&self) -> &Project {
