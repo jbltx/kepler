@@ -1,7 +1,7 @@
 //! The example of #943 with real UGAS: `Warm` of the runtime's drift block applies `Warmth` to each
 //! body near the origin whose `Speed` is under a threshold. `Twice`, the example of #975, applies it
-//! twice and removes the first by its handle. A browser must give the state hashes of native code
-//! and wasmtime.
+//! twice and removes the first by its handle. `Strike`, the example of #1001, tries an ability of
+//! each body on the others. A browser must give the state hashes of native code and wasmtime.
 //!
 //! What a system asks of UGAS goes through the runtime's own code, so the browser runs what a game
 //! runs. Only the space is simpler: physics needs Jolt, which this engine can't build for a browser.
@@ -12,10 +12,10 @@ use kepler_ecs::{Component, Entity, Schedule, World};
 use kepler_math::Pcg32;
 use kepler_script::{Ask, Error, Play, Script, Space, SystemHost};
 use kepler_ugas::content::{
-    AttributeDef, AttributeSet, Content, ControllerDef, Definitions, Duration, EffectDef,
-    Magnitude, Modifier, Operation,
+    AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Content, ControllerDef, Definitions,
+    Duration, EffectDef, Magnitude, Modifier, Operation, Tag, Task,
 };
-use kepler_ugas::{AttributeId, ControllerId, view};
+use kepler_ugas::{AbilityId, Anchor, AttributeId, ControllerId, EffectId, view};
 use serde::{Deserialize, Serialize};
 
 #[path = "../../../../crates/sim/runtime/src/play.rs"]
@@ -30,7 +30,8 @@ impl Component for Position {
 }
 
 /// Each body: its controller and where it is. The first is slow and near, so `Warm` warms it once.
-/// The second is as fast as the threshold, the third too far away.
+/// The second is as fast as the threshold, the third too far away. Only the slow ones may `Strike`,
+/// and only the second is in range of the first.
 const BODIES: [(&str, [f64; 3]); 3] = [
     ("Slow", [0.0, 0.0, 0.0]),
     ("Fast", [2.0, 0.0, 0.0]),
@@ -99,7 +100,7 @@ pub(crate) fn run(
     }
 }
 
-fn controller(name: &str, speed: f64) -> ControllerDef {
+fn controller(name: &str, speed: f64, abilities: Vec<AbilityGrant>) -> ControllerDef {
     let attributes = vec![AttributeDef {
         name: "Speed".into(),
         base: speed,
@@ -112,6 +113,7 @@ fn controller(name: &str, speed: f64) -> ControllerDef {
             name: "Set".into(),
             attributes,
         }],
+        abilities,
         ..ControllerDef::default()
     }
 }
@@ -129,9 +131,32 @@ fn world() -> (World, Vec<Entity>) {
         }],
         ..EffectDef::default()
     };
+    // Longer than any run, so that `Strike` starts once.
+    let rest = EffectDef {
+        name: "Rest".into(),
+        duration: Duration::HasDuration(Magnitude::Value(1000.0)),
+        granted_tags: vec![Tag::new("Cooldown.Strike")],
+        ..EffectDef::default()
+    };
+    let strike = AbilityDef {
+        name: "Strike".into(),
+        cooldown: Some(EffectId::of("Rest")),
+        max_range: Some(5.0),
+        tasks: vec![Task::ApplyEffectToTarget {
+            effect: EffectId::of("Warmth"),
+            max_range: None,
+            affiliation: None,
+        }],
+        ..AbilityDef::default()
+    };
+    let grant = AbilityGrant::new(AbilityId::of("Strike"));
     let mut definitions = Definitions {
-        effects: vec![warmth],
-        controllers: vec![controller("Slow", 1.0), controller("Fast", 1.5)],
+        effects: vec![warmth, rest],
+        controllers: vec![
+            controller("Slow", 1.0, vec![grant]),
+            controller("Fast", 1.5, vec![]),
+        ],
+        abilities: vec![strike],
         ..Definitions::default()
     };
     play::add_tag_effects(&mut definitions);
@@ -145,17 +170,18 @@ fn world() -> (World, Vec<Entity>) {
         let seed = u64::from(random.next_u32());
         kepler_ugas::add_controller(&mut world, entity, ControllerId::of(name), seed).unwrap();
         world.insert(entity, Position(at));
+        world.insert(entity, Anchor { position: at });
         bodies.push(entity);
     }
     (world, bodies)
 }
 
 /// Runs UGAS, then `Warm`, for `ticks` ticks, with a line for the state hash after each. At the
-/// end, a line gives the `Speed` of each body. Then the same with `Twice`, in a new world. Each
-/// line starts with the name of the system.
+/// end, a line gives the `Speed` of each body. Then the same with `Twice` and with `Strike`, each in
+/// a new world. Each line starts with the name of the system.
 pub fn warm(drift: &mut Script, ticks: u32) -> String {
     let mut log = String::new();
-    for system in ["Warm", "Twice"] {
+    for system in ["Warm", "Twice", "Strike"] {
         let (mut world, bodies) = world();
         let hooks = (play::answer as Play, (|_| {}) as fn(&mut World));
         run(drift, system, &mut world, hooks, ticks, &mut log);
