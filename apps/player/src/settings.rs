@@ -3,7 +3,7 @@
 //! frame on, with no restart. The choice is kept for the next start.
 
 use crate::look;
-use kepler_arena::{RENDER, SCREENS};
+use kepler_arena::{RENDER, SCREEN_FLAGS, SCREEN_NUMBERS, SCREENS};
 use kepler_input::Store;
 use kepler_render::post::{Platform, Presets, Stages};
 use kepler_render::{Gpu, Renderer};
@@ -81,7 +81,11 @@ impl Settings {
             .iter()
             .position(|name| Some(name.as_str()) == default)
             .ok_or_else(|| format!("no preset of arena runs on {platform}"))?;
-        let screens = crate::hud::read(&SCREENS, "ui/")?;
+        let shown = kepler_ui::Names {
+            numbers: &SCREEN_NUMBERS,
+            flags: &SCREEN_FLAGS,
+        };
+        let screens = crate::hud::read(&SCREENS, "ui/", &shown)?;
         Ok(Self {
             presets,
             stages: look::stages(),
@@ -426,10 +430,7 @@ mod tests {
                 format!("at{}", label(name)),
             ];
             for flag in flags {
-                assert!(
-                    kepler_arena::SCREEN_FLAGS.contains(&flag.as_str()),
-                    "{flag}"
-                );
+                assert!(SCREEN_FLAGS.contains(&flag.as_str()), "{flag}");
             }
         }
         assert_eq!(label(""), "");
