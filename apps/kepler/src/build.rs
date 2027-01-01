@@ -75,6 +75,8 @@ fn build(options: Options) -> Result<u8, Failure> {
     let out = options
         .out
         .unwrap_or_else(|| Path::new("build").join(&name));
+    // The folder the writes land in: `a/missing/..` is `a`, once `missing` exists.
+    let out = resolved(&out).map_err(failed)?;
     let blocks = linked(&folder, &project).map_err(failed)?;
     writable(&folder, &out).map_err(failed)?;
     write_crate(&out, &name, &blocks).map_err(failed)?;
@@ -97,7 +99,7 @@ struct Linked {
     package: String,
     /// Its folder, absolute.
     path: PathBuf,
-    /// Its name in the generated crate, with `-` for `_`: unique per folder.
+    /// Its name in the generated crate, a Rust name unlike any package name: unique per folder.
     alias: String,
 }
 
@@ -149,18 +151,19 @@ impl Linked {
     }
 }
 
-/// A dependency name for `package` that no crate of `blocks`, nor the player, has as a Rust name:
-/// two packages may differ only by `-` and `_`.
+/// A dependency name for `package` that no crate of `blocks` has. It is a Rust name and never a
+/// package name, so cargo calls the crate by it: not by a `[lib] name`, and never by a keyword.
 fn alias(package: &str, blocks: &[Linked]) -> String {
-    let taken = |name: &str| {
-        let rust = name.replace('-', "_");
-        rust == "kepler_player" || blocks.iter().any(|b| b.alias.replace('-', "_") == rust)
-    };
-    let mut name = package.to_owned();
+    let base: String = package
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let base = format!("block_{base}");
+    let mut name = base.clone();
     let mut n = 1;
-    while taken(&name) {
+    while blocks.iter().any(|b| b.alias == name) {
         n += 1;
-        name = format!("{package}-{n}");
+        name = format!("{base}_{n}");
     }
     name
 }
@@ -298,12 +301,7 @@ fn main_rs(blocks: &[Linked]) -> String {
          const NATIVES: kepler_player::Natives = &[\n",
     );
     for block in blocks {
-        let _ = writeln!(
-            text,
-            "    ({:?}, {}::SCRIPT),",
-            block.block,
-            block.alias.replace('-', "_")
-        );
+        let _ = writeln!(text, "    ({:?}, {}::SCRIPT),", block.block, block.alias);
     }
     text.push_str(
         "];\n\nfn main() -> std::process::ExitCode {\n    kepler_player::run_native(NATIVES)\n}\n",
@@ -446,12 +444,12 @@ mod tests {
                 block: "drift".into(),
                 package: "kepler-runtime-test-drift".into(),
                 path: std::fs::canonicalize(folder.join(DRIFT)).unwrap(),
-                alias: "kepler-runtime-test-drift".into(),
+                alias: "block_kepler_runtime_test_drift".into(),
             }]
         );
         let main = main_rs(&blocks);
         assert!(
-            main.contains("(\"drift\", kepler_runtime_test_drift::SCRIPT),"),
+            main.contains("(\"drift\", block_kepler_runtime_test_drift::SCRIPT),"),
             "{main}"
         );
         assert!(
@@ -462,7 +460,7 @@ mod tests {
         let table: toml::Table = toml::from_str(&manifest).unwrap();
         let dependencies = table["dependencies"].as_table().unwrap();
         let keys: Vec<&str> = dependencies.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["kepler-player", "kepler-runtime-test-drift"]);
+        assert_eq!(keys, ["kepler-player", "block_kepler_runtime_test_drift"]);
         assert!(table.contains_key("workspace"), "{manifest}");
     }
 
@@ -489,7 +487,8 @@ mod tests {
         assert_eq!(crate_name("target"), "target-player");
     }
 
-    /// Two blocks may share a script crate, and two crates may differ only by `-` and `_`.
+    /// Two blocks may share a script crate, and two crates may differ only by `-` and `_`. Each
+    /// crate is renamed, so cargo calls it by its alias, not by a `[lib] name` or a keyword.
     #[test]
     fn each_script_crate_is_listed_once_by_a_name_of_its_own() {
         let mut blocks = vec![];
@@ -499,6 +498,8 @@ mod tests {
             ("c", "more-moves", "/x/more"),
             ("d", "more_moves", "/y/more"),
             ("e", "kepler-player", "/y/player"),
+            ("f", "type", "/y/type"),
+            ("g", "block_moves", "/y/block"),
         ] {
             let linked = Linked::new(block, package.into(), path.into(), &blocks);
             blocks.push(linked);
@@ -512,23 +513,31 @@ mod tests {
             keys,
             [
                 "kepler-player",
-                "moves",
-                "more-moves",
-                "more_moves-2",
-                "kepler-player-2"
+                "block_moves",
+                "block_more_moves",
+                "block_more_moves_2",
+                "block_kepler_player",
+                "block_type",
+                "block_block_moves",
             ]
         );
+        for (key, dependency) in dependencies.iter().skip(1) {
+            let package = dependency["package"].as_str().unwrap();
+            assert_ne!(key, package, "{manifest}");
+        }
         assert_eq!(
-            dependencies["more_moves-2"]["package"].as_str(),
+            dependencies["block_more_moves_2"]["package"].as_str(),
             Some("more_moves")
         );
         let main = main_rs(&blocks);
         for line in [
-            "(\"a\", moves::SCRIPT),",
-            "(\"b\", moves::SCRIPT),",
-            "(\"c\", more_moves::SCRIPT),",
-            "(\"d\", more_moves_2::SCRIPT),",
-            "(\"e\", kepler_player_2::SCRIPT),",
+            "(\"a\", block_moves::SCRIPT),",
+            "(\"b\", block_moves::SCRIPT),",
+            "(\"c\", block_more_moves::SCRIPT),",
+            "(\"d\", block_more_moves_2::SCRIPT),",
+            "(\"e\", block_kepler_player::SCRIPT),",
+            "(\"f\", block_type::SCRIPT),",
+            "(\"g\", block_block_moves::SCRIPT),",
         ] {
             assert!(main.contains(line), "{line}\n{main}");
         }
@@ -662,6 +671,29 @@ mod tests {
         std::fs::write(out.join(DATA).join("stale"), "").unwrap();
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         assert!(!out.join(DATA).join("stale").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// `--out` is judged where the writes land: `a/missing/..` is `a`, with its own files.
+    #[test]
+    fn a_missing_folder_then_dot_dot_is_judged_as_its_parent() {
+        let project = neutral("dotdot");
+        let scratch = project.parent().unwrap().to_owned();
+        let other = scratch.join("workspace");
+        std::fs::create_dir_all(other.join(DATA)).unwrap();
+        std::fs::write(other.join("Cargo.toml"), "[package]\nname = \"mine\"\n").unwrap();
+        std::fs::write(other.join(DATA).join("notes"), "mine").unwrap();
+        let Err(Failure(code, said)) = no_compile(&project, &other.join("missing/..")) else {
+            panic!("built over another crate");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.contains("didn't write"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(other.join("Cargo.toml")).unwrap(),
+            "[package]\nname = \"mine\"\n"
+        );
+        assert!(other.join(DATA).join("notes").is_file());
+        assert!(!other.join("missing").exists());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
