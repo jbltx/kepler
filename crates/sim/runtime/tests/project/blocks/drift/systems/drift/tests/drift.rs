@@ -71,7 +71,9 @@ fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result
             assert_eq!(ability, "Strike");
             let target: u64 = target.parse().unwrap();
             let mut tried = world.part_mut::<Values>("t.tried");
-            tried.0.extend([f64::from_bits(bits), f64::from_bits(target)]);
+            tried
+                .0
+                .extend([f64::from_bits(bits), f64::from_bits(target)]);
             let starts = place == Some(0) && tried.0.len() == 2;
             Ok(vec![u8::from(starts)])
         }
