@@ -16,6 +16,8 @@
 //!   where a body is and how fast it moves, in the same way.
 //! - A block system may read an entity's attributes and tags, apply and remove an effect by name,
 //!   and grant and revoke a tag that an effect of the game grants, through the UGAS runtime.
+//! - A block system may take an entity out of every region at once, with what those regions
+//!   applied, and keep it out of all regions until it lets it in again.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
@@ -161,7 +163,22 @@ impl SystemHost for Host {
         Some(space::answer)
     }
     fn play(&self) -> Option<kepler_script::Play> {
-        Some(play::answer)
+        Some(gameplay)
+    }
+}
+
+/// The [`kepler_script::Play`] of the runtime: the scenes answer for their regions, UGAS for the
+/// rest.
+fn gameplay(
+    world: &mut World,
+    what: kepler_script::Gameplay,
+    entity: Entity,
+    name: &str,
+) -> Result<Vec<u8>, kepler_script::Error> {
+    use kepler_script::Gameplay::{KeepOut, LeaveRegions, LetIn};
+    match what {
+        LeaveRegions | KeepOut | LetIn => scene::answer(world, what, entity),
+        _ => play::answer(world, what, entity, name),
     }
 }
 

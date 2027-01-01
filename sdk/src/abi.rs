@@ -157,6 +157,17 @@ numbered! {
         Grant,
         /// Takes back the earliest grant of a tag by `Grant`: 1 if there was one, else 0.
         Revoke,
+        /// Takes `entity` out of every region it is in, now: each region takes back what it
+        /// applied, as when the entity walks out. The name is empty. How many regions it left, as
+        /// a number of 8 bytes. If it takes part in regions, it enters again at the next update
+        /// where its anchor is inside.
+        LeaveRegions,
+        /// From the next update of the regions on, `entity` is in none: it leaves those it is in,
+        /// and enters none until `LetIn`. The name is empty. 1 if it took part before, else 0.
+        KeepOut,
+        /// Undoes `KeepOut`: `entity` enters regions again where its anchor is inside. The name is
+        /// empty. 1 if it was kept out before, else 0.
+        LetIn,
     }
 }
 

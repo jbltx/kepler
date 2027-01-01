@@ -4,7 +4,8 @@
 //! Each placement with a position has an [`Anchor`] there. After each physics step, the anchor of a
 //! body follows the body's centre. A region holds whoever's anchor is inside: the position counts,
 //! not the size. Who enters gets the region's effects, then its tags, from nobody. Who leaves loses
-//! what that region applied.
+//! what that region applied. A block system may take an entity out of every region at once, and keep
+//! it out of all of them.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use kepler_ecs::{Entity, Resource, World};
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::{Body, Motion, Physics, Shape};
 use kepler_project::Project;
+use kepler_script::Gameplay;
 use kepler_spatial::{Region, RegionId, Regions};
 use kepler_ugas::{Anchor, EffectId, EffectSpec, Handle, apply_from_world, remove};
 use serde::{Deserialize, Serialize};
@@ -19,9 +21,18 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 
 /// What each region applied to each entity inside, in the order it applied it. Leaving takes back
-/// exactly these.
+/// exactly these. A region is its place among the regions, which is the number in its [`RegionId`]:
+/// the runtime adds them from 0 and never removes one. [`OUT`] with no handles marks an entity that
+/// is kept out of every region.
+///
+/// It holds the marks so that a world that never keeps anybody out has the state, and the hashes, it
+/// had before there were marks.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct Applied(BTreeMap<(RegionId, Entity), Vec<Handle>>);
+pub(crate) struct Applied(BTreeMap<(u32, Entity), Vec<Handle>>);
+
+/// The place of no region, for the marks of [`Applied`]. Regions can't reach it: their ids stop one
+/// before.
+const OUT: u32 = u32::MAX;
 
 impl Resource for Applied {
     const NAME: &str = "runtime.applied";
@@ -144,13 +155,15 @@ pub(crate) fn physics(world: &mut World) {
 /// to the other. Both go region by region as in the scenes, and in a region from the lowest entity.
 pub(crate) fn regions(world: &mut World, effects: &[Vec<EffectId>]) {
     let ids: Vec<RegionId> = world.part::<Regions>(Regions::NAME).ids().collect();
-    for (id, effects) in ids.into_iter().zip(effects) {
+    for (place, (id, effects)) in (0..).zip(ids.iter().copied().zip(effects)) {
         let crossings = {
             let mut regions = world.part_mut::<Regions>(Regions::NAME);
             let region = regions.get(id).expect("no region ever goes");
             let anchors = world.read::<Anchor>();
+            let applied = world.resource::<Applied>();
             let inside = anchors
                 .iter()
+                .filter(|(entity, _)| !applied.0.contains_key(&(OUT, *entity)))
                 .filter(|(_, anchor)| region.contains(vector(anchor.position)))
                 .map(|(entity, _)| entity)
                 .collect();
@@ -164,12 +177,23 @@ pub(crate) fn regions(world: &mut World, effects: &[Vec<EffectId>]) {
                 .map(|application| application.handle)
                 .collect();
             let mut all = world.resource_mut::<Applied>();
-            all.0.entry((id, entity)).or_default().extend(applied);
+            all.0.entry((place, entity)).or_default().extend(applied);
         }
     }
+    take_back(world, &ids, None);
+}
 
+/// Takes back what each region applied to those who are no longer inside, or only to `only`.
+/// Forgets the marks of entities that are gone.
+fn take_back(world: &mut World, ids: &[RegionId], only: Option<Entity>) {
     let mut all = std::mem::take(&mut world.resource_mut::<Applied>().0);
-    all.retain(|(id, entity), handles| {
+    all.retain(|(place, entity), handles| {
+        if only.is_some_and(|only| only != *entity) {
+            return true;
+        }
+        let Some(id) = usize::try_from(*place).ok().and_then(|i| ids.get(i)) else {
+            return world.contains(*entity);
+        };
         let regions = world.part::<Regions>(Regions::NAME);
         if regions.inside(*id).contains(entity) {
             return true;
@@ -181,4 +205,42 @@ pub(crate) fn regions(world: &mut World, effects: &[Vec<EffectId>]) {
         !handles.is_empty()
     });
     world.resource_mut::<Applied>().0 = all;
+}
+
+/// What a block system does to the regions of an entity: [`Gameplay::LeaveRegions`],
+/// [`Gameplay::KeepOut`] or [`Gameplay::LetIn`]. The bytes are as [`Gameplay`] says.
+pub(crate) fn answer(
+    world: &mut World,
+    what: Gameplay,
+    entity: Entity,
+) -> Result<Vec<u8>, kepler_script::Error> {
+    if !world.contains(entity) {
+        return Err(kepler_script::Error::NoEntity(entity.to_string()));
+    }
+    let mark = (OUT, entity);
+    let changed = match what {
+        Gameplay::KeepOut => world
+            .resource_mut::<Applied>()
+            .0
+            .insert(mark, vec![])
+            .is_none(),
+        Gameplay::LetIn => world.resource_mut::<Applied>().0.remove(&mark).is_some(),
+        _ => return Ok(leave(world, entity).to_le_bytes().to_vec()),
+    };
+    Ok(vec![u8::from(changed)])
+}
+
+/// Takes an entity out of each region it is in, and takes back what that region applied. Returns
+/// how many regions it left.
+fn leave(world: &mut World, entity: Entity) -> u64 {
+    let ids: Vec<RegionId> = world.part::<Regions>(Regions::NAME).ids().collect();
+    let mut left = 0;
+    for &id in &ids {
+        let mut regions = world.part_mut::<Regions>(Regions::NAME);
+        let others = regions.inside(id).iter().copied();
+        let others = others.filter(|e| *e != entity).collect();
+        left += regions.visit(id, others).left.len() as u64;
+    }
+    take_back(world, &ids, Some(entity));
+    left
 }

@@ -381,6 +381,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         11.0, -6.0, 10.0, 1.0, // attribute, base, tag count, has tag
         1.0, 0.0, 3.0, // applied, refused, removed
         1.0, 1.0, 0.0, // granted, revoked, none to revoke
+        6.0, 1.0, 0.0, 1.0, // regions left, kept out, not let in, let in
     ];
     let line = format!("SystemPlays: Ok(()), answers: {played:?}");
     assert!(native.lines().any(|l| l == line), "{native}");
@@ -389,10 +390,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         .find(|l| l.starts_with("SystemPlaysUnknown: "));
     let line = line.unwrap_or_else(|| panic!("{native}"));
     assert!(line.contains("the game has no effect `Nothing`"), "{line}");
-    assert!(
-        line.ends_with("answers: [11.0, -6.0, 10.0, 1.0, 1.0, 0.0, 3.0, 1.0, 1.0, 0.0]"),
-        "{line}"
-    );
+    assert!(line.ends_with(&format!("answers: {played:?}")), "{line}");
 }
 
 /// As many as `run.mjs` asks for.

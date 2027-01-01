@@ -56,6 +56,9 @@ fn play(_: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec
         Gameplay::Remove => 3_u64.to_le_bytes().to_vec(),
         Gameplay::Apply | Gameplay::Grant => vec![u8::from(length.is_multiple_of(2))],
         Gameplay::Revoke => vec![u8::from(bits == 5)],
+        Gameplay::LeaveRegions => (bits + 1).to_le_bytes().to_vec(),
+        Gameplay::KeepOut => vec![u8::from(bits == 5)],
+        Gameplay::LetIn => vec![u8::from(bits == 6)],
     })
 }
 

@@ -30,7 +30,8 @@ fn near(world: &World, ask: Ask, _: Entity, _: Entity, _: &[f64]) -> Result<Vec<
     Ok(bodies.iter().flat_map(|b| b.to_le_bytes()).collect())
 }
 
-/// A body's `Speed` is in `t.speed`, at its place in `t.near`. `Warmth` goes to `t.warmed`.
+/// A body's `Speed` is in `t.speed`, at its place in `t.near`. `Warmth` goes to `t.warmed`. Who is
+/// kept out of the regions, then who leaves them, goes to `t.shunned` with 1, then 0.
 fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec<u8>, Error> {
     let bits = entity.to_bits();
     let place = world
@@ -42,6 +43,12 @@ fn play(world: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result
         (Gameplay::Attribute, "Speed") => {
             let speed = world.part::<Values>("t.speed").0[place.unwrap()];
             Ok(speed.to_le_bytes().to_vec())
+        }
+        (Gameplay::KeepOut | Gameplay::LeaveRegions, "") => {
+            let what = f64::from(u8::from(what == Gameplay::KeepOut));
+            let mut shunned = world.part_mut::<Values>("t.shunned");
+            shunned.0.extend([f64::from_bits(bits), what]);
+            Ok(vec![1])
         }
         (Gameplay::Apply, "Warmth") => {
             world
@@ -113,4 +120,27 @@ fn warms_each_body_under_the_threshold() {
         warmed.iter().map(|b| b.to_bits()).collect::<Vec<_>>(),
         [bodies[0].to_bits()]
     );
+}
+
+#[test]
+fn keeps_each_warmed_body_out_of_the_regions() {
+    let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let mut world = World::new();
+    for name in ["t.near", "t.speed", "t.shunned"] {
+        world.add_part(name, Values::default());
+    }
+    // Under, at and over the Speed of a body that nothing warms.
+    let bodies: Vec<f64> = (0..3)
+        .map(|_| f64::from_bits(world.spawn().to_bits()))
+        .collect();
+    world.part_mut::<Values>("t.near").0.clone_from(&bodies);
+    world.part_mut::<Values>("t.speed").0 = vec![0.5, 1.0, 2.0];
+    let mut host = Host(vec![], Pcg32::new(1, 1));
+    script.run_system("Shun", &mut world, &mut host).unwrap();
+    let shunned = &world.part::<Values>("t.shunned").0;
+    assert_eq!(shunned.len(), 4);
+    assert_eq!(shunned[0].to_bits(), bodies[2].to_bits());
+    assert_eq!(shunned[1], 1.0);
+    assert_eq!(shunned[2].to_bits(), bodies[2].to_bits());
+    assert_eq!(shunned[3], 0.0);
 }

@@ -263,7 +263,7 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cook = Cook::new(folder("build"), Store::new(folder("store")));
     let manifest = source().join("blocks/drift/systems/drift/Cargo.toml");
     let cooked = cook.cook(&manifest).unwrap();
-    assert_eq!(cooked.names, ["Drift", "Score", "Warm"]);
+    assert_eq!(cooked.names, ["Drift", "Score", "Shun", "Warm"]);
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
     let wasm = |project: &Project| {
@@ -285,6 +285,13 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert_eq!(scored.session(), reached(2));
     assert_eq!(hashes, run(&mut start(&scoring())));
 
+    // The example of #976: `Shun` takes a body out of a region and keeps it out.
+    let mut shunned = wasm(&shunning());
+    let hashes = run(&mut shunned);
+    assert!(shunned.take_failures().is_empty());
+    assert_eq!(speed(&shunned, "thing-2"), 1.0);
+    assert_eq!(hashes, run(&mut start(&shunning())));
+
     // The example of #943, with real UGAS: `Warm` applies an effect by a threshold.
     let mut warmed = wasm(&warming());
     let hashes = run(&mut warmed);
@@ -295,11 +302,21 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
 
 /// The project with `Warm` after `Drift`.
 fn warming() -> Project {
+    with_drift("Warm")
+}
+
+/// The project with `Shun` after `Drift`.
+fn shunning() -> Project {
+    with_drift("Shun")
+}
+
+/// The project with a system of the drift block after `Drift`.
+fn with_drift(system: &str) -> Project {
     let mut project = loaded();
-    project.blocks[0].systems.push("Warm".into());
+    project.blocks[0].systems.push(system.into());
     project.tick.push(kepler_project::SystemRef {
         block: "drift".into(),
-        system: "Warm".into(),
+        system: system.into(),
     });
     project.order.push(Step::System(1));
     project
@@ -719,6 +736,59 @@ mod systems {
         }
     }
 
+    /// Takes each warmed body out of the regions, and doesn't keep it out. Adds how many regions it
+    /// left to `t.left`.
+    pub struct Leave;
+    impl System for Leave {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.left")];
+        fn run(tick: &mut Tick) {
+            let mut left = tick.resource("t.left").first().copied().unwrap_or(0.0);
+            for body in tick.overlap_sphere([0.0; 3], 30.0) {
+                if tick.attribute(body, "Speed") > 1.0 {
+                    left += tick.leave_regions(body) as f64;
+                }
+            }
+            tick.set_resource("t.left", &[left]);
+        }
+    }
+
+    /// Keeps every body out of the regions for the first 40 ticks, then lets them in. `t.gate`
+    /// holds the ticks, then what each call answered, once: at the first tick and at the 40th.
+    pub struct Gate;
+    impl System for Gate {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.gate")];
+        fn run(tick: &mut Tick) {
+            let mut gate = tick.resource("t.gate");
+            if gate.is_empty() {
+                gate.push(0.0);
+            }
+            let out = gate[0] < 40.0;
+            for body in tick.overlap_sphere([0.0; 3], 30.0) {
+                let changed = tick.keep_out_of_regions(body, out);
+                if gate[0] == 0.0 || gate[0] == 40.0 {
+                    gate.push(f64::from(u8::from(changed)));
+                }
+            }
+            gate[0] += 1.0;
+            tick.set_resource("t.gate", &gate);
+        }
+    }
+
+    /// Takes an entity that isn't alive out of the regions.
+    pub struct NoOne;
+    impl System for NoOne {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.left")];
+        fn run(tick: &mut Tick) {
+            tick.set_resource("t.left", &[1.0]);
+            let gone = tick.spawn();
+            tick.despawn(gone);
+            tick.leave_regions(gone);
+        }
+    }
+
     /// Moves an entity without a body.
     pub struct Ghost;
     impl System for Ghost {
@@ -743,6 +813,9 @@ mod systems {
         system "Move" = Move;
         system "Still" = Still;
         system "Ghost" = Ghost;
+        system "Leave" = Leave;
+        system "Gate" = Gate;
+        system "NoOne" = NoOne;
         system "Look" = Look;
         system "Lost" = Lost;
         system "Odd" = Odd;
@@ -1229,4 +1302,80 @@ fn a_body_that_cant_move_fails_clearly_and_changes_nothing() {
     );
     assert!(pose(&runtime).y < 1.0, "the ball wasn't moved up");
     assert_eq!(runtime.world().entity_count(), before);
+}
+
+/// Who is inside the region of the test project.
+fn inside(runtime: &Runtime) -> Vec<kepler_ecs::Entity> {
+    use kepler_spatial::Regions;
+    let regions = runtime.world().part::<Regions>(Regions::NAME);
+    let id = regions.ids().next().unwrap();
+    regions.inside(id).to_vec()
+}
+
+/// The speeds of `thing-2` after each of 120 ticks, and whether it was in the region.
+fn crossing(runtime: &mut Runtime) -> Vec<(f64, bool)> {
+    let box_ = runtime.entity("thing-2").unwrap();
+    (0..120)
+        .map(|_| {
+            runtime.tick().unwrap();
+            (speed(runtime, "thing-2"), inside(runtime).contains(&box_))
+        })
+        .collect()
+}
+
+#[test]
+fn a_system_takes_a_body_out_of_a_region_and_keeps_it_out() {
+    let mut runtime = start(&shunning());
+    let seen = crossing(&mut runtime);
+    assert!(runtime.take_failures().is_empty());
+    // The effect went in the tick it came, and the box never was inside after a tick.
+    assert!(seen.iter().all(|s| *s == (1.0, false)), "{seen:?}");
+    let box_ = runtime.entity("thing-2").unwrap();
+    let view = kepler_ugas::view(runtime.world(), box_).unwrap();
+    assert_eq!(view.handles().count(), 0);
+}
+
+#[test]
+fn a_body_taken_out_of_a_region_enters_again_unless_kept_out() {
+    let mut runtime = with_systems(&["Leave"]).unwrap();
+    let seen = crossing(&mut runtime);
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert!(seen.iter().all(|s| *s == (1.0, false)), "{seen:?}");
+    // The region took it in at each tick it was inside, and the system took it out each time.
+    let left = runtime.values("t.left").unwrap()[0];
+    assert!(left > 10.0, "{left}");
+    let mut usual = start(&loaded());
+    let inside = crossing(&mut usual).iter().filter(|s| s.1).count();
+    assert_eq!(left, inside as f64);
+}
+
+#[test]
+fn a_body_kept_out_enters_once_it_is_let_in() {
+    let mut runtime = with_systems(&["Gate"]).unwrap();
+    let seen = crossing(&mut runtime);
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    let mut usual = start(&loaded());
+    let usual = crossing(&mut usual);
+    let entered = usual.iter().position(|s| s.1).unwrap();
+    let left = usual.iter().rposition(|s| s.1).unwrap();
+    // It crosses the region while kept out, and is still inside when let in.
+    assert!(entered < 40 && left > 40, "{entered}..{left}");
+    assert!(seen[..=40].iter().all(|s| *s == (1.0, false)), "{seen:?}");
+    // Let in after the regions of the 40th tick, the next update takes it in.
+    assert_eq!(seen[41], (2.0, true));
+    assert_eq!(seen[41..=left], usual[41..=left]);
+    // Three bodies, each kept out the first time, then let in.
+    let gate = runtime.values("t.gate").unwrap();
+    assert_eq!(gate[1..], [1.0; 6]);
+}
+
+#[test]
+fn leaving_the_regions_needs_an_entity_that_is_alive() {
+    let mut runtime = with_systems(&["NoOne"]).unwrap();
+    runtime.tick().unwrap();
+    let failures = runtime.take_failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("NoOne: "), "{failures:?}");
+    assert!(failures[0].ends_with("isn't alive"), "{failures:?}");
+    assert_eq!(runtime.values("t.left"), Some(vec![]));
 }

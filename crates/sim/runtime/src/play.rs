@@ -122,5 +122,9 @@ pub(crate) fn answer(
             let id = effect(tag_effect(name), Error::NoTag)?;
             Ok(one(take_back(world, entity, id, false)? == 1))
         }
+        // The runtime answers these from its scenes, before it asks here.
+        Gameplay::LeaveRegions | Gameplay::KeepOut | Gameplay::LetIn => {
+            Err(Error::Gameplay("the game has no regions".into()))
+        }
     }
 }
