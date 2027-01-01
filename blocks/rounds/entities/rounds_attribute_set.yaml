@@ -1,0 +1,20 @@
+# How a unit goes down and stands up. Give this set to the controller of each unit of a team.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: RoundsAttributeSet
+attributes:
+  - name: Health
+    defaultBaseValue: 100.0
+    category: Resource
+    metadata:
+      displayName: Health
+      description: The unit goes down when it reaches 0
+  - name: StandUpDelay
+    defaultBaseValue: 3.0
+    category: Statistic
+    metadata:
+      displayName: Stand-up delay
+      description: How long a unit that goes down with lives left stays down, in seconds
+metadata:
+  displayName: Rounds
+  description: How a unit goes down and stands up again
