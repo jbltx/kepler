@@ -5,6 +5,8 @@
 # fail the gate, so remove its line with the next change here.
 crates/sim/physics/src/jolt.rs static START # Starts Jolt once per process. What it sets up is the same for all worlds.
 crates/sim/physics/src/jolt.rs static SYSTEMS # A lock around a global map in the C bindings. It holds no state.
+crates/sim/runtime/tests/memory.rs static USED # A test's count of the bytes the process holds, to show that runtimes that drop keep none. Not state of a world.
+crates/sim/runtime/tests/memory.rs static COUNTING # The test's allocator that counts, and leaves the work to `System`. Not state of a world.
 crates/sim/physics/tests/physics.rs allow # A test that worlds on different threads do not disturb each other.
 crates/author/hub/tests/playtest.rs sleep player # A player that hangs. The hub has to stop it.
 crates/author/hub/tests/playtest.rs sleep tick # A game that is slow, so that something can happen while it plays.

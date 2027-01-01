@@ -231,7 +231,7 @@ impl Runtime {
             .map_err(|e| Error::Ugas(e.to_string()))?;
         if let Some(name) = parts
             .keys()
-            .find(|name| **name == "world" || taken.contains_key(*name))
+            .find(|name| **name == "world" || taken.contains_key(**name))
         {
             return Err(Error::Taken((*name).to_owned()));
         }
@@ -387,9 +387,8 @@ impl Pads for Runtime {
 }
 
 fn add_part(world: &mut World, access: &Access) {
-    // The world keeps the names of its parts for as long as it lives, and these come from the
-    // scripts. A few bytes for each part of a project, once per runtime.
-    let name: &'static str = Box::leak(access.name().to_owned().into_boxed_str());
+    // The name comes from a script, so the world owns it and frees it when it drops.
+    let name = access.name().to_owned();
     match access {
         Access::Component(_) => world.add_part(name, Table::default()),
         Access::Resource(_) => world.add_part(name, Values::default()),
