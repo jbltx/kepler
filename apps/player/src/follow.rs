@@ -1,6 +1,6 @@
 use crate::{remap::Remaps, show::Controls};
 use kepler_arena::{Arena, Input, Keys, Setup};
-use kepler_input::Mode;
+use kepler_input::{Mapping, Mode};
 use kepler_math::{Quat, Vec3};
 use kepler_render::View;
 use std::time::Duration;
@@ -26,7 +26,20 @@ pub fn facing() -> Quat {
     Quat::from_axis_angle(Vec3::X, -TO_EYE.y.asin())
 }
 
-/// A camera that goes with the hero, and the keys of arena's documents.
+/// The name that the player's keys of this sample are kept under.
+pub const KEPT: &str = <Arena as kepler_replay::Game>::NAME;
+
+/// The keys of the documents.
+pub fn mapping(setup: &Setup) -> Mapping {
+    Mapping::from_value(setup.input_mapping()).expect("the setup checked it")
+}
+
+/// The keys that the player changed in the last run.
+pub fn kept(setup: &Setup) -> Remaps {
+    Remaps::kept(mapping(setup), KEPT)
+}
+
+/// A camera that goes with the hero, and the keys of the documents.
 pub struct Follow {
     keys: Keys,
     /// Where the keys walk now, as the last [`Input::Move`] said.
@@ -39,7 +52,7 @@ pub struct Follow {
 impl Follow {
     /// With the keys of the documents.
     pub fn new(setup: &Setup) -> Self {
-        Self::with_remaps(setup, Remaps::new(setup))
+        Self::with_remaps(setup, Remaps::new(mapping(setup)))
     }
 
     /// With the keys that the player changed.
@@ -155,6 +168,18 @@ mod tests {
 
     fn follow() -> Follow {
         Follow::new(&Setup::from_texts(&DOCUMENTS).unwrap())
+    }
+
+    #[test]
+    fn a_change_in_a_game_lets_go_of_the_old_key() {
+        let mut follow = follow();
+        assert_eq!(follow.key("Key.D", true), [Input::Move([1.0, 0.0])]);
+        let done = follow
+            .remap("Move", "Key.D", "Key.L", Mode::Report)
+            .unwrap();
+        assert_eq!(done, [Input::Move([0.0, 0.0])]);
+        assert_eq!(follow.key("Key.L", true), [Input::Move([1.0, 0.0])]);
+        assert_eq!(follow.remaps().key("Move", "Key.D"), "Key.L");
     }
 
     /// Where a point is in the picture: from -1 to 1, to the right and up.

@@ -2,20 +2,19 @@
 use crate::file;
 use crate::{
     Result,
-    arena::ArenaShow,
+    arena::{ArenaShow, screens},
     calm::Calm,
     figure::Characters,
-    follow::Follow,
-    hud::{self, Hud},
+    follow::{self, Follow},
+    hud::Hud,
     keys,
     orbit::Orbit,
     player::{Owner, Player},
-    remap::Remaps,
     scene::Pile,
     settings::{PLATFORM, Settings},
     show::{Controls, Show},
 };
-use kepler_arena::{DOCUMENTS, Input, SCREENS, Setup};
+use kepler_arena::{DOCUMENTS, Input, Setup};
 use kepler_audio::{Audio, Cue, Kind, Sounds, space::Listener};
 use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
@@ -159,9 +158,9 @@ fn start(
         );
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
-    let screens = hud::read(&SCREENS, "ui/")?;
+    let screens = screens()?;
     // The keys that the player changed in an earlier run.
-    let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
+    let follow = Follow::with_remaps(&setup, follow::kept(&setup));
     let show = ArenaShow::new(setup).with_characters(characters);
     let player = Player::owned(show, owner);
     open(
