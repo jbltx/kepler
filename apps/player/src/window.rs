@@ -16,7 +16,7 @@ use crate::{
     show::{Controls, Show},
 };
 use kepler_arena::{DOCUMENTS, Input, SCREENS, Setup};
-use kepler_audio::{Audio, Cue, Kind, Sounds};
+use kepler_audio::{Audio, Cue, Kind, Sounds, space::Listener};
 use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
 use std::{
@@ -75,6 +75,9 @@ const SOUND_FILES: &kepler_audio::Files = &[
 /// The graphics card is ready, or there is none.
 type Opened = Result<Open>;
 
+/// The sound table of a game and the real files that it names.
+type Table = (Sounds, &'static kepler_audio::Files);
+
 /// Plays until somebody closes the window: arena, or a pile with this many bodies. Then it writes a
 /// replay, if there is a file for it. Arena's characters are models if there are `characters`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -104,6 +107,7 @@ pub fn play_project(
     show: crate::project::ProjectShow,
     controls: crate::drive::Drive,
     screens: Vec<Shown>,
+    table: crate::presented::Table,
     post: bool,
 ) -> Result {
     let attributes = Window::default_attributes()
@@ -114,7 +118,7 @@ pub fn play_project(
         controls,
         None,
         (attributes, post),
-        screens,
+        (screens, (table.sounds, table.files)),
     )
 }
 
@@ -149,7 +153,7 @@ fn start(
             Orbit::new(bodies),
             None,
             (attributes, post),
-            vec![],
+            (vec![], built_in_sounds()),
         );
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
@@ -158,7 +162,18 @@ fn start(
     let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
     let show = ArenaShow::new(setup).with_characters(characters);
     let player = Player::owned(show, owner);
-    open(player, follow, replay, (attributes, post), screens)
+    open(
+        player,
+        follow,
+        replay,
+        (attributes, post),
+        (screens, built_in_sounds()),
+    )
+}
+
+/// The sound table of the sample that is built in, and its files in the program.
+fn built_in_sounds() -> Table {
+    (crate::arena::sounds(), SOUND_FILES)
 }
 
 fn open<S, C>(
@@ -166,7 +181,7 @@ fn open<S, C>(
     controls: C,
     replay: Option<PathBuf>,
     (attributes, post): (WindowAttributes, bool),
-    screens: Vec<Shown>,
+    (screens, table): (Vec<Shown>, Table),
 ) -> Result
 where
     S: Show + 'static,
@@ -177,7 +192,7 @@ where
     let events =
         events.map_err(|e| format!("no window here: {e}\n--frames plays without a window"));
     let events = events?;
-    let mut app = App::new(player, controls, attributes, events.create_proxy());
+    let mut app = App::new(player, controls, attributes, events.create_proxy(), table);
     app.replay = replay;
     app.screens = screens;
     app.post = post;
@@ -296,11 +311,24 @@ struct App<S: Show, C> {
     calm: Calm,
     /// Silent until the device is open. A browser lets a page play only after a click or a key.
     audio: Audio,
+    /// The real files of the sounds, for the device.
+    files: &'static kepler_audio::Files,
     /// Whether to open it at the next input.
     wants_audio: bool,
     /// The loops that play now, so that the device starts them when it opens.
     held: Held,
     failed: Option<Box<dyn std::error::Error>>,
+}
+
+/// Where the sounds of a frame are heard from: the camera, and where each thing is drawn.
+struct Heard {
+    listener: Listener,
+    emitters: std::collections::BTreeMap<u64, kepler_audio::space::Point>,
+    seconds: f32,
+}
+
+fn array(v: kepler_math::Vec3) -> kepler_audio::space::Point {
+    [v.x, v.y, v.z]
 }
 
 struct Open {
@@ -380,11 +408,11 @@ impl Open {
         player: &mut Player<S>,
         controls: &mut impl Controls<S::Game>,
         post: bool,
-    ) -> Result<bool> {
+    ) -> Result<Option<Heard>> {
         // This waits for the screen, so look at the time after it.
         let Some(frame) = self.screen.frame(&self.gpu)? else {
             player.rest();
-            return Ok(false);
+            return Ok(None);
         };
         let elapsed = player.frame(Instant::now())?;
         if let Some(elapsed) = elapsed {
@@ -446,7 +474,12 @@ impl Open {
         self.hud.draw(&self.gpu, &frame, &world, &values, scale);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
-        Ok(true)
+        let view = controls.view();
+        Ok(Some(Heard {
+            listener: Listener::looking(array(view.eye), array(view.target)),
+            emitters: picture.emitters,
+            seconds: elapsed.unwrap_or_default().as_secs_f32(),
+        }))
     }
 }
 
@@ -456,6 +489,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         controls: C,
         attributes: WindowAttributes,
         proxy: EventLoopProxy<Opened>,
+        (sounds, files): Table,
     ) -> Self {
         let mut app = Self {
             player,
@@ -469,7 +503,8 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             cursor: None,
             is_command: false,
             calm: Calm::default(),
-            audio: Audio::silent(crate::arena::sounds()),
+            audio: Audio::silent(sounds),
+            files,
             wants_audio: true,
             held: Held::default(),
             failed: None,
@@ -486,7 +521,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         if !std::mem::take(&mut self.wants_audio) {
             return;
         }
-        match Audio::open(crate::arena::sounds(), SOUND_FILES) {
+        match Audio::open(self.audio.sounds().clone(), self.files) {
             Ok(mut audio) => {
                 for problem in audio.problems() {
                     note(problem);
@@ -532,9 +567,14 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
             WindowEvent::Occluded(true) => self.player.rest(),
             WindowEvent::RedrawRequested => {
-                let drawn = open.draw(&mut self.player, &mut self.controls, self.post)?;
+                let heard = open.draw(&mut self.player, &mut self.controls, self.post)?;
                 let window = open.window.clone();
                 self.listen();
+                let drawn = heard.is_some();
+                if let Some(heard) = heard {
+                    self.audio
+                        .place(heard.listener, &heard.emitters, heard.seconds);
+                }
                 if !drawn {
                     events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN));
                 } else if !self.player.is_paused() {

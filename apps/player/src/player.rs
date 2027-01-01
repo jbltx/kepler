@@ -103,6 +103,9 @@ pub struct Picture {
     pub turned: Quat,
     /// UI in the world, at points of the world.
     pub tags: Vec<kepler_ui::Tag>,
+    /// Where each entity is drawn, by [`Entity::to_bits`](kepler_ecs::Entity::to_bits), for the
+    /// sounds that a cue plays from it. See [`kepler_audio::Cue::from`].
+    pub emitters: BTreeMap<u64, [f32; 3]>,
 }
 
 impl<S: Show> Player<S> {
@@ -816,6 +819,10 @@ impl<S: Show> Player<S> {
             {
                 thing.at.position += Vec3::new(was[0] - x, was[1] - y, was[2] - z);
             }
+            picture
+                .emitters
+                .entry(entity.to_bits())
+                .or_insert_with(|| array(thing.at.position));
             if seen.is_focus {
                 picture.focus = Some(thing.at.position);
                 picture.turned = thing.at.rotation;
