@@ -1,4 +1,5 @@
-//! `kepler play --script`: runs the steps of a script on a UGAS scene or on arena, and records a replay.
+//! `kepler play --script`: runs the steps of a script on a UGAS scene or on a project, and records a
+//! replay.
 
 use std::{
     fmt,
@@ -20,12 +21,7 @@ use crate::{
 };
 
 const USAGE: &str = "usage: kepler play <project> --script <file> [--out <file>]
-       kepler play --script <file> [--game arena [--documents <folder>]] [--out <file>]
-       kepler play arena --hub [--bind <ip>] [--port <port>] [--page <folder>] [--ticks <n>]
-                               [--out <file>] [--project <folder>]
-                               [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]
-       kepler play --join <url> --cert-hash <hash> [--as <character>] [--hashes <file>]
-                   [--documents <folder>]
+       kepler play --script <file> [--game <name>] [--out <file>]
        kepler play <project> --join <url> --cert-hash <hash> [--hashes <file>]
 
 Runs the steps of a script and records them.
@@ -40,13 +36,13 @@ Without a project, a script is JSON:
 
   {\"seed\": 7,
    \"scene\": {\"effects\": [...], \"controllers\": [...],
-             \"entities\": [{\"name\": \"hero\", \"controller\": \"GC_Hero\"}]},
-   \"steps\": [{\"set\": {\"apply\": {\"effect\": \"GE_Burn\", \"to\": \"hero\"}}},
+             \"entities\": [{\"name\": \"crate\", \"controller\": \"GC_Crate\"}]},
+   \"steps\": [{\"set\": {\"apply\": {\"effect\": \"GE_Wear\", \"to\": \"crate\"}}},
              {\"advance\": 60},
-             {\"observe\": \"hero.Health\", \"expect\": 95}]}
+             {\"observe\": \"crate.Health\", \"expect\": 95}]}
 
   set        gives the scene an input: `apply` as above, or `cast`, such as
-             {\"cast\": {\"ability\": \"GA_Fireball\", \"by\": \"goblin\", \"at\": \"hero\"}}
+             {\"cast\": {\"ability\": \"GA_Lift\", \"by\": \"robot\", \"at\": \"crate\"}}
   advance    runs that many ticks, 60 a second
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
              With `expect`, a different value fails. If names with dots make it mean two values,
@@ -54,54 +50,25 @@ Without a project, a script is JSON:
 
 A controller lists its abilities, and the scene has them, such as
 
-  \"abilities\": [{\"name\": \"GA_Fireball\", \"cost\": \"GE_Cost\", \"cooldown\": \"GE_Cooldown\",
+  \"abilities\": [{\"name\": \"GA_Lift\", \"cost\": \"GE_Cost\", \"cooldown\": \"GE_Cooldown\",
                  \"tasks\": [{\"wait\": 0.5}, {\"apply_to_target\": \"GE_Damage\"}]}]
 
 A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
 
-  --game arena   plays arena instead. The script is a UGAS playtest, such as those in
-                 games/arena/playtests: `set` presses keys, `advance` takes seconds, `observe`
-                 prints the tick, and `expect` fails if an attribute or tag isn't as it says
-  --documents <folder>
-                 the documents of arena, if not those that this program was built with
-
+  --game <name>  the game of a script without a project: scene, if you don't say
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,
                  also the script itself: then nothing runs
 
-  --hub          runs arena live, 60 ticks a second, for a person in a browser and for player
-                 sessions of the hub. It hosts the hub of the project, with arena as its stage,
-                 and serves the web player on http://localhost:8114/?live, where you play the
-                 hero. docs/characters.md says how a session drives a goblin.
-                 Ctrl+C ends the run, and the replay goes to --out, arena-live.replay if you
-                 don't say. It plays without host, page or session
-  --bind <ip>    where the page listens: 127.0.0.1 if you don't say. Any other address lets other
-                 machines play the hero
-  --port <port>  8114 if you don't say, 0 for any free one
-  --page <folder>
-                 the built page: target/player-web, or the one in CARGO_TARGET_DIR.
-                 node apps/player/web/run.mjs build makes it
-  --ticks <n>    ends the run after this many ticks
-  --listen, --cert, --key, --shared-address
-                 let agents on other machines into the hub, as for `kepler hub serve`
-
-  --join <url>   plays a run of `kepler serve-game` for an agent, as a player on the wire, with
-                 lines of JSON: each line on stdin is a request, and gets one line on stdout.
-                 {\"type\": \"sense\"} gives what the character sees in the newest snapshot.
-                 {\"type\": \"act\", \"action\": …} sends an action for a tick soon and
-                 gives the tick. The hero's actions are {\"walk\": [x, z]}, {\"press\": \"Fire\"}
-                 and \"restart\". A goblin's are those of a hub session: {\"walk\": [x, z]},
-                 {\"chase\": <name>}, \"stand\" and {\"say\": <words>}. The end of stdin
-                 leaves the run. docs/characters.md says more
-                 With a project, the agent takes a seat of the project's roles. \"sense\"
-                 gives its player, its role, the actions it may send and the entities its
-                 role controls, and an action is the values of the project's actions, such
-                 as {\"Push\": 1}
+  --join <url>   plays a run of `kepler serve-game <project>` for an agent, as a player on the
+                 wire, with lines of JSON: each line on stdin is a request, and gets one line on
+                 stdout. The agent takes a seat of the project's roles. {\"type\": \"sense\"}
+                 gives its player, its role, the actions it may send and the entities its role
+                 controls, in the newest snapshot. {\"type\": \"act\", \"action\": …} sends the
+                 values of the project's actions, such as {\"Push\": 1}, for a tick soon, and
+                 gives the tick. The end of stdin leaves the run
   --cert-hash <hash>
                  the certificate's SHA-256 that `kepler serve-game` prints
-  --as <character>
-                 the goblin it plays, such as goblin-1. Without it, the hero: the first player
-                 drives it, and the others watch
   --hashes <file>
                  writes the tick and state hash of each snapshot there when it leaves, for
                  `kepler replay check --hashes`
@@ -168,17 +135,15 @@ pub struct Options {
 enum Command {
     Join(crate::join::Options),
     Script(Options),
+    /// Only for the CI job `live` yet: it goes once that job runs a project (#935).
     Live(Box<live::Options>),
 }
 
 fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
-    let mut game = None;
-    // Whether the game came as a bare argument, which may name a project folder.
-    let mut positional = false;
-    let (mut script, mut documents, mut out) = (None, None, None);
-    let mut live = live::Options::default();
-    let (mut hub, mut only_live) = (false, None);
-    let (mut join, mut cert_hash, mut character, mut hashes) = (None, None, None, None);
+    let (mut project, mut game) = (None, None);
+    let (mut script, mut out) = (None, None);
+    let (mut join, mut cert_hash, mut hashes) = (None, None, None);
+    let (mut live, mut hub, mut only_live) = (live::Options::default(), false, None);
     let (mut listen, mut cert, mut key) = (None, None, None);
     while let Some(arg) = args.next()? {
         if let Arg::Long(
@@ -191,16 +156,12 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
             Arg::Long("script") => script = Some(PathBuf::from(args.value()?)),
-            Arg::Long("game") => {
-                game = Some(args.value()?.string()?);
-                positional = false;
-            }
-            Arg::Value(name) if game.is_none() => {
-                game = Some(name.string()?);
-                positional = true;
-            }
-            Arg::Long("documents") => documents = Some(PathBuf::from(args.value()?)),
+            Arg::Long("game") => game = Some(args.value()?.string()?),
+            Arg::Value(folder) if project.is_none() => project = Some(PathBuf::from(folder)),
             Arg::Long("out") => out = Some(PathBuf::from(args.value()?)),
+            Arg::Long("join") => join = Some(args.value()?.string()?),
+            Arg::Long("cert-hash") => cert_hash = Some(args.value()?.string()?),
+            Arg::Long("hashes") => hashes = Some(PathBuf::from(args.value()?)),
             Arg::Long("hub") => hub = true,
             Arg::Long("bind") => live.bind = args.value()?.parse()?,
             Arg::Long("port") => live.port = args.value()?.parse()?,
@@ -211,114 +172,110 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
             Arg::Long("cert") => cert = Some(PathBuf::from(args.value()?)),
             Arg::Long("key") => key = Some(PathBuf::from(args.value()?)),
             Arg::Long("shared-address") => live.shared_address = true,
-            Arg::Long("join") => join = Some(args.value()?.string()?),
-            Arg::Long("cert-hash") => cert_hash = Some(args.value()?.string()?),
-            Arg::Long("as") => character = Some(args.value()?.string()?),
-            Arg::Long("hashes") => hashes = Some(PathBuf::from(args.value()?)),
             other => return Err(other.unexpected().into()),
         }
     }
-    if let Some(url) = join {
-        // A project folder in place of a game: the run of `kepler serve-game <project>`.
-        let project = game
-            .as_deref()
-            .filter(|game| positional && games::find(game).is_err())
-            .map(Path::new)
-            .filter(|folder| crate::project::is_project(folder))
-            .map(Path::to_path_buf);
-        let alone = hub || script.is_some() || out.is_some() || only_live.is_some();
-        if alone
-            || project.is_none()
-                && game
-                    .as_deref()
-                    .is_some_and(|game| game != kepler_arena::Arena::NAME)
-        {
-            return Err(wrong(
-                "--join plays a run of `kepler serve-game`: it takes only a project, \
-                 --cert-hash, --as, --hashes and --documents",
-            ));
-        }
-        if project.is_some() && documents.is_some() {
-            return Err(wrong(
-                "a project brings its own documents: leave out --documents",
-            ));
-        }
-        let hash = cert_hash.ok_or_else(|| wrong("--join needs the server's --cert-hash"))?;
-        return Ok(Some(Command::Join(crate::join::Options {
-            url,
-            hash: crate::join::parse_hash(&hash)?,
-            character,
-            hashes,
-            documents,
-            project,
-        })));
-    }
-    if let Some(name) = [("cert-hash", &cert_hash), ("as", &character)]
-        .iter()
-        .find_map(|(name, set)| set.is_some().then_some(name))
-        .or(hashes.is_some().then_some(&"hashes"))
-    {
-        return Err(wrong(format!("--{name} belongs to --join")));
-    }
-    let mut game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
-    // A folder with a project.toml is any project: the runtime runs it. Only a folder named in
-    // place of a game, and never one with a game's name, so that a folder in the working
-    // directory never hides a game.
-    if positional
-        && !hub
-        && games::find(&game).is_err()
-        && crate::project::is_project(Path::new(&game))
-    {
-        if documents.is_some() {
-            return Err(wrong(
-                "a project brings its own documents: leave out --documents",
-            ));
-        }
-        documents = Some(PathBuf::from(&game));
-        game = crate::project::Run::NAME.to_owned();
-    }
-    if hub {
-        if game != kepler_arena::Arena::NAME {
-            return Err(wrong("only arena runs live with --hub"));
-        }
-        if script.is_some() || documents.is_some() {
-            return Err(wrong(
-                "a live run plays the documents of this program, and a person plays it, not a \
-                 script. Leave out --script and --documents",
-            ));
-        }
-        live.others = match (listen, cert, key) {
-            (None, None, None) => None,
-            (Some(address), Some(certificate), Some(key)) => Some(kepler_hub::Others {
-                address,
-                certificate,
-                key,
-            }),
-            _ => {
-                let why = "other machines need TLS. Use --listen, --cert and --key together";
-                return Err(wrong(why));
-            }
-        };
-        if live.shared_address && live.others.is_none() {
-            return Err(wrong(
-                "--shared-address is about other machines. Use it with --listen",
-            ));
-        }
+    if hub && join.is_none() {
         if let Some(out) = out {
             live.out = out;
         }
+        let scripted = script.is_some() || game.is_some();
+        let live = live_run(live, project, (listen, cert, key), scripted)?;
         return Ok(Some(Command::Live(Box::new(live))));
     }
     if let Some(name) = only_live {
         return Err(wrong(format!("--{name} belongs to a live run: add --hub")));
     }
+    if let Some(folder) = &project
+        && !crate::project::is_project(folder)
+    {
+        return Err(wrong(format!(
+            "{} has no project.toml, so it isn't a project",
+            folder.display()
+        )));
+    }
+    if let Some(url) = join {
+        if script.is_some() || out.is_some() || game.is_some() || hub || only_live.is_some() {
+            return Err(wrong(
+                "--join plays a run of `kepler serve-game`: it takes only a project, \
+                 --cert-hash and --hashes",
+            ));
+        }
+        let project = project.ok_or_else(|| {
+            wrong("--join plays a run of `kepler serve-game <project>`: name the project")
+        })?;
+        let hash = cert_hash.ok_or_else(|| wrong("--join needs the server's --cert-hash"))?;
+        return Ok(Some(Command::Join(crate::join::Options {
+            url,
+            hash: crate::join::parse_hash(&hash)?,
+            hashes,
+            project,
+        })));
+    }
+    if cert_hash.is_some() {
+        return Err(wrong("--cert-hash belongs to --join"));
+    }
+    if hashes.is_some() {
+        return Err(wrong("--hashes belongs to --join"));
+    }
     let script = script.ok_or_else(|| wrong("say which script to play with --script <file>"))?;
+    // A project folder: the runtime runs it. Without one, the script brings its UGAS scene.
+    let game = match (&project, game) {
+        (Some(_), Some(_)) => {
+            return Err(wrong("the runtime plays a project: leave out --game"));
+        }
+        (Some(_), None) => crate::project::Run::NAME.to_owned(),
+        (None, game) => game.unwrap_or_else(|| Ugas::NAME.to_owned()),
+    };
     Ok(Some(Command::Script(Options {
         game,
         script,
-        documents,
+        documents: project,
         out,
     })))
+}
+
+/// The one game that runs live, as `play <game> --hub`.
+pub const LIVE: &str = kepler_arena::Arena::NAME;
+
+/// The live run of `play <game> --hub`, which only the CI job `live` uses yet. The game is the one
+/// this program was built with: it names itself as the folder.
+fn live_run(
+    mut live: live::Options,
+    game: Option<PathBuf>,
+    (listen, cert, key): (
+        Option<std::net::SocketAddr>,
+        Option<PathBuf>,
+        Option<PathBuf>,
+    ),
+    scripted: bool,
+) -> Result<live::Options, Failure> {
+    if game.is_none_or(|game| game != Path::new(LIVE)) {
+        return Err(wrong(format!("only {} runs live with --hub", LIVE)));
+    }
+    if scripted {
+        return Err(wrong(
+            "a person plays a live run, not a script. Leave out --script and --game",
+        ));
+    }
+    live.others = match (listen, cert, key) {
+        (None, None, None) => None,
+        (Some(address), Some(certificate), Some(key)) => Some(kepler_hub::Others {
+            address,
+            certificate,
+            key,
+        }),
+        _ => {
+            let why = "other machines need TLS. Use --listen, --cert and --key together";
+            return Err(wrong(why));
+        }
+    };
+    if live.shared_address && live.others.is_none() {
+        return Err(wrong(
+            "--shared-address is about other machines. Use it with --listen",
+        ));
+    }
+    Ok(live)
 }
 
 pub fn play<S: Start>(options: &Options) -> Result<u8, Failure> {
@@ -420,12 +377,6 @@ pub enum Line {
     },
     /// An `observe` of a playtest.
     Label { tick: u64, label: String },
-    /// An `expect` of a playtest that doesn't hold.
-    Unexpected {
-        tick: u64,
-        step: usize,
-        unexpected: String,
-    },
 }
 
 impl fmt::Display for Line {
@@ -450,11 +401,6 @@ impl fmt::Display for Line {
                 refused,
             } => write!(f, "@{tick} step {step}: UGAS refused it: {refused}"),
             Self::Label { tick, label } => write!(f, "@{tick} {label}"),
-            Self::Unexpected {
-                tick,
-                step,
-                unexpected,
-            } => write!(f, "@{tick} step {step}: {unexpected}"),
         }
     }
 }
@@ -489,7 +435,7 @@ impl<I> Played<I> {
                 Line::Observed {
                     expected: Some(_),
                     ..
-                } | Line::Unexpected { .. }
+                }
             )
         };
         Ok(Self {
@@ -559,7 +505,7 @@ pub fn run_steps(recorder: &mut Recorder<Ugas>, steps: &[Step]) -> Result<Vec<Li
     Ok(lines)
 }
 
-/// [`held`] for a path such as `hero.Health`. `None` for a Base Value: the engine keeps no
+/// [`held`] for a path such as `crate.Health`. `None` for a Base Value: the engine keeps no
 /// Base Value from before its clamp.
 fn held_in(game: &Ugas, path: &str, expected: f64) -> Option<String> {
     // `observe` took the path, so only one split names a Current Value.
@@ -574,7 +520,7 @@ fn held_in(game: &Ugas, path: &str, expected: f64) -> Option<String> {
 /// The bound that keeps the Current Value of an attribute from `expected`, such as `held at the
 /// maximum 100 by MaxHealth`. The engine clamps without an error, so a script would only see
 /// another number.
-pub fn held(view: &View, attribute: &str, expected: f64) -> Option<String> {
+fn held(view: &View, attribute: &str, expected: f64) -> Option<String> {
     let clamp = view.clamp(AttributeId::of(attribute))?;
     let (side, beyond) = match clamp.side {
         Side::Max => ("maximum", expected > clamp.to),
@@ -610,16 +556,18 @@ mod tests {
         }
     }
 
+    const STILL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/projects/still");
+
     #[test]
-    fn join_takes_its_own_options() {
+    fn join_takes_a_project_and_its_own_options() {
         let hash = "ab".repeat(32);
+        let url = "https://127.0.0.1:4433";
         let Ok(Some(Command::Join(join))) = command(&[
+            STILL,
             "--join",
-            "https://127.0.0.1:4433",
+            url,
             "--cert-hash",
             &hash,
-            "--as",
-            "goblin-1",
             "--hashes",
             "a.hashes",
         ]) else {
@@ -628,69 +576,41 @@ mod tests {
         assert_eq!(
             join,
             crate::join::Options {
-                url: "https://127.0.0.1:4433".into(),
+                url: url.into(),
                 hash: [0xab; 32],
-                character: Some("goblin-1".into()),
                 hashes: Some(PathBuf::from("a.hashes")),
-                documents: None,
-                project: None,
+                project: PathBuf::from(STILL),
             }
         );
-        let url = "https://127.0.0.1:4433";
-        assert!(refused(&["--join", url]).contains("--cert-hash"));
-        assert!(refused(&["--join", url, "--cert-hash", "ab"]).contains("64 hex digits"));
-        let with_hub = refused(&["arena", "--hub", "--join", url, "--cert-hash", &hash]);
-        assert!(with_hub.contains("takes only"), "{with_hub}");
-        assert!(refused(&["--script", "x", "--as", "goblin-1"]).contains("belongs to --join"));
+        let alone = refused(&["--join", url, "--cert-hash", &hash]);
+        assert!(alone.contains("name the project"), "{alone}");
+        assert!(refused(&[STILL, "--join", url]).contains("--cert-hash"));
+        assert!(refused(&[STILL, "--join", url, "--cert-hash", "ab"]).contains("64 hex digits"));
+        let scripted = refused(&[STILL, "--join", url, "--cert-hash", &hash, "--script", "s"]);
+        assert!(scripted.contains("takes only"), "{scripted}");
+        assert!(refused(&["--script", "x", "--cert-hash", "a"]).contains("belongs to --join"));
         assert!(refused(&["--script", "x", "--hashes", "a"]).contains("belongs to --join"));
+        // A game's options are gone: each project brings its own documents and roles.
+        for gone in ["--as", "--documents"] {
+            assert!(
+                command(&[STILL, gone, "x", "--script", "s"]).is_err(),
+                "{gone}"
+            );
+        }
     }
 
     #[test]
-    fn join_takes_a_project_in_place_of_a_game() {
-        let hash = "ab".repeat(32);
-        let url = "https://127.0.0.1:4433";
-        let still = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/projects/still");
-        let Ok(Some(Command::Join(join))) = command(&[still, "--join", url, "--cert-hash", &hash])
-        else {
-            panic!("a project with --join is refused");
-        };
-        assert_eq!(join.project, Some(PathBuf::from(still)));
-        let with_documents = refused(&[
-            still,
-            "--join",
-            url,
-            "--cert-hash",
-            &hash,
-            "--documents",
-            "x",
-        ]);
-        assert!(
-            with_documents.contains("its own documents"),
-            "{with_documents}"
-        );
-        // A folder without a project.toml is no project, and no game either.
-        let manifest = env!("CARGO_MANIFEST_DIR");
-        let no_project = refused(&[manifest, "--join", url, "--cert-hash", &hash]);
-        assert!(no_project.contains("takes only"), "{no_project}");
-    }
-
-    #[test]
-    fn a_live_run_takes_its_own_options() {
+    fn the_live_run_of_ci_takes_its_own_options() {
+        let game = LIVE;
         let Ok(Some(Command::Live(live))) = command(&[
-            "arena",
+            game,
             "--hub",
-            "--bind",
-            "0.0.0.0",
             "--port",
             "0",
             "--ticks",
             "60",
             "--out",
             "x",
-            "--page",
-            "p",
-            "--project",
-            "q",
             "--listen",
             "0.0.0.0:7878",
             "--cert",
@@ -701,27 +621,43 @@ mod tests {
         ]) else {
             panic!("no live run");
         };
-        assert!(!live.bind.is_loopback());
         assert_eq!((live.port, live.ticks), (0, Some(60)));
         assert_eq!(live.out, PathBuf::from("x"));
         assert!(live.others.is_some() && live.shared_address);
-        let Ok(Some(Command::Live(live))) = command(&["--game", "arena", "--hub"]) else {
-            panic!("no live run");
-        };
-        assert!(live.bind.is_loopback() && live.others.is_none());
-        assert_eq!(live.port, live::PORT);
+        assert!(refused(&["--hub"]).contains("runs live"));
+        assert!(refused(&[STILL, "--hub"]).contains("runs live"));
+        assert!(refused(&[game, "--hub", "--script", "s.json"]).contains("--script"));
+        assert!(refused(&[game, "--hub", "--listen", "0.0.0.0:1"]).contains("TLS"));
+        assert!(refused(&[game, "--hub", "--shared-address"]).contains("--listen"));
+        assert!(refused(&["--port", "1", "--script", "s"]).contains("add --hub"));
+        let hash = "ab".repeat(32);
+        let joined = refused(&[STILL, "--hub", "--join", "u", "--cert-hash", &hash]);
+        assert!(joined.contains("takes only"), "{joined}");
+    }
 
-        assert!(refused(&["--hub"]).contains("only arena"));
-        assert!(refused(&["arena", "--hub", "--script", "s.json"]).contains("--script"));
-        assert!(refused(&["arena", "--hub", "--listen", "0.0.0.0:1"]).contains("TLS"));
-        assert!(refused(&["arena", "--hub", "--shared-address"]).contains("--listen"));
-        assert!(refused(&["arena", "--port", "1", "--script", "s"]).contains("add --hub"));
-        assert!(refused(&["arena", "--hub", "--bind", "nowhere"]).contains("nowhere"));
+    #[test]
+    fn a_script_plays_a_project_or_a_scene() {
+        // A folder without a project.toml is no project.
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        let no_project = refused(&[manifest, "--script", "s.json"]);
+        assert!(no_project.contains("isn't a project"), "{no_project}");
+        let Ok(Some(Command::Script(options))) = command(&[STILL, "--script", "s.json"]) else {
+            panic!("a project with a script is refused");
+        };
+        assert_eq!(options.game, crate::project::Run::NAME);
+        assert_eq!(options.documents, Some(PathBuf::from(STILL)));
+        let Ok(Some(Command::Script(options))) = command(&["--script", "s.json"]) else {
+            panic!("a scene's script is refused");
+        };
+        assert_eq!(options.game, Ugas::NAME);
+        let Ok(Some(Command::Script(options))) = command(&["--game", "x", "--script", "s.json"])
+        else {
+            panic!("--game is refused");
+        };
+        assert_eq!(options.game, "x");
+        assert!(refused(&[STILL, "--game", "x", "--script", "s"]).contains("leave out --game"));
+        assert!(refused(&[STILL]).contains("--script"));
         assert!(matches!(command(&["--help"]), Ok(None)));
-        assert!(matches!(
-            command(&["--script", "s.json"]),
-            Ok(Some(Command::Script(_)))
-        ));
     }
 
     fn parse(text: &str) -> serde_json::Result<Script> {
@@ -739,8 +675,8 @@ mod tests {
             "effects": [{"name": "GE_Burn", "duration": {"seconds": 3.0}, "period": {"seconds": 0.5},
                          "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0}]},
                         {"name": "GE_Huge", "modifiers": [{"attribute": "Health", "operation": "multiply", "value": 1e300}]}],
-            "controllers": [{"name": "GC_Hero", "attributes": [{"name": "Health", "base": 100.0}]}],
-            "entities": [{"name": "hero", "controller": "GC_Hero"}]
+            "controllers": [{"name": "GC_Crate", "attributes": [{"name": "Health", "base": 100.0}]}],
+            "entities": [{"name": "crate", "controller": "GC_Crate"}]
         },
         "steps": STEPS
     }"#;
@@ -762,20 +698,20 @@ mod tests {
     #[test]
     fn plays_the_steps_and_records_them() {
         let played = script(
-            r#"[{"set": {"apply": {"effect": "GE_Burn", "to": "hero"}}},
-                {"observe": "hero.Health", "expect": 100},
+            r#"[{"set": {"apply": {"effect": "GE_Burn", "to": "crate"}}},
+                {"observe": "crate.Health", "expect": 100},
                 {"advance": 31},
-                {"observe": "hero.Health", "expect": 95},
-                {"observe": "hero.Health.base", "expect": 90}]"#,
+                {"observe": "crate.Health", "expect": 95},
+                {"observe": "crate.Health.base", "expect": 90}]"#,
         )
         .play()
         .unwrap();
         assert_eq!(
             lines(&played),
             [
-                "@0 hero.Health = 100",
-                "@31 hero.Health = 95",
-                "@31 hero.Health.base = 95, expected 90"
+                "@0 crate.Health = 100",
+                "@31 crate.Health = 95",
+                "@31 crate.Health.base = 95, expected 90"
             ]
         );
         assert_eq!(played.wrong, 1);
@@ -785,17 +721,17 @@ mod tests {
 
     #[test]
     fn says_which_bound_holds_a_value() {
-        let steps = r#"[{"set": {"apply": {"effect": "GE_Boost", "to": "hero"}}},
-            {"observe": "hero.Health", "expect": 120},
-            {"observe": "hero.Health", "expect": 90},
-            {"observe": "hero.Mana", "expect": -30},
-            {"observe": "hero.Mana", "expect": 200},
-            {"observe": "hero.Health.base", "expect": 120}]"#;
+        let steps = r#"[{"set": {"apply": {"effect": "GE_Boost", "to": "crate"}}},
+            {"observe": "crate.Health", "expect": 120},
+            {"observe": "crate.Health", "expect": 90},
+            {"observe": "crate.Energy", "expect": -30},
+            {"observe": "crate.Energy", "expect": 200},
+            {"observe": "crate.Health.base", "expect": 120}]"#;
         let attributes = r#"{"name": "Health", "base": 100.0, "max": 100.0},
-            {"name": "Mana", "base": 50.0, "min": 0.0}"#;
+            {"name": "Energy", "base": 50.0, "min": 0.0}"#;
         let boost = r#""effects": [{"name": "GE_Boost", "duration": {"seconds": 9.0},
             "modifiers": [{"attribute": "Health", "operation": "add", "value": 20.0},
-                          {"attribute": "Mana", "operation": "add", "value": -80.0}]},"#;
+                          {"attribute": "Energy", "operation": "add", "value": -80.0}]},"#;
         let text = BURN
             .replace("STEPS", steps)
             .replace(r#"{"name": "Health", "base": 100.0}"#, attributes)
@@ -804,12 +740,12 @@ mod tests {
         assert_eq!(
             lines(&played),
             [
-                "@0 hero.Health = 100, expected 120: held at the maximum 100",
+                "@0 crate.Health = 100, expected 120: held at the maximum 100",
                 // The bound doesn't keep it from 90.
-                "@0 hero.Health = 100, expected 90",
-                "@0 hero.Mana = 0, expected -30: held at the minimum 0",
-                "@0 hero.Mana = 0, expected 200",
-                "@0 hero.Health.base = 100, expected 120"
+                "@0 crate.Health = 100, expected 90",
+                "@0 crate.Energy = 0, expected -30: held at the minimum 0",
+                "@0 crate.Energy = 0, expected 200",
+                "@0 crate.Health.base = 100, expected 120"
             ]
         );
         let json = serde_json::to_string(&played.lines[0]).unwrap();
@@ -824,8 +760,8 @@ mod tests {
     #[test]
     fn says_what_ugas_refused() {
         let played = script(
-            r#"[{"set": {"apply": {"effect": "GE_Huge", "to": "hero"}}},
-                {"set": {"apply": {"effect": "GE_Huge", "to": "hero"}}}]"#,
+            r#"[{"set": {"apply": {"effect": "GE_Huge", "to": "crate"}}},
+                {"set": {"apply": {"effect": "GE_Huge", "to": "crate"}}}]"#,
         )
         .play()
         .unwrap();
@@ -839,8 +775,8 @@ mod tests {
     #[test]
     fn names_the_step_that_cannot_run() {
         assert_eq!(
-            failure(r#"[{"advance": 1}, {"observe": "hero.Mana"}]"#),
-            "step 2: `hero.Mana` is no value: write <entity>.<attribute>, or \
+            failure(r#"[{"advance": 1}, {"observe": "crate.Energy"}]"#),
+            "step 2: `crate.Energy` is no value: write <entity>.<attribute>, or \
              <entity>.<attribute>.base"
         );
         assert_eq!(
@@ -850,7 +786,7 @@ mod tests {
         let two = "step 1: a step has one of `set`, `advance` or `observe`, and `expect` only \
                    with `observe`";
         assert_eq!(
-            failure(r#"[{"advance": 1, "observe": "hero.Health"}]"#),
+            failure(r#"[{"advance": 1, "observe": "crate.Health"}]"#),
             two
         );
         assert_eq!(failure(r#"[{"advance": 1, "expect": 3}]"#), two);
@@ -870,14 +806,14 @@ mod tests {
                              "granted_tags": ["Cooldown.Burn"]}],
                 "abilities": [{"name": "GA_Burn", "cooldown": "GE_Burn",
                                "tasks": [{"wait": 0.5}, {"apply_to_target": "GE_Burn"}]}],
-                "controllers": [{"name": "GC_Hero", "abilities": ["GA_Burn"], "attributes": [
+                "controllers": [{"name": "GC_Crate", "abilities": ["GA_Burn"], "attributes": [
                     {"name": "Health", "base": 100.0, "min": 0.0, "max": 100.0}]}],
-                "entities": [{"name": "hero", "controller": "GC_Hero"}]
+                "entities": [{"name": "crate", "controller": "GC_Crate"}]
             },
-            "steps": [{"set": {"apply": {"effect": "GE_Burn", "to": "hero", "level": 2}}},
+            "steps": [{"set": {"apply": {"effect": "GE_Burn", "to": "crate", "level": 2}}},
                       {"advance": 1},
-                      {"observe": "hero.Health", "expect": 95.0},
-                      {"set": {"cast": {"ability": "GA_Burn", "by": "hero", "at": "hero"}}}]
+                      {"observe": "crate.Health", "expect": 95.0},
+                      {"set": {"cast": {"ability": "GA_Burn", "by": "crate", "at": "crate"}}}]
         });
         assert!(parse(&whole.to_string()).is_ok());
         for object in [
@@ -910,7 +846,7 @@ mod tests {
     fn refuses_a_scene_that_cannot_start() {
         let text = BURN
             .replace("STEPS", "[]")
-            .replace(r#""controller": "GC_Hero""#, r#""controller": "GC_Gone""#);
+            .replace(r#""controller": "GC_Crate""#, r#""controller": "GC_Gone""#);
         let Err(Failure(code, why)) = parse(&text).unwrap().play() else {
             panic!("it played");
         };

@@ -237,6 +237,27 @@ fn help_and_wrong_arguments() {
         assert_eq!(code, 0);
         assert!(out.starts_with("usage: kepler "), "{out}");
     }
+    // The help of `replay` and `play` names only what they take, and no game of the gate's list.
+    let words = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../gates/rules/genre-words.txt"
+    );
+    let words = std::fs::read_to_string(words).unwrap();
+    let words: Vec<&str> = words
+        .lines()
+        .filter(|w| !w.is_empty() && !w.starts_with('#'))
+        .collect();
+    assert!(!words.is_empty());
+    let (_, replay, _) = kepler(&["replay", "--help"]);
+    assert!(replay.contains("--project <folder>"), "{replay}");
+    assert!(!replay.contains("--documents"), "{replay}");
+    let (_, play, _) = kepler(&["play", "--help"]);
+    for help in [replay, play] {
+        let lower = help.to_lowercase();
+        for word in &words {
+            assert!(!lower.contains(word), "{word} in {help}");
+        }
+    }
     let folder = Folder::new();
     let missing = folder.path("missing.json");
     for (args, why) in [
@@ -275,13 +296,17 @@ fn help_and_wrong_arguments() {
         ),
         (
             &["play", "--script", &missing, "--game", "chess"],
-            "this program doesn't know the game `chess`, only `scene`, `arena` and `kepler-runtime`",
+            "this program doesn't know the game `chess`, only `scene` and `kepler-runtime`",
         ),
         (
             &["play", "--script", &missing, "--documents", "."],
-            "a scene has no --documents",
+            "invalid option '--documents'",
         ),
         (&["replay", "diff", "a"], "say which two replays to compare"),
+        (
+            &["replay", "check", "a", "--documents", "b"],
+            "invalid option '--documents'",
+        ),
         (&["play", "--script", &missing], &missing),
     ] {
         let (code, _, err) = kepler(args);
