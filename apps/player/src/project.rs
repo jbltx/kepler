@@ -143,13 +143,37 @@ impl ProjectShow {
             .map(|p| p.controller.as_str())
     }
 
-    /// The model that draws the body of `instance` in its clip of this tick, if a figure draws it.
-    /// A body that moves shows the sign `moving` to the animation states.
-    fn posed(&mut self, entity: Entity, instance: &str, speed: f32, tick: u64) -> Option<Posed> {
+    /// The tags of the figure map that `entity` holds now, or one below them, as UGAS counts them.
+    fn tags(&self, runtime: &Runtime, entity: Entity) -> Vec<String> {
+        let Some(view) = kepler_ugas::view(runtime.world(), entity) else {
+            return vec![];
+        };
+        (self.project.figures.iter())
+            .filter_map(|figure| match &figure.draws {
+                kepler_project::Drawn::Tag(tag) => Some(tag),
+                _ => None,
+            })
+            .filter(|tag| view.all_tag_count(kepler_ugas::TagId::of(tag)) > 0)
+            .cloned()
+            .collect()
+    }
+
+    /// The model that draws `instance` in its clip of this tick, if a figure draws it by its
+    /// instance, its controller or one of its `tags`. A body that moves shows the sign `moving`
+    /// to the animation states.
+    fn posed(
+        &mut self,
+        entity: Entity,
+        instance: &str,
+        tags: &[String],
+        speed: f32,
+        tick: u64,
+    ) -> Option<Posed> {
         let models = self.models.as_ref()?;
         let figures = &self.project.figures;
+        let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
         let figure =
-            kepler_project::figure_of(figures, Some(instance), self.controller(instance), &[])?;
+            kepler_project::figure_of(figures, Some(instance), self.controller(instance), &tags)?;
         let at = figures.iter().position(|f| std::ptr::eq(f, figure))?;
         let character = models.characters.get(at)?.clone();
         let signs: &[&str] = if speed > MOVING_SPEED {
@@ -452,7 +476,7 @@ impl Show for ProjectShow {
         let physics = runtime.world().part::<Physics>(Physics::NAME);
         let focus = self
             .focus()
-            .and_then(|instance| Some((runtime.entity(instance)?, instance)));
+            .and_then(|instance| Some((runtime.entity(instance)?, instance.to_owned())));
         let mut seen = vec![];
         // By each body that `seen` draws: its placement and how fast it goes.
         let mut moving = vec![];
@@ -463,7 +487,7 @@ impl Show for ProjectShow {
             let Some(at) = physics.transform(entity) else {
                 continue;
             };
-            let is_focus = focus.is_some_and(|(focus, _)| focus == entity);
+            let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
             let color = match (is_focus, body.motion) {
                 (true, _) => FOCUS,
                 (false, Motion::Static) => STILL,
@@ -483,11 +507,44 @@ impl Show for ProjectShow {
             one.is_focus = is_focus;
             seen.push(one);
         }
+        // A placement without a body is drawn where it was placed, when a figure draws it.
+        let placements: Vec<String> = (self.project.game.scenes.iter())
+            .flat_map(|scene| &scene.placements)
+            .filter_map(|p| p.instance.clone())
+            .collect();
+        for instance in placements {
+            let Some(entity) = runtime.entity(&instance) else {
+                continue;
+            };
+            if seen.iter().any(|one| one.key.0 == entity) {
+                continue;
+            }
+            let Some(at) = self.placed(runtime, entity, &instance) else {
+                continue;
+            };
+            let tags = self.tags(runtime, entity);
+            let Some(figure) = self.posed(entity, &instance, &tags, 0.0, tick) else {
+                continue;
+            };
+            let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
+            let thing = Thing {
+                shape: kepler_render::Shape::Sphere { radius: MARK },
+                at,
+                color: if is_focus { FOCUS } else { STILL },
+                squares: false,
+                material: Material::PLAIN,
+                glow: 0.0,
+            };
+            let mut one = Seen::thing(entity, 0, thing);
+            one.is_focus = is_focus;
+            one.figure = Some(figure);
+            seen.push(one);
+        }
         // What the camera follows may have no body: a mark shows where it is, and the camera
         // follows the mark.
-        if let Some((entity, instance)) = focus
+        if let Some((entity, instance)) = &focus
             && !seen.iter().any(|one| one.is_focus)
-            && let Some(at) = self.placed(runtime, entity, instance)
+            && let Some(at) = self.placed(runtime, *entity, instance)
         {
             let thing = Thing {
                 shape: kepler_render::Shape::Sphere { radius: MARK },
@@ -497,12 +554,14 @@ impl Show for ProjectShow {
                 material: Material::PLAIN,
                 glow: 0.0,
             };
-            let mut one = Seen::thing(entity, 0, thing);
+            let mut one = Seen::thing(*entity, 0, thing);
             one.is_focus = true;
             seen.push(one);
         }
+        // `seen` begins with the bodies, in the order of `moving`.
         for (one, (placement, speed)) in seen.iter_mut().zip(moving) {
-            one.figure = self.posed(one.key.0, &placement, speed, tick);
+            let tags = self.tags(runtime, one.key.0);
+            one.figure = self.posed(one.key.0, &placement, &tags, speed, tick);
         }
         seen
     }
@@ -1059,6 +1118,70 @@ mod tests {
         assert!(!pushed.figures(of("thing-2").thing.at, 1.0).is_empty());
         let floor = of("floor").figure.as_ref().expect("a model draws it");
         assert_eq!(floor.animator.doing(), states.rest());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A copy of [`figured`] where the floor has its own controller, which owns `Look.Marked`,
+    /// and a placement `marker` without a body. `extra` follows the figure of `Thing`.
+    fn figured_with(name: &str, extra: &str) -> PathBuf {
+        let folder = figured(name);
+        let entities = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&entities).unwrap();
+        let text = text
+            .replace(
+                "  - controller: Thing\n    instanceId: floor\n",
+                "  - controller: Floor\n    instanceId: floor\n",
+            )
+            .replace(
+                "regions:\n",
+                "  - controller: Floor\n    instanceId: marker\n    position: [6, 1, 0]\nregions:\n",
+            );
+        let floor = "kind: TagRegistry\ntags:\n  - tag: Look.Marked\n    allowMultiple: false\n\
+                     ---\nkind: Controller\nname: Floor\nattributeSets:\n  - name: ThingSet\n\
+                     ownedTags:\n  - Look.Marked\n---\n";
+        std::fs::write(&entities, format!("{floor}{text}")).unwrap();
+        let figures = folder.join("figures.toml");
+        let text = std::fs::read_to_string(&figures).unwrap();
+        std::fs::write(&figures, format!("{text}\n{extra}")).unwrap();
+        folder
+    }
+
+    /// A figure that names a tag draws a body that holds it, though nothing else picks it.
+    #[test]
+    fn a_figure_draws_a_body_by_its_tag() {
+        let extra = "[[figure]]\ntag = \"Look.Marked\"\nmodel = \"models/thing.gltf\"\nscale = 3\n";
+        let folder = figured_with("tagged", extra);
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let floor = runtime.runtime().entity("floor").unwrap();
+        let floor = seen.iter().find(|s| s.key.0 == floor).unwrap();
+        let figure = floor
+            .figure
+            .as_ref()
+            .expect("the figure of its tag draws it");
+        assert_eq!(figure.scale, 3.0);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A placement without a body is drawn where it was placed, once, when a figure draws it.
+    #[test]
+    fn a_figure_draws_a_placement_without_a_body() {
+        let extra = "[[figure]]\ninstance = \"marker\"\nmodel = \"models/thing.gltf\"\nscale = 4\n";
+        let folder = figured_with("marked", extra);
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let seen = show.see(&runtime);
+        let marker = runtime.runtime().entity("marker").unwrap();
+        let drawn: Vec<_> = seen.iter().filter(|s| s.key.0 == marker).collect();
+        assert_eq!(drawn.len(), 1);
+        let figure = drawn[0].figure.as_ref().expect("its figure draws it");
+        assert_eq!(figure.scale, 4.0);
+        assert_eq!(drawn[0].thing.at.position, Vec3::new(6.0, 1.0, 0.0));
+        // Each body is drawn once too.
+        assert_eq!(seen.len(), show.project.bodies.len() + 1);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

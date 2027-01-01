@@ -535,9 +535,9 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         }
     }
 
-    /// Plays the cues of the ticks since the last frame.
-    fn listen(&mut self) {
-        listen(&mut self.player, &mut self.audio, &mut self.held);
+    /// Plays the cues of the ticks since the last frame, from where `heard` says things are.
+    fn listen(&mut self, heard: Option<&Heard>) {
+        listen(&mut self.player, &mut self.audio, &mut self.held, heard);
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result {
@@ -569,13 +569,8 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             WindowEvent::RedrawRequested => {
                 let heard = open.draw(&mut self.player, &mut self.controls, self.post)?;
                 let window = open.window.clone();
-                self.listen();
-                let drawn = heard.is_some();
-                if let Some(heard) = heard {
-                    self.audio
-                        .place(heard.listener, &heard.emitters, heard.seconds);
-                }
-                if !drawn {
+                self.listen(heard.as_ref());
+                if heard.is_none() {
                     events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN));
                 } else if !self.player.is_paused() {
                     window.request_redraw();
@@ -736,14 +731,62 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
 
 /// Plays the cues of the ticks since the last call. A round that another player started stops the
 /// last round's sounds first, as Enter does: no `Remove` of its loops ever comes.
-fn listen<S: Show>(player: &mut Player<S>, audio: &mut Audio, held: &mut Held) {
-    if player.started_again() {
+fn listen<S: Show>(
+    player: &mut Player<S>,
+    audio: &mut impl Ears,
+    held: &mut Held,
+    heard: Option<&Heard>,
+) {
+    let again = player.started_again();
+    sound(audio, held, again, heard, player.heard());
+}
+
+/// Quiet `again`, after a start, then where things are, then the cues. A sound starts where its
+/// emitter is at that moment, and a quiet forgets where they were: an emitter placed after its
+/// cue would start its sound at the listener, full and centred.
+fn sound(
+    audio: &mut impl Ears,
+    held: &mut Held,
+    again: bool,
+    heard: Option<&Heard>,
+    cues: Vec<Cue>,
+) {
+    if again {
         audio.quiet();
         *held = Held::default();
     }
-    for cue in player.heard() {
+    if let Some(heard) = heard {
+        audio.place(heard);
+    }
+    for cue in cues {
         held.hear(audio.sounds(), &cue);
         audio.hear(&cue);
+    }
+}
+
+/// What [`sound`] asks of the audio. A test writes down the order.
+trait Ears {
+    fn sounds(&self) -> &Sounds;
+    fn quiet(&mut self);
+    fn place(&mut self, heard: &Heard);
+    fn hear(&mut self, cue: &Cue);
+}
+
+impl Ears for Audio {
+    fn sounds(&self) -> &Sounds {
+        Audio::sounds(self)
+    }
+
+    fn quiet(&mut self) {
+        Audio::quiet(self);
+    }
+
+    fn place(&mut self, heard: &Heard) {
+        Audio::place(self, heard.listener, &heard.emitters, heard.seconds);
+    }
+
+    fn hear(&mut self, cue: &Cue) {
+        Audio::hear(self, cue);
     }
 }
 
@@ -774,6 +817,44 @@ mod tests {
     use super::*;
     use kepler_input::Mode;
     use winit::keyboard::KeyCode;
+
+    /// The audio after a start: quiet first, then the places of the frame, then its cues, so a
+    /// new cue starts where its emitter is drawn.
+    #[test]
+    fn the_places_of_a_frame_come_before_its_cues() {
+        #[derive(Default)]
+        struct Written(Sounds, Vec<String>);
+        impl Ears for Written {
+            fn sounds(&self) -> &Sounds {
+                &self.0
+            }
+            fn quiet(&mut self) {
+                self.1.push("quiet".into());
+            }
+            fn place(&mut self, heard: &Heard) {
+                let from: Vec<_> = heard.emitters.keys().collect();
+                self.1.push(format!("place {from:?}"));
+            }
+            fn hear(&mut self, cue: &Cue) {
+                self.1.push(format!("hear {:?}", cue.from));
+            }
+        }
+        let heard = Heard {
+            listener: Listener::looking([0.0, 0.0, 5.0], [0.0; 3]),
+            emitters: std::collections::BTreeMap::from([(7, [1.0, 0.0, 0.0])]),
+            seconds: 0.1,
+        };
+        let mut audio = Written::default();
+        let cue = Cue::new("GameplayCue.Some.Thing", "Some", Kind::Execute).from(7);
+        sound(
+            &mut audio,
+            &mut Held::default(),
+            true,
+            Some(&heard),
+            vec![cue],
+        );
+        assert_eq!(audio.1, ["quiet", "place [7]", "hear Some(7)"]);
+    }
 
     /// Thousands of status changes, and the window gets a new title only when it pauses or goes on.
     #[test]
@@ -948,7 +1029,7 @@ mod tests {
             let text = serde_json::to_string(&step).unwrap();
             wire.0.borrow_mut().push(Heard::Text(text));
             player.advance(frame).unwrap();
-            listen(player, &mut audio, held);
+            listen(player, &mut audio, held, None);
         };
         let lava = |held: &Held| held.0.iter().any(|cue| cue.tag == "GameplayCue.Lava.Burn");
         let mut burns = false;
