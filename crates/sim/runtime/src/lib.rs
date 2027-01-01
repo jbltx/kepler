@@ -397,6 +397,12 @@ impl Runtime {
         if by_role || !controlled.is_empty() {
             world.set_resource(On::default());
         }
+        let mut content = content_hash(&project.name, &project.game.documents, &project.bodies);
+        if by_role {
+            // Which entities a role controls decides where input goes: a replay of other roles
+            // can't match.
+            content = roles_hash(content, &roles);
+        }
         // Each part that a system declares, once, before the first tick. All are checked first,
         // since the world panics on a name it already has.
         let mut parts: BTreeMap<&str, &Access> = BTreeMap::new();
@@ -446,7 +452,7 @@ impl Runtime {
             controlled,
             roles,
             by_role,
-            content: content_hash(&project.name, &project.game.documents, &project.bodies),
+            content,
             scripts_hash: if scripts_bytes.is_empty() {
                 0
             } else {
@@ -543,7 +549,17 @@ impl Runtime {
         if seated.0.len() <= index {
             seated.0.resize(index + 1, None);
         }
-        seated.0[index] = role.map(str::to_owned);
+        let role = role.map(str::to_owned);
+        if seated.0[index] == role {
+            return true;
+        }
+        seated.0[index] = role;
+        drop(seated);
+        // The edges of the last role end with it: the new one sees held actions as pressed now,
+        // and never the release of a press it didn't get.
+        if let Some(on) = self.world.resource_mut::<On>().0.get_mut(index) {
+            on.clear();
+        }
         true
     }
 
@@ -802,6 +818,20 @@ fn content_hash(name: &str, documents: &[Document], bodies: &[Body]) -> u64 {
     bytes.extend((bodies.len() as u64).to_le_bytes());
     for body in bodies {
         write_body(body, &mut bytes);
+    }
+    xxh3_64(&bytes)
+}
+
+/// `content` with the entities of each role, by name, in the order of the placements.
+fn roles_hash(content: u64, roles: &BTreeMap<String, Vec<Entity>>) -> u64 {
+    let mut bytes = content.to_le_bytes().to_vec();
+    write_text("roles", &mut bytes);
+    for (name, entities) in roles {
+        write_text(name, &mut bytes);
+        bytes.extend((entities.len() as u64).to_le_bytes());
+        for entity in entities {
+            bytes.extend(entity.to_bits().to_le_bytes());
+        }
     }
     xxh3_64(&bytes)
 }

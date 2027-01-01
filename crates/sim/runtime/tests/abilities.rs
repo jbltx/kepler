@@ -271,3 +271,59 @@ fn roles_add_no_state_without_a_grant_bound_to_an_input() {
         start(&without).world().hash().unwrap()
     );
 }
+
+/// A seat change ends the edges of the last role: an action held across it is a press for the new
+/// role, and its release activates nothing that never saw the press.
+#[test]
+fn a_new_seat_starts_the_edges_again() {
+    let mut project = by_role();
+    project.roles[1].controls = vec!["free".into()];
+    project.roles[1].seats = Some(1);
+    let mut runtime = native(&project);
+    // `Let`, held while seated as pilot, let go as watcher: released on neither entity.
+    assert!(runtime.seat(0, Some("pilot")));
+    runtime.input(&press(0, &["Let"])).unwrap();
+    runtime.tick().unwrap();
+    assert!(runtime.seat(0, Some("watcher")));
+    runtime.tick().unwrap();
+    assert_eq!(count(&runtime, "mine", "Lets"), 0.0);
+    assert_eq!(count(&runtime, "free", "Lets"), 0.0);
+    // `Zap`, held with no seat, is a press for the role that the player takes while holding it.
+    assert!(runtime.seat(0, None));
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert!(runtime.seat(0, Some("pilot")));
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
+    // Taking the role one holds again changes nothing: the hold goes on.
+    assert!(runtime.seat(0, Some("pilot")));
+    runtime.input(&press(0, &["Let"])).unwrap();
+    runtime.tick().unwrap();
+    runtime.input(&press(0, &["Let"])).unwrap();
+    assert!(runtime.seat(0, Some("pilot")));
+    runtime.tick().unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(count(&runtime, "mine", "Lets"), 1.0);
+}
+
+/// The entities each role controls are part of the content: a replay made with other controls
+/// says so in its header.
+#[test]
+fn the_header_changes_with_what_a_role_controls() {
+    let project = by_role();
+    let mut other = project.clone();
+    other.roles[0].controls = vec!["free".into()];
+    assert_ne!(
+        native(&project).header().content,
+        native(&other).header().content
+    );
+    // Only where input goes by role: other projects keep their headers.
+    let plain = self::project();
+    let mut named = plain.clone();
+    named.roles = vec![project.roles[1].clone()];
+    assert_eq!(
+        native(&plain).header().content,
+        native(&named).header().content
+    );
+}
