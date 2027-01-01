@@ -3,7 +3,7 @@ mod state;
 
 pub use query::{Hit, QueryError};
 
-use crate::limits::{self, FASTEST, LARGEST, LARGEST_IMPULSE};
+use crate::limits::{self, FASTEST, FASTEST_BODY, LARGEST, LARGEST_IMPULSE};
 use crate::{Body, Ground, Joint, JointId, Motion, Shape, TICK};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part};
@@ -689,8 +689,8 @@ impl Physics {
     /// stays.
     ///
     /// # Errors
-    /// If the entity has no body, the body is static, a number is NaN or infinite, or a part is
-    /// beyond [`limits::FASTEST`]. Then nothing changes.
+    /// If the entity has no body, the body is static, a number is NaN or infinite, or the speed is
+    /// beyond [`limits::FASTEST_BODY`], which Jolt would cut. Then nothing changes.
     pub fn set_velocity(&mut self, entity: Entity, linear: Vec3) -> Result<(), SetError> {
         let &(id, ref body) = self.structure.bodies.get(&entity).ok_or(SetError::NoBody)?;
         if body.motion != Motion::Dynamic {
@@ -699,7 +699,7 @@ impl Physics {
         if !is_finite(&linear) {
             return Err(SetError::NonFinite);
         }
-        if !limits::within(linear, FASTEST) {
+        if linear.length_squared() > FASTEST_BODY * FASTEST_BODY {
             return Err(SetError::Invalid("a body is too fast"));
         }
         self.touched = true;

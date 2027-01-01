@@ -687,6 +687,22 @@ fn a_set_velocity_wakes_a_body() {
     assert!(x > 0.4, "it moved to {x}");
 }
 
+/// Jolt would cut a faster one to 500 m/s without a word.
+#[test]
+fn a_set_velocity_is_kept_whole_or_refused() {
+    let mut g = Game::new();
+    let ball = g.ball(0.0, 0.5);
+    let fastest = Vec3::new(300.0, 400.0, 0.0);
+    assert_eq!(g.physics().set_velocity(ball, fastest), Ok(()));
+    assert_eq!(g.physics().velocity(ball), Some(fastest));
+    let faster = Vec3::new(1000.0, 0.0, 0.0);
+    assert_eq!(
+        g.physics().set_velocity(ball, faster),
+        Err(SetError::Invalid("a body is too fast"))
+    );
+    assert_eq!(g.physics().velocity(ball), Some(fastest));
+}
+
 #[test]
 fn what_rested_on_a_moved_body_falls() {
     let mut g = Game::new();

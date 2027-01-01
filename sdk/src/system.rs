@@ -268,7 +268,8 @@ impl Tick<'_> {
             .ask(Ask::SetTransform, entity, 0, &[x, y, z, qx, qy, qz, qw]);
     }
 
-    /// Sets how fast the body of an entity moves, in metres per second. Only a dynamic body moves.
+    /// Sets how fast the body of an entity moves, in metres per second, up to 500. Only a dynamic
+    /// body moves.
     pub fn set_velocity(&mut self, entity: Entity, velocity: [f64; 3]) {
         self.host.ask(Ask::SetVelocity, entity, 0, &velocity);
     }
