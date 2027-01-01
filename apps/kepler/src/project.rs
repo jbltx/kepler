@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -31,31 +32,28 @@ const CACHE: &str = "KEPLER_CACHE";
 /// or a link in its place, could have a folder outside it deleted. It is in the user's cache, one
 /// per project, named by the hash of the project's full path.
 fn cook_folder(project: &Path) -> Result<PathBuf, Failure> {
-    let cache = match std::env::var_os(CACHE).filter(|v| !v.is_empty()) {
-        Some(folder) => PathBuf::from(folder),
-        None => user_cache()
-            .ok_or_else(|| wrong(format!("no cache folder to cook in: set `{CACHE}`")))?
-            .join("kepler"),
-    };
+    let cache = cache_folder(|name| std::env::var_os(name), cfg!(windows))
+        .ok_or_else(|| wrong(format!("no cache folder to cook in: set `{CACHE}`")))?;
     let project =
         fs::canonicalize(project).map_err(|e| wrong(format!("{}: {e}", project.display())))?;
     let name = xxh3_64(project.as_os_str().as_encoded_bytes());
     Ok(cache.join("cooked").join(format!("{name:016x}")))
 }
 
-/// The user's cache folder, as each system names it. None in a shared folder such as the temporary
-/// one, where another user could have put a link.
-fn user_cache() -> Option<PathBuf> {
-    let var = |name| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    if cfg!(windows) {
+/// The folder that `KEPLER_CACHE` names, else `kepler` in the user's cache folder, as each system
+/// names it, with `var` to read the environment. None rather than a shared folder such as the
+/// temporary one, where another user could have put a link.
+fn cache_folder(var: impl Fn(&str) -> Option<OsString>, windows: bool) -> Option<PathBuf> {
+    let var = |name| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(folder) = var(CACHE) {
+        return Some(folder);
+    }
+    let user = if windows {
         var("LOCALAPPDATA")
     } else {
         var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|home| home.join(".cache")))
-    }
+    };
+    user.map(|folder| folder.join("kepler"))
 }
 
 /// The module of the script crate of `manifest`, built by `kepler-cook` in `folder`. It cooks on
@@ -344,4 +342,51 @@ fn ticks_at(time: Time, from: u64, half: Time) -> u64 {
         tick += 1;
     }
     tick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cache(vars: &[(&str, &str)], windows: bool) -> Option<PathBuf> {
+        let var = |name: &str| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| OsString::from(v))
+        };
+        cache_folder(var, windows)
+    }
+
+    #[test]
+    fn the_cache_folder_is_the_users_own() {
+        let all = [
+            ("KEPLER_CACHE", "/k"),
+            ("XDG_CACHE_HOME", "/x"),
+            ("HOME", "/h"),
+            ("LOCALAPPDATA", "/l"),
+        ];
+        assert_eq!(cache(&all, false), Some(PathBuf::from("/k")));
+        assert_eq!(cache(&all[1..], false), Some(PathBuf::from("/x/kepler")));
+        assert_eq!(
+            cache(&all[2..], false),
+            Some(PathBuf::from("/h/.cache/kepler"))
+        );
+        assert_eq!(cache(&all[1..], true), Some(PathBuf::from("/l/kepler")));
+        // An empty one counts as missing.
+        let empty = [("KEPLER_CACHE", ""), ("XDG_CACHE_HOME", ""), ("HOME", "/h")];
+        assert_eq!(
+            cache(&empty, false),
+            Some(PathBuf::from("/h/.cache/kepler"))
+        );
+        // Never the temporary folder.
+        assert_eq!(cache(&[], false), None);
+        assert_eq!(cache(&all[..3], true), Some(PathBuf::from("/k")));
+        assert_eq!(cache(&all[1..3], true), None);
+    }
+
+    #[test]
+    fn a_missing_project_has_no_cook_folder() {
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-project");
+        assert!(cook_folder(&missing).is_err());
+    }
 }
