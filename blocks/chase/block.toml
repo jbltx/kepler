@@ -1,0 +1,17 @@
+name = "chase"
+version = "1.0.0"
+about = "Each agent walks towards the nearest living one it perceives, and stops within its reach."
+license = "MIT"
+adds = [
+    "entities/chase_attribute_set.yaml",
+    "entities/chase_tags.yaml",
+    "systems/chase/Cargo.toml",
+    "systems/chase/src/lib.rs",
+    "systems/chase/src/chase.rs",
+]
+
+[[system]]
+name = "Chase"
+crate = "chase"
+reads = { components = ["chase_targets"] }
+writes = { components = ["chase_facing", "chase_reached"] }

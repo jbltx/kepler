@@ -1,0 +1,26 @@
+[package]
+name = "kepler-blocks-testbed"
+description = "Plays the blocks of this folder in a small project of their own, through kepler-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dev-dependencies]
+kepler-block-chase = { path = "../chase/systems/chase" }
+kepler-cook = { workspace = true }
+kepler-ecs = { workspace = true }
+kepler-physics = { workspace = true }
+kepler-project = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-runtime = { path = "../../crates/sim/runtime" }
+kepler-script = { workspace = true, features = ["wasm"] }
+kepler-ugas = { workspace = true }

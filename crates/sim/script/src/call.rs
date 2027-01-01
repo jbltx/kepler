@@ -78,8 +78,8 @@ pub struct Call {
 
     pub budget: Budget,
 
-    /// What a system may touch. Only a system has a world.
-    pub tick: Tick,
+    /// What a system may touch. Only a system has one. Boxed, so each other call moves fewer bytes.
+    pub tick: Option<Box<Tick>>,
 
     /// What wasm copies next into its own memory.
     #[cfg(feature = "wasm")]
