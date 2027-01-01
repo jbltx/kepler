@@ -5,7 +5,7 @@ use kepler_arena::Setup;
 use kepler_input::{DeviceInput, Mapper, Mapping, Mode, Remapped, Store};
 
 /// The game whose keys these are, for the place where they are kept.
-const GAME: &str = "arena";
+pub const GAME: &str = "arena";
 
 /// The platform of the player's mapping.
 const PLATFORM: &str = "PC";

@@ -3,6 +3,7 @@
 use crate::{
     Result, file,
     hud::{self, Hud},
+    look::Look,
     player::Player,
     script::Press,
     settings::{PLATFORM, Settings},
@@ -23,13 +24,15 @@ const SIZE: [u32; 2] = [1920, 1080];
 const SCALE: f32 = 1.5;
 
 /// Where a run without a window writes what it made.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Out<'a> {
+    /// How the game looks: its post effects and presets.
+    pub look: &'a Look,
     pub screenshot: Option<&'a Path>,
     pub replay: Option<&'a Path>,
     /// Whether the frames have post effects.
     pub post: bool,
-    /// A preset of arena to draw with, and its settings menu open.
+    /// A preset of the game to draw with, and its settings menu open.
     pub preset: Option<&'a str>,
 }
 
@@ -47,14 +50,14 @@ pub fn play<S: Show>(
     let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
     let mut settings = match out.preset {
         Some(name) => {
-            let mut settings = Settings::new(PLATFORM)?;
+            let mut settings = Settings::new(out.look.clone(), PLATFORM)?.with_menu(&screens);
             settings.pick(name)?;
             settings.open = true;
             settings.apply(&mut renderer, gpu, out.post);
             Some(settings)
         }
         None => {
-            crate::look::set(&mut renderer, gpu, out.post);
+            out.look.set(&mut renderer, gpu, out.post);
             None
         }
     };
@@ -155,8 +158,10 @@ mod tests {
             down: true,
         }];
         // As the window has it, and with a preset and its menu.
+        let look = crate::arena::look();
         for preset in [None, Some("low")] {
             let out = Out {
+                look: &look,
                 screenshot: Some(&screenshot),
                 replay: Some(&replay),
                 post: true,
@@ -169,13 +174,16 @@ mod tests {
             assert!(std::fs::metadata(&replay).unwrap().len() > 0);
         }
         let wrong = Out {
+            look: &look,
+            screenshot: None,
+            replay: None,
+            post: false,
             preset: Some("ultra"),
-            ..Out::default()
         };
         let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
         let why = play(&Gpu::noop(), show, follow, &[], 1, wrong, vec![]).unwrap_err();
         assert!(
-            why.to_string().starts_with("ultra isn't a preset of arena"),
+            why.to_string().starts_with("ultra isn't a preset on"),
             "{why}"
         );
         std::fs::remove_dir_all(&folder).unwrap();

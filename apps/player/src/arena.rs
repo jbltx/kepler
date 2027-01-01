@@ -10,7 +10,7 @@ use crate::{
 use kepler_anim::Doing;
 use kepler_anim::{Animator, Ik, States, TICKS_PER_SECOND};
 use kepler_arena::{
-    Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
+    Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, RENDER, Setup, on_ground,
 };
 use kepler_audio::{Cue, Kind, Sounds};
 use kepler_ecs::Entity;
@@ -99,6 +99,12 @@ pub fn named() -> Named {
         down: get("down"),
         rise: get("rise"),
     }
+}
+
+/// Its post effects and quality presets, from `render/`.
+#[must_use]
+pub fn look() -> crate::look::Look {
+    crate::look::Look::from_files(&RENDER)
 }
 
 /// The sounds, from the `sounds.toml`.
