@@ -1,9 +1,15 @@
 # A small project that holds no block of its own: each test copies the blocks it plays into
 # `blocks/`, as `kepler block add` would. Its names say nothing about a game.
 name = "testbed"
-documents = ["entities", "blocks/chase/entities", "blocks/minds/entities"]
-# Minds first: a decision that holds writes `chase_targets`, which the chase reads.
-tick = ["minds/Mind", "chase/Chase"]
+documents = [
+    "entities",
+    "blocks/chase/entities",
+    "blocks/minds/entities",
+    "blocks/perception/entities",
+]
+# Perception first, then minds: each writes `chase_targets`, and a decision that holds wins. The
+# chase reads it last.
+tick = ["perception/Perception", "minds/Mind", "chase/Chase"]
 
 [[blocks]]
 name = "chase"
@@ -16,6 +22,12 @@ name = "minds"
 path = "blocks/minds"
 code = "blocks/minds/systems/minds/Cargo.toml"
 systems = ["Mind"]
+
+[[blocks]]
+name = "perception"
+path = "blocks/perception"
+code = "blocks/perception/systems/perception/Cargo.toml"
+systems = ["Perception"]
 
 # Whoever joins may drive a walker.
 [[roles]]
@@ -56,4 +68,40 @@ motion = "dynamic"
 placement = "lamp"
 shape = "sphere"
 radius = 0.4
+motion = "static"
+
+[[bodies]]
+placement = "watcher"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "prey-1"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "prey-2"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "prey-3"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "prey-4"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "wall"
+shape = "box"
+half = [2, 1, 0.2]
 motion = "static"

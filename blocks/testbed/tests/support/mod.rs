@@ -18,7 +18,7 @@ use kepler_ugas::{EffectId, EffectSpec, apply_from_world};
 
 pub const SEED: u64 = 7;
 /// The blocks that the testbed's `project.toml` adds.
-const BLOCKS: [&str; 2] = ["chase", "minds"];
+const BLOCKS: [&str; 3] = ["chase", "minds", "perception"];
 
 pub fn here() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -87,6 +87,7 @@ pub fn start_with(block: &str, script: Script, test: &str) -> Runtime {
     let mut scripts = BTreeMap::from([
         ("chase", kepler_block_chase::SCRIPT),
         ("minds", kepler_block_minds::SCRIPT),
+        ("perception", kepler_block_perception::SCRIPT),
     ])
     .into_iter()
     .map(|(name, code)| (name.to_string(), (Script::native(code).unwrap(), 1)))

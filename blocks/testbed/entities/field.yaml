@@ -9,6 +9,7 @@ name: Walker
 attributeSets:
   - name: ChaseAttributeSet
   - name: MindAttributeSet
+  - name: PerceptionAttributeSet
 ---
 kind: Controller
 name: Mark
@@ -48,3 +49,26 @@ placements:
   - controller: Mark
     instanceId: lamp
     position: [0, 3, -10]
+  # Far from the others, for the perception: the watcher, with a wall behind it and those it may see.
+  - controller: Walker
+    instanceId: watcher
+    position: [20, 0.4, 0]
+  # Ahead along +Z, 4 m.
+  - controller: Mark
+    instanceId: prey-1
+    position: [20, 0.4, 4]
+  # To the side along +X, 4 m: 90 degrees off +Z.
+  - controller: Mark
+    instanceId: prey-2
+    position: [24, 0.4, 0]
+  # Behind the wall along -Z, 5 m.
+  - controller: Mark
+    instanceId: prey-3
+    position: [20, 0.4, -5]
+  # Ahead, a little to the side of prey-1.
+  - controller: Mark
+    instanceId: prey-4
+    position: [21, 0.4, 4]
+  - controller: Ground
+    instanceId: wall
+    position: [20, 0.6, -2.5]
