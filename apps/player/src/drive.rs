@@ -109,6 +109,9 @@ impl Controls<Played> for Drive {
         // The same way at any frame rate.
         let left = (-elapsed.as_secs_f32() / LAG).exp();
         self.target = focus.lerp(self.target, left);
+    }
+
+    fn drive(&mut self, elapsed: Duration) {
         let router = &self.router;
         if let Some(rig) = &mut self.rig {
             rig.drive(|action| router.value(action)[0], elapsed);
@@ -274,6 +277,7 @@ bindings:
         assert!((before.eye - (focus + Vec3::new(0.0, 6.0, -10.0))).length() < 0.01);
         drive.key("Key.K", true);
         drive.follow(focus, Duration::from_secs(1));
+        drive.drive(Duration::from_secs(1));
         let rig = drive.rig.as_ref().unwrap();
         assert!((rig.value(Axis::Yaw) - 90.0).abs() < 0.01);
         let turned = drive.view();
@@ -283,6 +287,35 @@ bindings:
         assert!((far(&turned) - far(&before)).abs() < 0.01);
         drive.reset();
         assert_eq!(drive.rig.as_ref().unwrap().value(Axis::Yaw), 0.0);
+    }
+
+    /// A key held through a restart doesn't turn the camera by the endless time that puts it in
+    /// place at once: only the frames turn it.
+    #[test]
+    fn putting_the_camera_in_place_does_not_drive_it() {
+        let mut drive = Drive::new(&project(true));
+        drive.key("Key.K", true);
+        drive.follow(Vec3::ZERO, Duration::MAX);
+        let rig = drive.rig.as_ref().unwrap();
+        assert_eq!(rig.value(Axis::Yaw), 0.0);
+        drive.drive(Duration::from_millis(500));
+        let rig = drive.rig.as_ref().unwrap();
+        assert!((rig.value(Axis::Yaw) - 45.0).abs() < 0.01);
+    }
+
+    /// A camera with nothing to follow still moves by its controls.
+    #[test]
+    fn the_rig_moves_without_a_focus() {
+        let mut project = project(true);
+        project.cameras[0].follow = None;
+        let mut drive = Drive::new(&project);
+        let before = drive.view();
+        drive.key("Key.K", true);
+        drive.drive(Duration::from_secs(1));
+        let rig = drive.rig.as_ref().unwrap();
+        assert!((rig.value(Axis::Yaw) - 90.0).abs() < 0.01);
+        let turned = drive.view();
+        assert!((turned.target - before.target).length() > 1.0, "{turned:?}");
     }
 
     /// Without a camera rig, the camera looks at what it follows from behind and above.

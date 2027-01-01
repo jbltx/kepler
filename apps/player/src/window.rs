@@ -393,6 +393,7 @@ impl Open {
         if let Some(focus) = picture.focus {
             controls.follow(focus, elapsed.unwrap_or_default());
         }
+        controls.drive(elapsed.unwrap_or_default());
         let (things, signs) = (&picture.things, &picture.signs);
         self.settings.apply(&mut self.renderer, &self.gpu, post);
         self.renderer.draw_with_figures(
