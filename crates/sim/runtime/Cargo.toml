@@ -21,6 +21,8 @@ kepler-rollback = { workspace = true }
 # Without the feature `wasm`: the caller makes each block's `Script`, so wasmtime stays out of a
 # default build.
 kepler-script = { workspace = true }
+# For the form of a session's outcome, which its systems write.
+kepler-sdk = { workspace = true }
 kepler-spatial = { workspace = true }
 kepler-ugas = { workspace = true }
 serde = { workspace = true }
@@ -29,7 +31,6 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 [dev-dependencies]
 kepler-cook = { workspace = true }
 kepler-script = { workspace = true, features = ["wasm"] }
-kepler-sdk = { workspace = true }
 kepler-server = { workspace = true }
 kepler-example-motion = { path = "../../../sdk/examples/motion" }
 kepler-runtime-test-drift = { path = "tests/project/blocks/drift/systems/drift" }

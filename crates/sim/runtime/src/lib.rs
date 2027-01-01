@@ -15,6 +15,9 @@
 //!   tick. An action that a player doesn't send is 0 for that tick.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
 //!   an input. A server's `Rules` is a closure over it.
+//! - [`Runtime::session`] says how many times the world started again, and the outcome that the
+//!   project's systems set, with the players it's for. A HUD shows them without knowing the game.
+//!   Systems write them with `kepler_sdk::session`.
 //! - [`Runtime::header`] names the project, its documents and its scripts, for a replay.
 //!
 //! The runtime reads no file: the caller makes each block's [`Script`] from its `code`, as wasm in
@@ -22,8 +25,10 @@
 
 mod roles;
 mod scene;
+mod session;
 
 pub use roles::{Seats, Taker};
+pub use session::{OUTCOME, Outcome, RESETS, Session};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -74,6 +79,8 @@ pub enum Error {
     Taken(String),
     /// Systems declare a part both as a component and as a resource.
     TwoKinds(String),
+    /// A system declares a part of the session, such as [`OUTCOME`], as a component.
+    NotAResource(String),
     /// UGAS refused the documents or a placement.
     Ugas(String),
     /// Physics can't simulate a body of the project.
@@ -101,6 +108,7 @@ impl fmt::Display for Error {
                     "systems declare {name} both as a component and as a resource"
                 )
             }
+            Self::NotAResource(name) => write!(f, "{name} is a resource, not a component"),
             Self::Ugas(why) => write!(f, "UGAS refused the project: {why}"),
             Self::Body(why) => write!(f, "a body can't be simulated: {why}"),
             Self::Region(why) => write!(f, "a region can't be used: {why}"),
@@ -284,6 +292,15 @@ impl Runtime {
             .part_hashes()
             .map_err(|e| Error::Ugas(e.to_string()))?;
         if let Some(name) = parts
+            .iter()
+            .find(|(name, access)| {
+                matches!(access, Access::Component(_)) && [OUTCOME, RESETS].contains(name)
+            })
+            .map(|(name, _)| name)
+        {
+            return Err(Error::NotAResource((*name).to_owned()));
+        }
+        if let Some(name) = parts
             .keys()
             .find(|name| **name == "world" || taken.contains_key(**name))
         {
@@ -344,6 +361,12 @@ impl Runtime {
             .then(|| self.world.part::<Values>(name).0.clone())
     }
 
+    /// How many times the world started again, and the outcome, as the project's systems say.
+    #[must_use]
+    pub fn session(&self) -> Session {
+        session::read(|name| self.values(name))
+    }
+
     /// The entity of a placement, by its instance name. In the first scene that has it.
     #[must_use]
     pub fn entity(&self, instance: &str) -> Option<Entity> {
@@ -360,6 +383,15 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// The values of the session's parts that systems declare.
+    fn session_values(&self) -> Vec<(&'static str, Vec<f64>)> {
+        [OUTCOME, RESETS]
+            .into_iter()
+            .filter(|name| self.world.has_part::<Values>(name))
+            .map(|name| (name, self.world.part::<Values>(name).0.clone()))
+            .collect()
     }
 
     /// Runs each step of the tick in its order.
@@ -383,10 +415,21 @@ impl Runtime {
                 }
                 Phase::System(i) => &self.tick[*i],
             };
+            let before = self.session_values();
             let script = &mut self.scripts[step.script];
             if let Err(failure) = script.run_system(&step.name, &mut self.world, &mut host) {
                 let tick = self.world.tick();
                 self.failures.push(format!("tick {tick}: {failure}"));
+            }
+            // A system that writes a wrong session changes nothing there.
+            for (name, value) in before {
+                let mut part = self.world.part_mut::<Values>(name);
+                if let Err(why) = session::check(name, &part.0) {
+                    part.0 = value;
+                    let tick = self.world.tick();
+                    self.failures
+                        .push(format!("tick {tick}: system {}: {why}", step.name));
+                }
             }
         }
         self.world.resource_mut::<Stream>().0 = host.random;
