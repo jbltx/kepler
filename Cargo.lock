@@ -2016,6 +2016,7 @@ dependencies = [
  "kepler-math",
  "kepler-netsim",
  "kepler-physics",
+ "kepler-project",
  "kepler-render",
  "kepler-replay",
  "kepler-server",

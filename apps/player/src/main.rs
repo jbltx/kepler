@@ -27,6 +27,7 @@ mod orbit;
 mod picture;
 mod player;
 mod remap;
+mod rig;
 mod scene;
 #[cfg(not(target_arch = "wasm32"))]
 mod script;
