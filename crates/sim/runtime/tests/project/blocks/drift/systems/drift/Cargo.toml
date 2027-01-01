@@ -1,0 +1,23 @@
+[package]
+name = "kepler-runtime-test-drift"
+description = "The system of the drift block, for the tests of kepler-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-sdk = { workspace = true }
+
+[dev-dependencies]
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-script = { workspace = true }

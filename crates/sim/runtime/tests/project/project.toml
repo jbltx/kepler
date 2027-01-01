@@ -1,0 +1,26 @@
+# A neutral project for the runtime's tests: one thing in a field, and a block whose system moves an
+# offset each tick, by one and by what the players push.
+name = "drift-field"
+documents = ["entities"]
+input = ["input"]
+tick = ["drift/Drift"]
+
+[[blocks]]
+name = "drift"
+path = "blocks/drift"
+# An empty module: the loader only checks that it is there. The tests cook `systems/drift`.
+code = "blocks/drift/drift.wasm"
+systems = ["Drift"]
+
+[[roles]]
+name = "pilot"
+seats = 1
+sets = ["Moving"]
+controls = ["thing-1"]
+
+[[roles]]
+name = "helper"
+actions = ["Pull"]
+
+[[roles]]
+name = "watcher"

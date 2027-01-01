@@ -1,0 +1,33 @@
+[package]
+name = "kepler-runtime"
+description = "Runs any project as a game: UGAS, then the project's block systems, with no Rust of the game's own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-content = { workspace = true }
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-project = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-rollback = { workspace = true }
+# Without the feature `wasm`: the caller makes each block's `Script`, so wasmtime stays out of a
+# default build.
+kepler-script = { workspace = true }
+kepler-ugas = { workspace = true }
+serde = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+kepler-cook = { workspace = true }
+kepler-script = { workspace = true, features = ["wasm"] }
+kepler-sdk = { workspace = true }
+kepler-server = { workspace = true }
+kepler-example-motion = { path = "../../../sdk/examples/motion" }
+kepler-runtime-test-drift = { path = "tests/project/blocks/drift/systems/drift" }

@@ -1,0 +1,5 @@
+name = "drift"
+version = "1.0.0"
+about = "Moves an offset each tick: by one, by what players push, and back by what they pull."
+license = "MIT"
+adds = ["entities/drift_tags.yaml"]
