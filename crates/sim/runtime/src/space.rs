@@ -4,7 +4,7 @@
 use kepler_ecs::{Entity, World};
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::limits::SMALLEST;
-use kepler_physics::{Physics, QueryError, Shape};
+use kepler_physics::{Physics, QueryError, SetError, Shape};
 use kepler_script::{Ask, Error};
 
 use crate::scene::small;
@@ -44,6 +44,14 @@ fn count(numbers: &[f64], wanted: usize) -> Result<(), Error> {
     }
 }
 
+fn set(entity: Entity, result: Result<(), SetError>) -> Result<Vec<u8>, Error> {
+    match result {
+        Ok(()) => Ok(vec![]),
+        Err(SetError::NoBody) => Err(Error::NoBody(entity.to_string())),
+        Err(why) => Err(Error::Query(why.to_string())),
+    }
+}
+
 fn pose(physics: &Physics, entity: Entity) -> Result<Transform, Error> {
     physics
         .transform(entity)
@@ -58,7 +66,8 @@ pub(crate) fn answer(
     other: Entity,
     n: &[f64],
 ) -> Result<Vec<u8>, Error> {
-    let physics = world.part::<Physics>(Physics::NAME);
+    // Mutable for the setters. No system runs beside this one, so nothing else holds it.
+    let mut physics = world.part_mut::<Physics>(Physics::NAME);
     match ask {
         Ask::Transform => {
             count(n, 0)?;
@@ -132,6 +141,23 @@ pub(crate) fn answer(
             // The ray starts inside `from`, which it always meets.
             let first = hits.iter().find(|hit| hit.entity != entity);
             Ok(vec![u8::from(first.is_some_and(|hit| hit.entity == other))])
+        }
+        Ask::SetTransform => {
+            count(n, 7)?;
+            let at = Transform {
+                position: vector(n),
+                rotation: Quat {
+                    x: small(n[3]),
+                    y: small(n[4]),
+                    z: small(n[5]),
+                    w: small(n[6]),
+                },
+            };
+            set(entity, physics.set_transform(entity, at))
+        }
+        Ask::SetVelocity => {
+            count(n, 3)?;
+            set(entity, physics.set_velocity(entity, vector(n)))
         }
     }
 }
@@ -228,5 +254,29 @@ mod tests {
             let found = answer(&world, Ask::OverlapCone, e[0], e[0], &n).unwrap();
             assert_eq!(found, entities(&e), "direction {direction:?}");
         }
+    }
+
+    #[test]
+    fn a_setter_takes_its_numbers_and_refuses_what_physics_refuses() {
+        let (world, e) = world(&[[0.0, 0.0, 0.0]]);
+        let query = |r: Result<Vec<u8>, Error>| match r {
+            Err(Error::Query(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        let wrong = answer(&world, Ask::SetTransform, e[0], e[0], &[0.0; 6]);
+        assert_eq!(query(wrong), "it takes 7 numbers, not 6");
+        let wrong = answer(&world, Ask::SetVelocity, e[0], e[0], &[0.0; 4]);
+        assert_eq!(query(wrong), "it takes 3 numbers, not 4");
+        // Finite as f64, infinite as f32.
+        let far = [1.0e300, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let far = answer(&world, Ask::SetTransform, e[0], e[0], &far);
+        assert_eq!(query(far), "a NaN or an infinity");
+        let turned = [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0];
+        assert_eq!(
+            answer(&world, Ask::SetTransform, e[0], e[0], &turned),
+            Ok(vec![])
+        );
+        let at = world.part::<Physics>(Physics::NAME).transform(e[0]);
+        assert_eq!(at.unwrap().position, Vec3::new(1.0, 2.0, 3.0));
     }
 }

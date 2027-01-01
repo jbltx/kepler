@@ -3,7 +3,7 @@ mod state;
 
 pub use query::{Hit, QueryError};
 
-use crate::limits::{self, FASTEST, LARGEST, LARGEST_IMPULSE};
+use crate::limits::{self, FASTEST, FASTEST_BODY, LARGEST, LARGEST_IMPULSE};
 use crate::{Body, Ground, Joint, JointId, Motion, Shape, TICK};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part};
@@ -14,6 +14,29 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
+
+/// Why a body can't be set so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetError {
+    /// The entity has no body. A character doesn't count.
+    NoBody,
+    /// A number is NaN or infinite.
+    NonFinite,
+    /// A value makes no sense, or is out of the range that [`limits`] gives.
+    Invalid(&'static str),
+}
+
+impl std::fmt::Display for SetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoBody => f.write_str("the entity has no body"),
+            Self::NonFinite => f.write_str("a NaN or an infinity"),
+            Self::Invalid(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for SetError {}
 
 const MAX_BODIES: usize = limits::MOST_BODIES;
 const MAX_PAIRS: u32 = 65536;
@@ -601,12 +624,14 @@ impl Physics {
             });
         }
         let id = self.structure.bodies.get(&entity)?.0;
-        let mut q = quat(Quat::IDENTITY);
-        // SAFETY: the body is live.
-        let position = get(|v| unsafe { JPH_BodyInterface_GetPosition(self.bodies, id, v) });
-        unsafe { JPH_BodyInterface_GetRotation(self.bodies, id, &raw mut q) };
+        let (mut p, mut q) = (vec(Vec3::ZERO), quat(Quat::IDENTITY));
+        // SAFETY: the body is live, and the pointers are to locals.
+        unsafe {
+            JPH_BodyInterface_GetPosition(self.bodies, id, &raw mut p);
+            JPH_BodyInterface_GetRotation(self.bodies, id, &raw mut q);
+        }
         Some(Transform {
-            position,
+            position: from_vec(p),
             rotation: from_quat(q),
         })
     }
@@ -625,6 +650,82 @@ impl Physics {
         Some(get(|v| unsafe {
             JPH_BodyInterface_GetLinearVelocity(self.bodies, id, v)
         }))
+    }
+
+    /// Moves a body there at once, and keeps its velocity. A dynamic body wakes, and so does what
+    /// rested against it where it was or touches it where it is. Joints pull it back on the next
+    /// step.
+    ///
+    /// # Errors
+    /// If the entity has no body, a number is NaN or infinite, the rotation isn't of length one, or
+    /// the position is beyond [`limits::LARGEST`]. Then nothing changes.
+    pub fn set_transform(&mut self, entity: Entity, at: Transform) -> Result<(), SetError> {
+        let &(id, ref body) = self.structure.bodies.get(&entity).ok_or(SetError::NoBody)?;
+        if !is_finite(&at) {
+            return Err(SetError::NonFinite);
+        }
+        if !limits::is_rotation(at.rotation) {
+            return Err(SetError::Invalid("a rotation needs length one"));
+        }
+        if !limits::within(at.position, LARGEST) {
+            return Err(SetError::Invalid("a body is too far away"));
+        }
+        let wake = if body.motion == Motion::Dynamic {
+            JPH_Activation_Activate
+        } else {
+            JPH_Activation_DontActivate
+        };
+        self.touched = true;
+        let was = self.bounds(id);
+        self.write_body(id, Some((at, wake)), None);
+        self.wake_near(&was);
+        // Jolt finds no contact between a static body and a sleeping one, so what it now overlaps
+        // would stay inside it.
+        self.wake_near(&self.bounds(id));
+        Ok(())
+    }
+
+    /// Sets the linear velocity of a dynamic body, in metres per second, and wakes it. Its spin
+    /// stays.
+    ///
+    /// # Errors
+    /// If the entity has no body, the body is static, a number is NaN or infinite, or the speed is
+    /// beyond [`limits::FASTEST_BODY`], which Jolt would cut. Then nothing changes.
+    pub fn set_velocity(&mut self, entity: Entity, linear: Vec3) -> Result<(), SetError> {
+        let &(id, ref body) = self.structure.bodies.get(&entity).ok_or(SetError::NoBody)?;
+        if body.motion != Motion::Dynamic {
+            return Err(SetError::Invalid("a static body doesn't move"));
+        }
+        if !is_finite(&linear) {
+            return Err(SetError::NonFinite);
+        }
+        if linear.length_squared() > FASTEST_BODY * FASTEST_BODY {
+            return Err(SetError::Invalid("a body is too fast"));
+        }
+        self.touched = true;
+        self.write_body(id, None, Some(linear));
+        Ok(())
+    }
+
+    /// Puts a pose, with how to wake, or a velocity, which wakes, in the live body `id`.
+    fn write_body(&self, id: u32, pose: Option<(Transform, JPH_Activation)>, linear: Option<Vec3>) {
+        // SAFETY: the callers pass the id of a live body, and the pointers are to locals.
+        unsafe {
+            if let Some((at, wake)) = pose {
+                let (position, rotation) = (vec(at.position), quat(at.rotation));
+                JPH_BodyInterface_SetPositionAndRotation(
+                    self.bodies,
+                    id,
+                    &position,
+                    &rotation,
+                    wake,
+                );
+            }
+            if let Some(linear) = linear {
+                JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &vec(linear));
+                JPH_BodyInterface_ActivateBody(self.bodies, id);
+            }
+        }
     }
 
     /// Whether a body rests and costs nothing. `None` for anything but a body.
@@ -1346,9 +1447,16 @@ mod tests {
         assert!(p.take_touched(), "a new one");
         assert!(!p.take_touched());
         let ball = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, Vec3::ZERO);
-        p.add_body(entities.spawn(), ball);
+        let e = entities.spawn();
+        p.add_body(e, ball);
         assert!(p.take_touched());
         assert!(!p.take_touched());
+        p.set_transform(e, Transform::default()).unwrap();
+        assert!(p.take_touched(), "a new pose");
+        p.set_velocity(e, Vec3::X).unwrap();
+        assert!(p.take_touched(), "a new velocity");
+        assert!(p.set_velocity(e, Vec3::X * f32::NAN).is_err());
+        assert!(!p.take_touched(), "a refused one");
     }
 
     /// The bodies beside a removed one wake, also within a gap smaller than the margin, on each

@@ -506,6 +506,7 @@ system!(SystemReadOnly, tick, {
 });
 
 /// Asks each question about bodies and space, and writes the answers, in order, to `asked.answers`.
+/// Then sets the pose of entity 3 and the velocity of entity 4.
 struct SystemAsks;
 impl kepler_sdk::System for SystemAsks {
     const READS: &'static [kepler_sdk::Access] = &[];
@@ -529,6 +530,12 @@ impl kepler_sdk::System for SystemAsks {
         answers.push(f64::from(u8::from(tick.sees(1, 2))));
         answers.push(f64::from(u8::from(tick.sees(2, 1))));
         tick.set_resource("asked.answers", &answers);
+        let pose = kepler_sdk::Pose {
+            position: [1.5, -2.0, 0.25],
+            rotation: [0.0, 0.6, 0.0, 0.8],
+        };
+        tick.set_pose(3, pose);
+        tick.set_velocity(4, [-1.0, 0.0, 9.5]);
     }
 }
 
