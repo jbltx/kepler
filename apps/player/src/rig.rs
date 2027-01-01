@@ -80,21 +80,27 @@ impl Rig {
             let pressed = Some(action(&control.action))
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0);
-            let mut wanted = self.wanted[i] + pressed * control.rate * seconds;
-            if let Some(min) = control.min {
-                wanted = wanted.max(min);
-            }
-            if let Some(max) = control.max {
-                wanted = wanted.min(max);
-            }
-            self.wanted[i] = wanted;
-            // After `smoothing` seconds, about two thirds of the gap are closed, at any frame rate.
-            let kept = if control.smoothing > 0.0 {
-                (-seconds / control.smoothing).exp()
-            } else {
+            let (min, max) = (
+                control.min.unwrap_or(f32::NEG_INFINITY),
+                control.max.unwrap_or(f32::INFINITY),
+            );
+            // A start outside the limits jumps into them, as a press would.
+            let from = self.wanted[i].max(min).min(max);
+            let speed = pressed * control.rate;
+            let wanted = (from + speed * seconds).max(min).min(max);
+            // The wanted value moves at `speed` until it reaches a limit, then rests there.
+            let moving = if speed == 0.0 {
                 0.0
+            } else {
+                ((wanted - from) / speed).clamp(0.0, seconds)
             };
-            self.shown[i] = wanted + (self.shown[i] - wanted) * kept;
+            self.wanted[i] = wanted;
+            self.shown[i] = if control.smoothing > 0.0 {
+                let shown = follow(self.shown[i], from, speed, moving, control.smoothing);
+                follow(shown, wanted, 0.0, seconds - moving, control.smoothing)
+            } else {
+                wanted
+            };
         }
     }
 
@@ -104,20 +110,24 @@ impl Rig {
         self.shown = self.wanted;
     }
 
-    /// What the camera sees, with `focus` where what it follows is now. Without `follow`, its
-    /// position is from the origin. A turn of yaw from the start turns the camera around what it
-    /// follows, so the rig orbits it. The picture has no roll yet.
-    pub fn view(&self, focus: Vec3) -> View {
+    /// What the camera sees, with `focus` where what it follows is now and `turned` how that is
+    /// turned. With `follow`, the position is from what it follows and turns as that does, and a
+    /// turn of yaw from the start orbits the rig around it. Without `follow`, the camera stays
+    /// where it is put, `focus` and `turned` count for nothing, and yaw only turns where it looks.
+    /// The picture has no roll yet.
+    pub fn view(&self, focus: Vec3, turned: Quat) -> View {
         let [x, y, z, yaw, pitch, _roll, zoom] = self.shown;
-        let origin = if self.camera.follow.is_some() {
-            focus
-        } else {
-            Vec3::ZERO
-        };
-        let turn = Quat::from_axis_angle(Vec3::Y, (yaw - self.camera.rotation[0]).to_radians());
-        let eye = origin + turn.rotate(Vec3::new(x, y, z));
-        let facing = Quat::from_axis_angle(Vec3::Y, yaw.to_radians())
+        let offset = Vec3::new(x, y, z);
+        let look = Quat::from_axis_angle(Vec3::Y, yaw.to_radians())
             * Quat::from_axis_angle(Vec3::X, -pitch.to_radians());
+        let (origin, eye, facing) = if self.camera.follow.is_some() {
+            let orbit =
+                Quat::from_axis_angle(Vec3::Y, (yaw - self.camera.rotation[0]).to_radians());
+            let eye = focus + (turned * orbit).rotate(offset);
+            (focus, eye, turned * look)
+        } else {
+            (Vec3::ZERO, offset, look)
+        };
         let distance = (origin - eye).length().max(1.0);
         let zoom = if zoom > 0.0 { zoom } else { 1.0 };
         View {
@@ -129,6 +139,16 @@ impl Rig {
             sight: 60.0 + distance * 2.0,
         }
     }
+}
+
+/// Where a value at `shown` is after `seconds`, on its way to a wanted value that starts at `from`
+/// and moves at `speed`. After `smoothing` seconds, about two thirds of the gap to a value at rest
+/// are closed. Solved exactly, so a frame of any length gives the same as many short ones.
+fn follow(shown: f32, from: f32, speed: f32, seconds: f32, smoothing: f32) -> f32 {
+    // A moving value is trailed by `speed * smoothing` once the start no longer shows.
+    let lag = speed * smoothing;
+    let kept = (-seconds / smoothing).exp();
+    from + speed * seconds - lag + (shown - from + lag) * kept
 }
 
 fn start(camera: &Camera) -> [f32; 7] {
@@ -210,19 +230,67 @@ mod tests {
         let mut fast = Rig::new(camera(0.1, None, None));
         let mut slow = Rig::new(camera(0.1, None, None));
         // A tenth of a second of turning, then as long again at rest.
-        for _ in 0..40 {
-            fast.drive(look(1.0), Duration::from_micros(2_500));
+        for _ in 0..100 {
+            fast.drive(look(1.0), Duration::from_millis(1));
         }
-        for _ in 0..4 {
-            slow.drive(look(1.0), Duration::from_millis(25));
-        }
+        slow.drive(look(1.0), Duration::from_millis(100));
         let (f, s) = (fast.value(Axis::Yaw), slow.value(Axis::Yaw));
-        assert!(f > 0.0 && f < 9.0, "{f}");
-        assert!((f - s).abs() < 1.0, "{f} {s}");
+        // 9 degrees wanted, trailed by 9 * (1 - e^-1) of them.
+        assert!((s - 9.0 / 1f32.exp()).abs() < 1e-3, "{s}");
+        assert!((f - s).abs() < 1e-3, "{f} {s}");
         for _ in 0..100 {
             fast.drive(look(0.0), FRAME);
         }
+        slow.drive(look(0.0), Duration::from_secs(1));
         assert!((fast.value(Axis::Yaw) - 9.0).abs() < 0.01);
+        assert!((fast.value(Axis::Yaw) - slow.value(Axis::Yaw)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn smoothing_is_the_same_at_any_frame_rate_when_a_limit_is_reached_within_a_frame() {
+        let mut fast = Rig::new(camera(0.1, None, Some(4.5)));
+        let mut slow = Rig::new(camera(0.1, None, Some(4.5)));
+        // The limit is reached after half of the frame.
+        for _ in 0..100 {
+            fast.drive(look(1.0), Duration::from_millis(1));
+        }
+        slow.drive(look(1.0), Duration::from_millis(100));
+        let (f, s) = (fast.value(Axis::Yaw), slow.value(Axis::Yaw));
+        assert!(s > 0.0 && s < 4.5, "{s}");
+        assert!((f - s).abs() < 1e-3, "{f} {s}");
+    }
+
+    #[test]
+    fn the_offset_turns_with_what_the_camera_follows() {
+        let focus = Vec3::new(3.0, 0.5, 4.0);
+        let rig = Rig::new(camera(0.0, None, None));
+        let turned = Quat::from_axis_angle(Vec3::Y, core::f32::consts::FRAC_PI_2);
+        let view = rig.view(focus, turned);
+        // Still behind it: its back now points down -x.
+        assert!(
+            (view.eye - (focus + Vec3::new(-10.0, 6.0, 0.0))).length() < 1e-4,
+            "{view:?}"
+        );
+        // And still looking toward it.
+        assert!(view.target.x > view.eye.x && view.target.y < view.eye.y);
+    }
+
+    #[test]
+    fn a_camera_that_follows_nothing_stays_where_it_is_put_as_it_turns() {
+        let mut camera = camera(0.0, None, None);
+        camera.follow = None;
+        let mut rig = Rig::new(camera);
+        let turned = Quat::from_axis_angle(Vec3::Y, 1.0);
+        let start = rig.view(Vec3::new(5.0, 5.0, 5.0), turned);
+        assert!((start.eye - Vec3::new(0.0, 6.0, -10.0)).length() < 1e-6);
+        for _ in 0..100 {
+            rig.drive(look(1.0), FRAME);
+        }
+        let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!((view.eye - start.eye).length() < 1e-6, "{view:?}");
+        // It looks along +x now, a quarter turn from +z.
+        let facing = view.target - view.eye;
+        assert!(facing.x > 0.0 && facing.z.abs() < 1e-3, "{facing:?}");
     }
 
     #[test]
@@ -230,7 +298,7 @@ mod tests {
         let focus = Vec3::new(3.0, 0.5, 4.0);
         let mut rig = Rig::new(camera(0.0, None, None));
         assert_eq!((rig.name(), rig.follows()), ("follow", Some("driven")));
-        let start = rig.view(focus);
+        let start = rig.view(focus, Quat::IDENTITY);
         // At the start: behind and above what it follows, looking down toward it.
         assert!((start.eye - (focus + Vec3::new(0.0, 6.0, -10.0))).length() < 1e-4);
         assert!(start.target.y < start.eye.y && start.target.z > start.eye.z);
@@ -238,14 +306,14 @@ mod tests {
             rig.drive(look(1.0), FRAME);
         }
         // Half a turn: now in front of it, at the same distance.
-        let turned = rig.view(focus);
+        let turned = rig.view(focus, Quat::IDENTITY);
         assert!(
             (turned.eye - (focus + Vec3::new(0.0, 6.0, 10.0))).length() < 1e-3,
             "{turned:?}"
         );
         assert!(turned.target.z < turned.eye.z);
         rig.reset();
-        assert!((rig.view(focus).eye - start.eye).length() < 1e-6);
+        assert!((rig.view(focus, Quat::IDENTITY).eye - start.eye).length() < 1e-6);
     }
 
     #[test]
@@ -253,11 +321,11 @@ mod tests {
         let mut camera = camera(0.0, None, None);
         camera.controls[0].axis = Axis::Zoom;
         let mut rig = Rig::new(camera);
-        let wide = rig.view(Vec3::ZERO).angle;
+        let wide = rig.view(Vec3::ZERO, Quat::IDENTITY).angle;
         for _ in 0..100 {
             rig.drive(look(0.01), FRAME);
         }
         assert!((rig.value(Axis::Zoom) - 1.9).abs() < 1e-3);
-        assert!(rig.view(Vec3::ZERO).angle < wide);
+        assert!(rig.view(Vec3::ZERO, Quat::IDENTITY).angle < wide);
     }
 }
