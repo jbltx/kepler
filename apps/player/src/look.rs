@@ -69,10 +69,15 @@ impl Look {
                 let mut folders = vec![stages.clone()];
                 while let Some(at) = folders.pop() {
                     for entry in std::fs::read_dir(&at)? {
-                        let path = entry?.path();
-                        if path.is_dir() {
+                        let entry = entry?;
+                        let path = entry.path();
+                        // Neither a link, which may lead back up, nor a pipe, which may never
+                        // end: only real folders and files.
+                        let kind = entry.file_type()?;
+                        if kind.is_dir() {
                             folders.push(path);
-                        } else if at != stages
+                        } else if kind.is_file()
+                            && at != stages
                             && let Ok(inside) = path.strip_prefix(&stages)
                         {
                             let name = inside.to_string_lossy().replace('\\', "/");
@@ -234,5 +239,32 @@ mod tests {
         settings.apply(&mut renderer, &gpu, true);
         assert_eq!((renderer.samples(), renderer.shadow_budget().views), plain);
         assert!(!renderer.has_post());
+    }
+
+    /// A link in the stages that leads back up, or to a file, is left out: before, the walk
+    /// followed it round and round until the path got too long, and the project didn't load.
+    #[cfg(unix)]
+    #[test]
+    fn links_among_the_stages_are_left_out() {
+        let folder = std::env::temp_dir().join(format!("kepler-links-{}", std::process::id()));
+        let stages = folder.join("render/stages");
+        std::fs::create_dir_all(stages.join("mine")).unwrap();
+        std::fs::write(folder.join("render/post.toml"), "").unwrap();
+        std::fs::write(stages.join("mine/stage.toml"), "budget = 0.1\n").unwrap();
+        std::os::unix::fs::symlink(&folder, stages.join("mine/up")).unwrap();
+        std::os::unix::fs::symlink(
+            stages.join("mine/stage.toml"),
+            stages.join("mine/copy.toml"),
+        )
+        .unwrap();
+        let presentation = kepler_project::Presentation {
+            render: Some("render/post.toml".into()),
+            ..Default::default()
+        };
+        let look = Look::read(&folder, &presentation);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let look = look.unwrap();
+        assert!(look.stages().names().any(|n| n == "mine"));
+        assert!(!look.stages().names().any(|n| n == "up"));
     }
 }
