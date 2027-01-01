@@ -58,8 +58,13 @@ pub struct Tick<'a> {
 /// An entity of the world, as one number.
 pub type Entity = u64;
 
-/// One instance of an effect on one entity, as one number: what [`Tick::apply_effect`] gives. An
-/// entity never gives the same one twice. It is never 0.
+/// One instance of an effect on one entity, as one number: what [`Tick::apply_effect`] gives. It is
+/// never 0.
+///
+/// Within the entity's history, a new instance never gets the number of an earlier one. Two
+/// applications that stack, merge or refresh into one instance share its handle. A restored save
+/// takes the entity back to the handles of the save, so a number kept from before the restore can
+/// name another instance later: keep handles in the world, where a save keeps them too.
 pub type EffectHandle = u64;
 
 impl Tick<'_> {
