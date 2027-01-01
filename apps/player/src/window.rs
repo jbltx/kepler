@@ -213,8 +213,10 @@ fn run(future: impl Future<Output = ()>) {
 
 /// Puts the camera where it wants to be, without the way to there.
 pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>) {
-    if let Some(focus) = player.picture().focus {
+    let picture = player.picture();
+    if let Some(focus) = picture.focus {
         controls.follow(focus, Duration::MAX);
+        controls.turn(picture.turned);
     }
 }
 
@@ -392,6 +394,7 @@ impl Open {
         let picture = player.picture();
         if let Some(focus) = picture.focus {
             controls.follow(focus, elapsed.unwrap_or_default());
+            controls.turn(picture.turned);
         }
         controls.drive(elapsed.unwrap_or_default());
         let (things, signs) = (&picture.things, &picture.signs);
