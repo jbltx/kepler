@@ -23,6 +23,10 @@ const MOST_PREDICTED: u64 = kepler_client::Config::DEFAULT.most_ticks;
 /// The most ticks that the player predicts past the newest snapshot. Past them the server is gone,
 /// or far behind, and the player waits for it.
 const WINDOW: u64 = kepler_client::Config::DEFAULT.window;
+/// How many ticks past this frame's the held keys go to a server that forgets its inputs: a next
+/// frame up to 100 ms slower at 60 ticks a second still finds each tick held. A key that changes
+/// replaces them, so a longer lead costs inputs, not a later release.
+const HELD_AHEAD: u64 = 6;
 /// As [`Clock`], for the time that the others take between two snapshots.
 const TICKS_PER_SECOND: f32 = 60.0;
 
@@ -639,8 +643,9 @@ impl<S: Show> Player<S> {
 
     /// Sends what the person holds for each tick from `ahead`, the first that it still arrives in
     /// time for, through the ticks that go by before the next frame: as many as this frame's `due`,
-    /// and one more for a next frame that comes a tick later. A tick before `ahead` is too late.
-    /// Each tick once.
+    /// and [`HELD_AHEAD`] more for a next frame that comes later. A tick before `ahead` is too
+    /// late. Each tick once: a key that changes goes again for each tick sent ahead (see
+    /// [`input`](Self::input)).
     fn send_held(&mut self, ahead: u64, due: u32) {
         let Some(server) = &mut self.server else {
             return;
@@ -648,11 +653,11 @@ impl<S: Show> Player<S> {
         if self.held.is_empty() || !self.show.forgets_inputs() || server.over().is_some() {
             return;
         }
-        for tick in ahead..=ahead + u64::from(due.max(1)) {
+        for tick in ahead..=ahead + u64::from(due) + HELD_AHEAD {
             if self.held_sent.is_some_and(|sent| tick <= sent) {
                 continue;
             }
-            match server.send(self.held.clone(), Some(tick)) {
+            match server.hold(self.held.clone(), tick) {
                 Some(sent) => self.held_sent = Some(sent),
                 None => return,
             }
@@ -676,7 +681,19 @@ impl<S: Show> Player<S> {
                 let at = self
                     .predicting
                     .then(|| last.filter(|tick| tick + 1 == next).unwrap_or(next));
-                if let (Some(tick), true) = (server.send(inputs.clone(), at), self.predicting) {
+                let sent = server.send(inputs.clone(), at);
+                // The held keys went ahead to later ticks: this change replaces them there, as the
+                // server takes the last input of a tick.
+                if let (Some(tick), Some(ahead), true) =
+                    (sent, self.held_sent, self.show.forgets_inputs())
+                {
+                    for later in tick + 1..=ahead {
+                        if server.hold(inputs.clone(), later).is_none() {
+                            break;
+                        }
+                    }
+                }
+                if let (Some(tick), true) = (sent, self.predicting) {
                     self.inputs.entry(tick).or_default().extend(inputs);
                     if tick < next {
                         self.rewind_due = true;

@@ -365,7 +365,8 @@ bindings:
 
     /// The server's runtime forgets the actions after each tick, as the player's does, so a key
     /// held on a joined project goes to the server for each tick, also for those between two
-    /// frames, until it goes up. Frames come at most a tick slower than the one before.
+    /// frames, until it goes up: the last input of each tick is what the person held then. Frames
+    /// come unevenly, such as one of three ticks after one of one.
     #[test]
     fn a_held_key_goes_to_the_server_for_each_tick() {
         const TICK: Duration = Duration::from_micros(16_667);
@@ -388,7 +389,7 @@ bindings:
         );
         drive.seat(1, "pilot");
         player.input(drive.key("Key.K", true));
-        let frames = [1, 0, 1, 2, 3, 2, 1];
+        let frames = [1, 0, 1, 3, 1, 6, 2, 1];
         for ticks in frames {
             player.hold(drive.held());
             *server.ahead.borrow_mut() += u64::from(ticks);
@@ -410,7 +411,14 @@ bindings:
         let before = server.sent.borrow().len();
         *server.ahead.borrow_mut() += 5;
         player.advance(TICK * 5).unwrap();
-        assert_eq!(server.sent.borrow().len(), before, "nothing is held");
+        let sent = server.sent.borrow().clone();
+        assert_eq!(sent.len(), before, "nothing is held");
+        let up = *server.ahead.borrow() - 5;
+        assert!(sent.keys().any(|tick| *tick > up), "the keys went ahead");
+        for (tick, actions) in sent.range(up..) {
+            let last = actions.last().unwrap();
+            assert_eq!(last.values["Push"], 0.0, "K went up before tick {tick}");
+        }
     }
 
     /// A key held while the server's answer comes was captured for player 0. The seat comes in the
