@@ -288,4 +288,27 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     let text = String::from_utf8_lossy(&checked.stdout);
     assert!(checked.status.success(), "{text}");
     assert!(text.contains(&format!("{:016x}", seen.hash)), "{text}");
+    // The run has its own content and inputs: nobody gives others.
+    let out = out.to_str().unwrap();
+    let steps = project.root.join("steps.json");
+    fs::write(&steps, "[]").unwrap();
+    let steps = steps.to_str().unwrap();
+    for (args, why) in [
+        (
+            vec!["replay", "check", out, "--project", "."],
+            "takes no content, and not --project",
+        ),
+        (
+            vec!["replay", "branch", out, "@1", "--steps", steps],
+            "leave out --steps",
+        ),
+    ] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_kepler"))
+            .args(&args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+    }
 }

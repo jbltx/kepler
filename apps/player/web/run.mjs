@@ -158,13 +158,15 @@ const check = async () => {
     compareBubble(bubble);
     const file = join(out, "arena.replay");
     writeFileSync(file, replay(TICKS));
-    run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "replay", "check", file]);
+    // Natively: the game's own example, as the CLI plays projects only.
+    const native = (...args) => ["run", "--release", "--locked", "-p", "kepler-arena", "--example", "replays", "--", ...args];
+    run("cargo", native("check", file));
     // And the other way: a replay that the native program recorded.
-    const native = join(out, "native.replay");
+    const recorded = join(out, "native.replay");
     const script = join(root, "games/arena/playtests/walk-into-lava.json");
     const options = { stdio: ["ignore", "ignore", "inherit"] };
-    run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "play", "--game", "arena", "--script", script, "--out", native], options);
-    const said = check(readFileSync(native));
+    run("cargo", native("record", script, recorded), options);
+    const said = check(readFileSync(recorded));
     if (!said.startsWith("the run is the same")) fail(`native.replay as wasm: ${said}`);
     console.log(`native.replay as wasm: ${said}`);    await checkServer();
 };

@@ -25,14 +25,14 @@ use serde_json::{Value, json};
 use super::{LOOK, MARGIN, Options, Request, fits, lead, newer, read_lines, settled};
 use crate::{
     games::Start,
-    play::{DONE, FAILED, Failure, wrong},
+    play::{DONE, FAILED, Failure},
     project::{self, Folder, Run},
     serve::project::{SEAT, TAKE, WATCH},
 };
 
 /// As `kepler serve-game`'s. The snapshots replace the whole world, so it matters only until the
 /// first one came.
-const SEED: u64 = crate::live::SEED;
+const SEED: u64 = crate::serve::SEED;
 
 /// What the server gave the agent.
 #[derive(Debug, PartialEq)]
@@ -80,11 +80,6 @@ struct Player {
 
 pub fn run(options: &Options, folder: &std::path::Path) -> Result<u8, Failure> {
     let failed = |why: String| Failure(FAILED, why);
-    if options.character.is_some() {
-        return Err(wrong(
-            "a project gives roles, not characters: leave out --as",
-        ));
-    }
     let folder = Folder::read(folder)?;
     let run = folder.start(SEED)?;
     let mut connection = socket::connect(&options.url, options.hash)
@@ -362,24 +357,6 @@ mod tests {
         assert_eq!(next_tick(10, 10), 11, "a burst never shares a tick");
         assert_eq!(next_tick(10, 11), 12);
         assert_eq!(next_tick(20, 12), 20, "a later tick as it wants");
-    }
-
-    #[test]
-    fn a_project_gives_no_characters() {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
-        let options = Options {
-            url: "https://127.0.0.1:1".into(),
-            hash: [0; 32],
-            character: Some("someone".into()),
-            hashes: None,
-            documents: None,
-            project: Some(folder.clone()),
-        };
-        let Err(Failure(code, why)) = run(&options, &folder) else {
-            panic!("--as with a project ran");
-        };
-        assert_eq!(code, crate::play::USED_WRONG);
-        assert!(why.contains("leave out --as"), "{why}");
     }
 
     #[test]

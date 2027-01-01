@@ -4,29 +4,19 @@
 # A new file or a higher count fails, here and against `main`: the check `loosening` wants
 # `gate-review` for it. Take a leak out, and `cargo xtask rules` writes the lower
 # count here: commit it. A reviewed exception goes in `exceptions.txt` instead, with `gate-review`.
-apps/editor/Cargo.toml 2
-apps/editor/src/arena.rs 49
-apps/editor/src/hub/tests.rs 50
-apps/editor/src/main.rs 3
 apps/kepler/Cargo.toml 2
-apps/kepler/README.md 11
-apps/kepler/src/games.rs 20
-apps/kepler/src/join.rs 79
+apps/kepler/README.md 9
+apps/kepler/src/games.rs 3
 apps/kepler/src/live.rs 127
-apps/kepler/src/main.rs 3
 apps/kepler/src/mcp/blocks.rs 33
 apps/kepler/src/mcp/tools.rs 8
-apps/kepler/src/play.rs 86
+apps/kepler/src/play.rs 2
 apps/kepler/src/player.rs 29
-apps/kepler/src/replay.rs 4
-apps/kepler/src/serve/stage.rs 42
-apps/kepler/src/serve.rs 166
+apps/kepler/src/replay.rs 1
 apps/kepler/src/show.rs 8
-apps/kepler/tests/arena.rs 50
 apps/kepler/tests/audit.rs 12
-apps/kepler/tests/block.rs 125
+apps/kepler/tests/block.rs 103
 apps/kepler/tests/characters.rs 45
-apps/kepler/tests/demo.rs 59
 apps/kepler/tests/friction.rs 26
 apps/kepler/tests/hud.rs 7
 apps/kepler/tests/live/browser.sh 8
@@ -38,8 +28,7 @@ apps/kepler/tests/live.rs 33
 apps/kepler/tests/mcp.rs 18
 apps/kepler/tests/playtest.rs 77
 apps/kepler/tests/remote.rs 21
-apps/kepler/tests/replay.rs 90
-apps/kepler/tests/serve_game.rs 121
+apps/kepler/tests/replay.rs 89
 apps/kepler/tests/support/mod.rs 13
 apps/player/Cargo.toml 3
 apps/player/build.rs 4
