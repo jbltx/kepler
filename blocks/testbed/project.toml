@@ -1,0 +1,47 @@
+# A small project that holds no block of its own: each test copies the blocks it plays into
+# `blocks/`, as `kepler block add` would. Its names say nothing about a game.
+name = "testbed"
+documents = ["entities", "blocks/chase/entities"]
+tick = ["chase/Chase"]
+
+[[blocks]]
+name = "chase"
+path = "blocks/chase"
+code = "blocks/chase/systems/chase/Cargo.toml"
+systems = ["Chase"]
+
+[[bodies]]
+placement = "floor"
+shape = "box"
+half = [50, 0.5, 50]
+motion = "static"
+
+[[bodies]]
+placement = "walker-1"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "walker-2"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "mark-1"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "mark-2"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "lamp"
+shape = "sphere"
+radius = 0.4
+motion = "static"
