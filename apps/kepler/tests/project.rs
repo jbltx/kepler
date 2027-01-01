@@ -243,8 +243,8 @@ fn a_project_replay_without_its_folder_asks_for_the_project() {
 fn a_folder_with_the_name_of_a_game_is_not_played_as_a_project() {
     let folder = Folder::new();
     let script = folder.write("push.json", &playtest("Push"));
-    for (name, game) in [("scene", None), ("arena", Some("arena"))] {
-        folder.project(name);
+    folder.project("scene");
+    for (name, game) in [("default", None), ("named", Some("scene"))] {
         let out = folder.path(&format!("{name}.replay"));
         let mut args = vec!["play", "--script", &script, "--out", &out];
         if let Some(game) = game {
