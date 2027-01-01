@@ -27,9 +27,10 @@ Exit codes:
 
 /// The folder of the project's data, beside the player. `kepler-player` looks there.
 const DATA: &str = "project";
-/// Where the new data waits until the new player is built: an earlier player and its data stay
-/// together until both can be replaced.
-const STAGED: &str = "project.next";
+/// The start of the name of the folder where the new data waits until the new player is built:
+/// an earlier player and its data stay together until both can be replaced. Each build makes a
+/// new one, so no folder of someone else is ever filled or removed.
+const STAGED: &str = ".stage";
 /// The file name of the installed player, so that a rebuild finds it after the project's name
 /// changed. A crate name holds no `.`, so no player takes this name.
 const PLAYER: &str = "player.txt";
@@ -88,8 +89,11 @@ fn build(options: Options) -> Result<u8, Failure> {
     let blocks = linked(&folder, &project).map_err(failed)?;
     writable(&folder, &out).map_err(failed)?;
     write_crate(&out, &name, &blocks).map_err(failed)?;
-    let staged = out.join(STAGED);
-    copy_data(&folder, &staged, &out).map_err(failed)?;
+    let staged = fresh_folder(&out, STAGED).map_err(failed)?;
+    if let Err(why) = copy_data(&folder, &staged, &out) {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(failed(why));
+    }
     let built = if options.no_compile {
         None
     } else {
@@ -107,7 +111,7 @@ fn build(options: Options) -> Result<u8, Failure> {
             }
         }
     };
-    match install(&out, &name, built.as_deref()).map_err(failed)? {
+    match install(&out, &name, built.as_deref(), &staged).map_err(failed)? {
         Some(player) => println!("built {}", player.display()),
         None => println!("wrote {}", out.display()),
     }
@@ -119,8 +123,16 @@ fn build(options: Options) -> Result<u8, Failure> {
 /// the player that the record names is an earlier player: another file at the new player's path
 /// stops the build. The earlier player, data and record are moved aside, not removed, until the
 /// new ones are in place, so a failed step puts them back as they were.
-fn install(out: &Path, name: &str, built: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    install_with(out, name, built, &mut |from, to| std::fs::rename(from, to))
+/// `staged` is a folder that this build made, and is gone afterwards.
+fn install(
+    out: &Path,
+    name: &str,
+    built: Option<&Path>,
+    staged: &Path,
+) -> Result<Option<PathBuf>, String> {
+    install_with(out, name, built, staged, &mut |from, to| {
+        std::fs::rename(from, to)
+    })
 }
 
 /// [`install`], which moves files with `rename`: tests make a move fail.
@@ -128,15 +140,15 @@ fn install_with(
     out: &Path,
     name: &str,
     built: Option<&Path>,
+    staged: &Path,
     rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Option<PathBuf>, String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let player = out.join(&file);
-    let staged = out.join(STAGED);
     let record = out.join(PLAYER);
     let give_up = |why: String| {
-        let _ = std::fs::remove_dir_all(&staged);
+        let _ = std::fs::remove_dir_all(staged);
         Err(why)
     };
     // The earlier player may have had another name: the project's name changed since.
@@ -153,7 +165,7 @@ fn install_with(
     }
     // The new player and the earlier export wait in a folder that this run made, so that no
     // file of someone else beside the export is ever replaced or removed.
-    let work = match fresh_folder(out) {
+    let work = match fresh_folder(out, ".install") {
         Ok(work) => work,
         Err(why) => return give_up(why),
     };
@@ -181,7 +193,7 @@ fn install_with(
                 step(old, &work.join(format!("old.{n}")))?;
             }
         }
-        step(&staged, &data)?;
+        step(staged, &data)?;
         if built.is_some() {
             step(&staged_player, &player)?;
             recorded = true;
@@ -208,11 +220,12 @@ fn install_with(
     Ok(built.map(|_| player))
 }
 
-/// A new, empty folder in `out`, made by this call: a folder of that name that was there before
-/// is never taken. Its name starts with `.` and so is never a player's.
-fn fresh_folder(out: &Path) -> Result<PathBuf, String> {
+/// A new, empty folder in `out` whose name starts with `start`, made by this call: a folder of
+/// that name that was there before is never taken. Its name starts with `.` and so is never a
+/// player's, and the data copy skips it.
+fn fresh_folder(out: &Path, start: &str) -> Result<PathBuf, String> {
     for n in 0..1000 {
-        let folder = out.join(format!(".install.{n}"));
+        let folder = out.join(format!("{start}.{n}"));
         match std::fs::create_dir(&folder) {
             Ok(()) => return Ok(folder),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -220,7 +233,7 @@ fn fresh_folder(out: &Path) -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "{}: no free name for a folder to install in; remove the `.install.*` folders",
+        "{}: no free name for a folder of its own; remove the `{start}.*` folders",
         out.display()
     ))
 }
@@ -360,7 +373,7 @@ const MADE: &str = "# Made by `kepler build`.";
 fn writable(folder: &Path, out: &Path) -> Result<(), String> {
     let source = std::fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let out_real = resolved(out)?;
-    if source.starts_with(out_real.join(DATA)) || source.starts_with(out_real.join(STAGED)) {
+    if source.starts_with(out_real.join(DATA)) {
         return Err(format!(
             "{}: the build would replace the project itself; choose another --out",
             out.display()
@@ -457,31 +470,83 @@ fn main_rs(blocks: &[Linked]) -> String {
 }
 
 fn write_crate(out: &Path, name: &str, blocks: &[Linked]) -> Result<(), String> {
-    let write = |path: PathBuf, text: &str| {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
-    };
     let engine = engine()?;
-    write(out.join("Cargo.toml"), &manifest(name, &engine, blocks))?;
-    write(out.join("src/main.rs"), &main_rs(blocks))?;
-    // The engine's versions of its dependencies, which its gates checked.
-    let lock = out.join("Cargo.lock");
-    if !lock.exists() {
-        std::fs::copy(engine.join("Cargo.lock"), &lock)
-            .map_err(|e| format!("{}: {e}", lock.display()))?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    write_in(
+        out,
+        "Cargo.toml",
+        manifest(name, &engine, blocks).as_bytes(),
+    )?;
+    write_in(out, "src/main.rs", main_rs(blocks).as_bytes())?;
+    // The engine's versions of its dependencies, which its gates checked. One that is there,
+    // even a link, is cargo's or the user's: it stays.
+    if out.join("Cargo.lock").symlink_metadata().is_err() {
+        let lock = engine.join("Cargo.lock");
+        let text = std::fs::read(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+        write_in(out, "Cargo.lock", &text)?;
     }
     Ok(())
+}
+
+/// Writes `text` to the file `relative` in `out` without following a link: each folder on the
+/// way must be a real folder, and a link at the file is replaced, not written through. The text
+/// goes to a new file beside it first, which then takes the file's place.
+fn write_in(out: &Path, relative: &str, text: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let mut folder = out.to_owned();
+    let parts: Vec<&str> = relative.split('/').collect();
+    let Some((file, folders)) = parts.split_last() else {
+        return Err(format!("{}: no file name", out.display()));
+    };
+    for part in folders {
+        folder.push(part);
+        match folder.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{}: not a folder that `kepler build` made; move it away",
+                    folder.display()
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&folder).map_err(|e| failed(&folder, e))?;
+            }
+            Err(e) => return Err(failed(&folder, e)),
+        }
+    }
+    let path = folder.join(file);
+    for n in 0..1000 {
+        let new = folder.join(format!(".{file}.new.{n}"));
+        // `create_new` never opens through a link: a link at that name is a name taken.
+        let mut opened = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&new)
+        {
+            Ok(opened) => opened,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(failed(&new, e)),
+        };
+        let written = opened
+            .write_all(text)
+            .and_then(|()| std::fs::rename(&new, &path));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&new);
+            return Err(failed(&path, e));
+        }
+        return Ok(());
+    }
+    Err(format!(
+        "{}: no free name for a new file beside it",
+        path.display()
+    ))
 }
 
 /// Copies the project in `from` to `to`, without build folders, hidden files and `skip`.
 fn copy_data(from: &Path, to: &Path, skip: &Path) -> Result<(), String> {
     let skip = std::fs::canonicalize(skip).map_err(|e| format!("{}: {e}", skip.display()))?;
     let root = std::fs::canonicalize(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    if to.exists() {
-        std::fs::remove_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    }
     copy_all(&root, to, &skip, &root, &mut vec![root.clone()])
 }
 
@@ -736,6 +801,14 @@ mod tests {
         assert_eq!(executable(&messages, "moves"), None);
     }
 
+    /// Whether a folder of staged data is left in `out`.
+    fn staged_in(out: &Path) -> bool {
+        std::fs::read_dir(out)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(STAGED))
+    }
+
     /// A stand-in for cargo in `folder`: a shell script that runs `body`.
     #[cfg(unix)]
     fn fake_cargo(folder: &Path, body: &str) -> PathBuf {
@@ -768,12 +841,14 @@ mod tests {
             ),
         );
         assert_eq!(compile(&cargo, &out, "game").unwrap(), built);
-        std::fs::create_dir_all(out.join(STAGED)).unwrap();
-        let player = install(&out, "game", Some(&built)).unwrap().unwrap();
+        let staged = fresh_folder(&out, STAGED).unwrap();
+        let player = install(&out, "game", Some(&built), &staged)
+            .unwrap()
+            .unwrap();
         assert_eq!(player, out.join("game"));
         assert_eq!(std::fs::read_to_string(&player).unwrap(), "the player");
         assert!(out.join(DATA).is_dir());
-        assert!(!out.join(STAGED).exists());
+        assert!(!staged_in(&out));
 
         let said = compile(&fake_cargo(&scratch, "true"), &out, "game").unwrap_err();
         assert!(said.contains("named no program `game`"), "{said}");
@@ -813,7 +888,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&player).unwrap(), "the old player");
         assert!(out.join(DATA).join("old").exists());
         assert!(!out.join(DATA).join("new").exists());
-        assert!(!out.join(STAGED).exists());
+        assert!(!staged_in(&out));
 
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         assert!(!player.exists());
@@ -941,13 +1016,13 @@ mod tests {
             player.file_name().unwrap().as_encoded_bytes(),
         )
         .unwrap();
-        std::fs::create_dir_all(out.join(STAGED)).unwrap();
+        let staged = fresh_folder(&out, STAGED).unwrap();
 
-        let said = install(&out, "game", Some(&scratch.join("missing"))).unwrap_err();
+        let said = install(&out, "game", Some(&scratch.join("missing")), &staged).unwrap_err();
         assert!(said.contains("missing"), "{said}");
         assert_eq!(std::fs::read_to_string(&player).unwrap(), "the old player");
         assert!(out.join(DATA).join("old").exists());
-        assert!(!out.join(STAGED).exists());
+        assert!(!staged_in(&out));
         let names: Vec<_> = std::fs::read_dir(&out)
             .unwrap()
             .flatten()
@@ -974,8 +1049,8 @@ mod tests {
         std::fs::write(&built, "the new player").unwrap();
 
         // No staged data: moving it in fails once the earlier export is aside.
-        let said = install(&out, "beta", Some(&built)).unwrap_err();
-        assert!(said.contains(STAGED), "{said}");
+        let said = install(&out, "beta", Some(&built), &out.join(".stage.9")).unwrap_err();
+        assert!(said.contains(".stage.9"), "{said}");
         let read = |path: &str| std::fs::read_to_string(out.join(path)).unwrap();
         assert_eq!(read(&file), "the old player");
         assert_eq!(read(PLAYER), file);
@@ -1032,7 +1107,7 @@ mod tests {
         assert!(out.join("alpha").is_file());
         assert!(out.join("beta").is_dir());
         assert!(out.join(DATA).join("old").exists());
-        assert!(!out.join(STAGED).exists());
+        assert!(!staged_in(&out));
 
         rename("Beta", "License");
         let Err(Failure(_, said)) = compiled("license") else {
@@ -1117,6 +1192,80 @@ mod tests {
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
+    /// A folder of someone else at the name where a build once staged its data stays as it is,
+    /// and a rebuild leaves no staged data behind.
+    #[test]
+    fn a_rebuild_keeps_a_folder_at_the_old_staged_name() {
+        let project = neutral("old-stage");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        std::fs::create_dir_all(out.join("project.next")).unwrap();
+        std::fs::write(out.join("project.next/work"), "kept").unwrap();
+        std::fs::create_dir_all(out.join(".stage.0")).unwrap();
+        std::fs::write(out.join(".stage.0/work"), "kept").unwrap();
+
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        for kept in ["project.next/work", ".stage.0/work"] {
+            assert_eq!(
+                std::fs::read_to_string(out.join(kept)).unwrap(),
+                "kept",
+                "{kept}"
+            );
+        }
+        assert!(!out.join(".stage.1").exists());
+        assert!(!out.join(DATA).join("work").exists());
+        loaded(&out.join(DATA));
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// A rebuild replaces a link at a file of the crate instead of writing through it, and stops
+    /// at a link where a folder of the crate goes: a file outside the export is never written.
+    #[cfg(unix)]
+    #[test]
+    fn the_crate_is_never_written_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let project = neutral("write-links");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        let theirs = scratch.join("theirs");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("main.rs"), "outside").unwrap();
+
+        std::fs::remove_file(out.join("src/main.rs")).unwrap();
+        symlink(theirs.join("main.rs"), out.join("src/main.rs")).unwrap();
+        std::fs::remove_file(out.join("Cargo.lock")).unwrap();
+        symlink(theirs.join("lock"), out.join("Cargo.lock")).unwrap();
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        assert_eq!(
+            std::fs::read_to_string(theirs.join("main.rs")).unwrap(),
+            "outside"
+        );
+        assert!(!theirs.join("lock").exists());
+        assert!(!out.join("src/main.rs").is_symlink());
+        assert!(
+            std::fs::read_to_string(out.join("src/main.rs"))
+                .unwrap()
+                .contains("run_native")
+        );
+
+        std::fs::remove_dir_all(out.join("src")).unwrap();
+        symlink(&theirs, out.join("src")).unwrap();
+        let Err(Failure(code, said)) = no_compile(&project, &out) else {
+            panic!("wrote through a linked folder");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.contains("not a folder"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(theirs.join("main.rs")).unwrap(),
+            "outside"
+        );
+        let names: Vec<_> = std::fs::read_dir(&theirs).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
     /// A move that fails before the earlier record was moved aside leaves that record: the
     /// earlier player stays recorded as this build's.
     #[test]
@@ -1126,7 +1275,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
         let out = scratch.join("out");
         std::fs::create_dir_all(out.join(DATA)).unwrap();
-        std::fs::create_dir_all(out.join(STAGED)).unwrap();
+        let staged = fresh_folder(&out, STAGED).unwrap();
         let file = format!("alpha{}", std::env::consts::EXE_SUFFIX);
         std::fs::write(out.join(&file), "the old player").unwrap();
         std::fs::write(out.join(PLAYER), &file).unwrap();
@@ -1141,7 +1290,7 @@ mod tests {
                 std::fs::rename(from, to)
             }
         };
-        let said = install_with(&out, "alpha", Some(&built), &mut locked).unwrap_err();
+        let said = install_with(&out, "alpha", Some(&built), &staged, &mut locked).unwrap_err();
         assert!(said.contains("locked"), "{said}");
         let read = |path: &str| std::fs::read_to_string(out.join(path)).unwrap();
         assert_eq!(read(&file), "the old player");
