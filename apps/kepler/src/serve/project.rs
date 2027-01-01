@@ -88,9 +88,6 @@ impl Rules<Actions> for Seating {
 
 pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
     let failed = |why: String| Failure(FAILED, why);
-    if options.hub.is_some() {
-        return Err(wrong("--hub doesn't host a project's run yet"));
-    }
     if let Some(out) = &options.out {
         may_replace(out)?;
     }
@@ -109,7 +106,7 @@ pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
         seating.clone(),
     )
     .map_err(|e| failed(e.to_string()))?;
-    let mut listener = listen(options, &project.project().name, Some(folder))?;
+    let mut listener = listen(options, &project.project().name, folder)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
@@ -128,11 +125,7 @@ pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
                 let seed = SEED ^ u64::from(player.0);
                 let clock = Box::new(move || micros(start.elapsed()));
                 let connection = Lagged::new(connection, options.lag, seed, clock);
-                seats.push(Seat {
-                    player,
-                    connection,
-                    refused: None,
-                });
+                seats.push(Seat { player, connection });
             }
             pump(&mut seats, micros(start.elapsed()));
             if Instant::now() >= due {

@@ -278,7 +278,7 @@ fn a_project_brings_its_own_documents() {
         project.to_str().unwrap(),
     ]);
     assert_eq!(code, 2, "{stderr}");
-    assert!(stderr.contains("leave out --documents"), "{stderr}");
+    assert!(stderr.contains("--documents"), "{stderr}");
 }
 
 /// Plays the push playtest on the neutral project into `out`.

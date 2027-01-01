@@ -26,7 +26,7 @@ use kepler_protocol::{
 };
 use serde_json::{Value, json};
 
-const FIREBALL: &str = "abilities/fireball.json";
+const SPARK: &str = "abilities/spark.json";
 const FROST: &str = "abilities/frost.json";
 
 struct Project {
@@ -48,10 +48,7 @@ impl Project {
         let config = json!({ "members": [member("ada"), member("mia")] });
         let project = Self { root };
         project.write(".kepler/hub.json", &config.to_string());
-        project.write(
-            FIREBALL,
-            r#"{ "damage": 10, "name": "Fireball", "fast": false }"#,
-        );
+        project.write(SPARK, r#"{ "damage": 10, "name": "Spark", "fast": false }"#);
         project.write(FROST, r#"{ "damage": 5 }"#);
         let Ok(Found::Here(server)) = Server::start(&project.root, Limits::default(), None) else {
             panic!("another hub runs")
@@ -76,7 +73,7 @@ impl Project {
             version: VERSION,
             agent: AgentId("ada".into()),
             role: Role::Author,
-            goal: text("tune the fireball"),
+            goal: text("tune the spark"),
         };
         let Ok((Ok(Reply::Opened { session }), _)) = client.call(None, open) else {
             panic!("ada can't open a session")
@@ -185,13 +182,13 @@ fn the_sessions_say_who_works_on_what() {
         what: vec![Pattern::parse("abilities/**").unwrap()]
             .try_into()
             .unwrap(),
-        why: text("the fireball is too weak"),
+        why: text("the spark is too weak"),
         exclusive: false,
     }) else {
         panic!()
     };
     let Reply::TaskAdded { task } = ada.call(Request::AddTask {
-        title: text("make the fireball hurt"),
+        title: text("make the spark hurt"),
         done_when: text("it does 20 damage"),
     }) else {
         panic!()
@@ -200,7 +197,7 @@ fn the_sessions_say_who_works_on_what() {
         task: task.clone(),
         state: TaskState::Taken(AgentId("ada".into())),
     });
-    ada.set(&format!("{FIREBALL}#/damage"), json!(20), "too weak");
+    ada.set(&format!("{SPARK}#/damage"), json!(20), "too weak");
     pump(&mut desk, &mut link);
 
     let seats: Vec<_> = desk.sessions.seats().collect();
@@ -208,13 +205,13 @@ fn the_sessions_say_who_works_on_what() {
     assert_eq!(names, ["ada", "mia"]);
     let ada_seat = seats[0].1;
     assert_eq!(ada_seat.role, Role::Author);
-    assert_eq!(ada_seat.goal, "tune the fireball");
+    assert_eq!(ada_seat.goal, "tune the spark");
     assert_eq!(ada_seat.claims.len(), 1);
     assert_eq!(
         ada_seat.tasks,
-        [(task.clone(), "make the fireball hurt".into())]
+        [(task.clone(), "make the spark hurt".into())]
     );
-    assert_eq!(ada_seat.changed, [path(&format!("{FIREBALL}#/damage"))]);
+    assert_eq!(ada_seat.changed, [path(&format!("{SPARK}#/damage"))]);
 
     ada.call(Request::UpdateTask {
         task,
@@ -238,18 +235,18 @@ fn the_news_links_to_what_it_is_about() {
     let mut link = project.editor();
     let mut desk = Desk::new();
     let mut ada = project.agent();
-    let revision = ada.set(&format!("{FIREBALL}#/damage"), json!(20), "too weak");
+    let revision = ada.set(&format!("{SPARK}#/damage"), json!(20), "too weak");
     ada.call(Request::Say {
         to: Recipient::Role(Role::Author),
         thread: None,
         text: text("look at the damage"),
         links: vec![Evidence::Value {
-            path: path(&format!("{FIREBALL}#/damage")),
+            path: path(&format!("{SPARK}#/damage")),
             revision,
         }],
     });
     // After the link's revision, so that following it shows the value as it was.
-    ada.set(&format!("{FIREBALL}#/damage"), json!(25), "still weak");
+    ada.set(&format!("{SPARK}#/damage"), json!(25), "still weak");
     pump(&mut desk, &mut link);
 
     let lines: Vec<_> = desk.news.lines().cloned().collect();
@@ -260,7 +257,7 @@ fn the_news_links_to_what_it_is_about() {
         .iter()
         .find(|l| l.quote.as_deref() == Some("too weak"));
     let merged = merged.unwrap();
-    assert_eq!(merged.targets, [Target::Document(document(FIREBALL))]);
+    assert_eq!(merged.targets, [Target::Document(document(SPARK))]);
 
     // A merged document opens in the inspector.
     desk.go(&merged.targets[0]);
@@ -269,17 +266,13 @@ fn the_news_links_to_what_it_is_about() {
 
     // A value opens as it was then.
     let target = said.targets[0].clone();
-    assert_eq!(target.label(), format!("{FIREBALL}#/damage@{}", revision.0));
+    assert_eq!(target.label(), format!("{SPARK}#/damage@{}", revision.0));
     desk.go(&target);
     pump(&mut desk, &mut link);
     let followed = desk.inspector.followed.clone().unwrap();
     assert_eq!(
         followed,
-        (
-            path(&format!("{FIREBALL}#/damage")),
-            revision,
-            Some(json!(20))
-        )
+        (path(&format!("{SPARK}#/damage")), revision, Some(json!(20)))
     );
     link.close();
 }
@@ -292,7 +285,7 @@ fn a_replay_link_goes_to_its_tick() {
         role: Role::Author,
     });
     let played = Event::Played {
-        scene: "arena".into(),
+        scene: "yard".into(),
         document: Some(path("playtests/burn.json").into()),
         script: ContentHash([1; 32]),
         content: ContentHash([2; 32]),
@@ -320,7 +313,7 @@ fn a_replay_link_goes_to_its_tick() {
     desk.hear(Heard::Entries(vec![entry]));
     let line = desk.news.lines().next().unwrap().clone();
     assert!(line.bad);
-    assert_eq!(line.what, "playtest on arena failed at tick 42, step 2");
+    assert_eq!(line.what, "playtest on yard failed at tick 42, step 2");
     assert_eq!(line.quote.as_deref(), Some("hp was 80"));
     let replay = Target::Replay {
         replay: ReplayId("r1".into()),
@@ -369,8 +362,8 @@ fn a_conflict_in_the_news_links_to_each_document_once() {
             base: Revision(1),
             revision: Revision(3),
             clashes: vec![
-                clash("abilities/fireball.json#/damage", ChangedBy::Outside),
-                clash("abilities/fireball.json#/name", ChangedBy::Outside),
+                clash("abilities/spark.json#/damage", ChangedBy::Outside),
+                clash("abilities/spark.json#/name", ChangedBy::Outside),
                 clash("abilities/frost.json", ChangedBy::Outside),
             ],
         })
@@ -385,7 +378,7 @@ fn a_conflict_in_the_news_links_to_each_document_once() {
     assert_eq!(
         line.targets,
         [
-            Target::Document(document(FIREBALL)),
+            Target::Document(document(SPARK)),
             Target::Document(document(FROST))
         ]
     );
@@ -399,7 +392,7 @@ fn a_conflict_in_the_news_links_to_each_document_once() {
 fn a_playtest_without_a_result_is_bad_news() {
     let unfinished = |why| {
         let line = news_line(Event::Unfinished {
-            scene: "arena".into(),
+            scene: "yard".into(),
             document: Some(path("playtests/burn.json").into()),
             script: ContentHash([1; 32]),
             content: ContentHash([2; 32]),
@@ -417,17 +410,17 @@ fn a_playtest_without_a_result_is_bad_news() {
     };
     assert_eq!(
         unfinished(NoResult::Crashed),
-        ("playtest on arena crashed".into(), None)
+        ("playtest on yard crashed".into(), None)
     );
     assert_eq!(
         unfinished(NoResult::TimedOut { seconds: 30 }),
-        ("playtest on arena took longer than 30 seconds".into(), None)
+        ("playtest on yard took longer than 30 seconds".into(), None)
     );
     // The problem quotes the documents, so it isn't part of the editor's own words.
     assert_eq!(
         unfinished(no_game()),
         (
-            "playtest on arena found no game in the documents".into(),
+            "playtest on yard found no game in the documents".into(),
             Some("no scene".into())
         )
     );
@@ -438,7 +431,7 @@ fn no_game() -> NoResult {
         untrusted_text: text.into(),
     };
     NoResult::Unplayable {
-        problems: vec![problem("no scene"), problem("no hero")],
+        problems: vec![problem("no scene"), problem("no player")],
     }
 }
 
@@ -475,14 +468,14 @@ fn a_change_in_the_inspector_is_an_edit_of_the_hub() {
     let mut link = project.editor();
     let mut desk = Desk::new();
     pump(&mut desk, &mut link);
-    assert!(desk.inspector.documents.contains(&path(FIREBALL)));
-    desk.open(document(FIREBALL));
+    assert!(desk.inspector.documents.contains(&path(SPARK)));
+    desk.open(document(SPARK));
     pump(&mut desk, &mut link);
     let seen = desk.inspector.open.as_ref().unwrap().revision;
 
     assert!(desk.change("/damage", json!(20)));
     let asks = desk.take_asks();
-    let damage = path(&format!("{FIREBALL}#/damage"));
+    let damage = path(&format!("{SPARK}#/damage"));
     let Ask::Edit(edit) = &asks[0] else {
         panic!("{asks:?}")
     };
@@ -493,7 +486,7 @@ fn a_change_in_the_inspector_is_an_edit_of_the_hub() {
         [&set(&damage.to_string(), json!(20))]
     );
     // Nothing on disk changes before the hub applies it.
-    let before = fs::read_to_string(project.root.join(FIREBALL)).unwrap();
+    let before = fs::read_to_string(project.root.join(SPARK)).unwrap();
     assert!(before.contains("10"));
 
     for ask in asks {
@@ -521,19 +514,19 @@ fn a_conflict_comes_back_as_it_does_for_an_agent() {
     let project = Project::new();
     let mut link = project.editor();
     let mut desk = Desk::new();
-    desk.open(document(FIREBALL));
+    desk.open(document(SPARK));
     pump(&mut desk, &mut link);
 
     // Ada changes it after the person looked, and before they change it.
     let mut ada = project.agent();
-    ada.set(&format!("{FIREBALL}#/damage"), json!(30), "much too weak");
+    ada.set(&format!("{SPARK}#/damage"), json!(30), "much too weak");
     assert!(desk.change("/damage", json!(20)));
     pump(&mut desk, &mut link);
 
     let Some(inspector::Result::Conflict(conflicts)) = desk.inspector.last.clone() else {
         panic!("{:?}", desk.inspector.last)
     };
-    assert_eq!(conflicts[0].path, path(&format!("{FIREBALL}#/damage")));
+    assert_eq!(conflicts[0].path, path(&format!("{SPARK}#/damage")));
     assert_eq!(conflicts[0].now, Some(json!(30)));
     let ChangedBy::Agent { agent, why } = &conflicts[0].by else {
         panic!()
@@ -558,7 +551,7 @@ fn a_value_changed_while_somebody_types_it_is_a_conflict() {
     let project = Project::new();
     let mut link = project.editor();
     let mut desk = Desk::new();
-    desk.open(document(FIREBALL));
+    desk.open(document(SPARK));
     pump(&mut desk, &mut link);
     let seen = desk.inspector.open.as_ref().unwrap().revision;
     assert!(desk.start_typing("/damage"));
@@ -567,7 +560,7 @@ fn a_value_changed_while_somebody_types_it_is_a_conflict() {
     // Ada changes it while the person types, and the inspector shows her value.
     project
         .agent()
-        .set(&format!("{FIREBALL}#/damage"), json!(30), "much too weak");
+        .set(&format!("{SPARK}#/damage"), json!(30), "much too weak");
     news(&mut desk, &mut link);
     assert_eq!(value(&desk, "/damage"), Some(json!(30)));
 
@@ -598,21 +591,21 @@ fn a_late_read_of_the_last_document_is_dropped() {
     let project = Project::new();
     let mut link = project.editor();
     let mut desk = Desk::new();
-    desk.open(document(FIREBALL));
+    desk.open(document(SPARK));
     pump(&mut desk, &mut link);
 
-    // A read of the fireball that comes before the frost's, and one that comes after.
+    // A read of the spark that comes before the frost's, and one that comes after.
     desk.open(document(FROST));
-    desk.hear(link.answer(Ask::Read(document(FIREBALL))));
-    assert_eq!(value(&desk, "/name"), Some(json!("Fireball")));
+    desk.hear(link.answer(Ask::Read(document(SPARK))));
+    assert_eq!(value(&desk, "/name"), Some(json!("Spark")));
     pump(&mut desk, &mut link);
-    desk.hear(link.answer(Ask::Read(document(FIREBALL))));
+    desk.hear(link.answer(Ask::Read(document(SPARK))));
     let open = desk.inspector.open.as_ref().unwrap();
     assert_eq!(open.document, document(FROST));
     assert_eq!(value(&desk, "/damage"), Some(json!(5)));
 
     // News of the old document asks nothing while the new one is on its way.
-    desk.open(document(FIREBALL));
+    desk.open(document(SPARK));
     desk.take_asks();
     project
         .agent()
@@ -627,15 +620,15 @@ fn news_of_the_open_document_reads_it_again() {
     let project = Project::new();
     let mut link = project.editor();
     let mut desk = Desk::new();
-    desk.open(document(FIREBALL));
+    desk.open(document(SPARK));
     pump(&mut desk, &mut link);
     project.agent().set(
-        &format!("{FIREBALL}#/name"),
-        json!("Big fireball"),
+        &format!("{SPARK}#/name"),
+        json!("Big spark"),
         "a better name",
     );
     news(&mut desk, &mut link);
-    assert_eq!(value(&desk, "/name"), Some(json!("Big fireball")));
+    assert_eq!(value(&desk, "/name"), Some(json!("Big spark")));
     link.close();
 }
 
@@ -644,11 +637,11 @@ fn a_refusal_is_shown() {
     let project = Project::new();
     let mut link = project.editor();
     let mut desk = Desk::new();
-    desk.open(document(FIREBALL));
+    desk.open(document(SPARK));
     pump(&mut desk, &mut link);
     // A revision that the hub hasn't reached.
     let link_ahead = Evidence::Value {
-        path: path(&format!("{FIREBALL}#/damage")),
+        path: path(&format!("{SPARK}#/damage")),
         revision: Revision(999),
     };
     desk.hear(link.answer(Ask::Follow(link_ahead)));
@@ -715,9 +708,9 @@ fn the_panel_shows_sessions_news_and_values() {
         why: text("mine"),
         exclusive: false,
     });
-    desk.open(document(FIREBALL));
+    desk.open(document(SPARK));
     pump(&mut desk, &mut link);
-    ada.set(&format!("{FIREBALL}#/damage"), json!(30), "much too weak");
+    ada.set(&format!("{SPARK}#/damage"), json!(30), "much too weak");
     desk.change("/damage", json!(20));
     pump(&mut desk, &mut link);
     assert!(desk.start_typing("/name"));

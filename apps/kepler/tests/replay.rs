@@ -275,11 +275,11 @@ fn help_and_wrong_arguments() {
         ),
         (
             &["play", "--script", &missing, "--game", "chess"],
-            "this program doesn't know the game `chess`, only `scene`, `arena` and `kepler-runtime`",
+            "this program doesn't know the game `chess`, only `scene` and `kepler-runtime`",
         ),
         (
             &["play", "--script", &missing, "--documents", "."],
-            "a scene has no --documents",
+            "invalid option '--documents'",
         ),
         (&["replay", "diff", "a"], "say which two replays to compare"),
         (&["play", "--script", &missing], &missing),
