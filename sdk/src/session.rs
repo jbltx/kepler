@@ -16,17 +16,26 @@ pub const RESETS: Access = resource("session.resets");
 /// The longest label of an outcome, in bytes.
 pub const MAX_LABEL: usize = 64;
 
+/// The label no outcome may have: a HUD gives the flag `session.outcome.mine` only to the players
+/// an outcome is for, so a label can't name it for everyone.
+pub const MINE: &str = "mine";
+
+/// The most resets a session counts. Each count up to it is exact in an `f64`, and so is the next.
+pub const MAX_RESETS: u64 = (1 << 53) - 1;
+
 impl Tick<'_> {
     /// Sets the outcome, such as `won`, for these players. No players means all of them. It stays
     /// until a system sets another or clears it, also through a reset.
     ///
     /// # Panics
-    /// If the label is empty or longer than [`MAX_LABEL`]: the call fails and changes nothing.
+    /// If the label is empty, longer than [`MAX_LABEL`] or [`MINE`]: the call fails and changes
+    /// nothing.
     pub fn set_outcome(&mut self, label: &str, players: &[u32]) {
         assert!(
             !label.is_empty() && label.len() <= MAX_LABEL,
             "an outcome's label has 1 to {MAX_LABEL} bytes"
         );
+        assert!(label != MINE, "an outcome's label can't be {MINE}");
         let mut value = Vec::with_capacity(1 + players.len() + label.len());
         value.push(f64::from(u32::try_from(players.len()).unwrap_or(u32::MAX)));
         value.extend(players.iter().map(|p| f64::from(*p)));
@@ -46,9 +55,15 @@ impl Tick<'_> {
     }
 
     /// Says that the world started again. The system puts the world back itself: this counts it.
+    ///
+    /// # Panics
+    /// After [`MAX_RESETS`] resets: the call fails and changes nothing.
     pub fn reset(&mut self) {
         let resets = self.resets();
-        // Exact up to 2^53 resets.
+        assert!(
+            resets < MAX_RESETS,
+            "a session counts {MAX_RESETS} resets at most"
+        );
         self.set_resource(RESETS.name(), &[(resets + 1) as f64]);
     }
 
@@ -56,7 +71,7 @@ impl Tick<'_> {
     #[must_use]
     pub fn resets(&self) -> u64 {
         let value = self.resource(RESETS.name());
-        // Only `reset` writes it, with a whole number.
+        // The runtime keeps it a whole number up to `MAX_RESETS`.
         value.first().map_or(0, |count| *count as u64)
     }
 }
@@ -82,7 +97,8 @@ pub fn decode(value: &[f64]) -> Option<(String, Vec<u32>)> {
     if bytes.len() > MAX_LABEL {
         return None;
     }
-    Some((String::from_utf8(bytes).ok()?, players))
+    let label = String::from_utf8(bytes).ok()?;
+    (label != MINE).then_some((label, players))
 }
 
 #[cfg(test)]
@@ -108,6 +124,10 @@ mod tests {
             vec![0.0, 255.0],
             vec![1.0, f64::NAN, 104.0],
             vec![0.0; 66],
+            [1.0, 0.0]
+                .into_iter()
+                .chain("mine".bytes().map(f64::from))
+                .collect(),
         ] {
             assert_eq!(decode(&junk), None, "{junk:?}");
         }

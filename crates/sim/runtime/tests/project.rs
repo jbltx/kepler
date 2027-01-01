@@ -461,6 +461,43 @@ mod systems {
         }
     }
 
+    /// An outcome whose label would give every viewer the flag `mine`.
+    pub struct Mine;
+    impl System for Mine {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[kepler_sdk::session::OUTCOME];
+        fn run(tick: &mut Tick) {
+            let label = "mine".bytes().map(f64::from);
+            let value: Vec<f64> = [1.0, 0.0].into_iter().chain(label).collect();
+            tick.set_resource("session.outcome", &value);
+        }
+    }
+
+    /// A count of resets that the next reset can't add one to.
+    pub struct Huge;
+    impl System for Huge {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[kepler_sdk::session::RESETS];
+        fn run(tick: &mut Tick) {
+            tick.set_resource("session.resets", &[9_007_199_254_740_992.0]);
+        }
+    }
+
+    /// The last count of resets, then one reset more.
+    pub struct Last;
+    impl System for Last {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[kepler_sdk::session::RESETS];
+        fn run(tick: &mut Tick) {
+            if tick.resets() == 0 {
+                let last = kepler_sdk::session::MAX_RESETS as f64;
+                tick.set_resource("session.resets", &[last]);
+            } else {
+                tick.reset();
+            }
+        }
+    }
+
     pub struct Score;
     impl System for Score {
         const READS: &'static [Access] = &[component("session.outcome")];
@@ -486,6 +523,9 @@ mod systems {
         system "Cheat" = Cheat;
         system "Blank" = Blank;
         system "Score" = Score;
+        system "Mine" = Mine;
+        system "Huge" = Huge;
+        system "Last" = Last;
     }
 }
 
@@ -569,6 +609,38 @@ fn a_wrong_session_changes_nothing_and_names_its_system() {
         with_systems(&["Score"]).err(),
         Some(Error::NotAResource("session.outcome".into()))
     );
+}
+
+#[test]
+fn an_outcome_cant_be_labelled_mine() {
+    let mut runtime = with_systems(&["Mine"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.session(), Session::default());
+    assert!(runtime.session().flags(Some(1)).is_empty());
+    assert_eq!(runtime.take_failures().len(), 1);
+}
+
+#[test]
+fn resets_count_only_as_far_as_each_is_exact() {
+    let mut runtime = with_systems(&["Huge"]).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.session().resets, 0);
+    assert_eq!(
+        runtime.take_failures(),
+        ["tick 0: system Huge: session.resets isn't a count: [9007199254740992.0]"]
+    );
+    let mut runtime = with_systems(&["Last"]).unwrap();
+    runtime.tick().unwrap();
+    let last = kepler_sdk::session::MAX_RESETS;
+    assert_eq!(runtime.session().resets, last);
+    assert!(runtime.take_failures().is_empty());
+    runtime.tick().unwrap();
+    assert_eq!(
+        runtime.session().resets,
+        last,
+        "the reset past the last fails"
+    );
+    assert_eq!(runtime.take_failures().len(), 1);
 }
 
 #[test]

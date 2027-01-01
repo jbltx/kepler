@@ -40,7 +40,7 @@ impl Session {
     /// The numbers, by their names in [`Session::NUMBERS`].
     #[must_use]
     pub fn numbers(&self) -> Vec<(&'static str, f64)> {
-        // Exact up to 2^53 resets.
+        // Exact: the count is at most `MAX_RESETS`.
         vec![(RESETS, self.resets as f64)]
     }
 
@@ -53,7 +53,7 @@ impl Session {
         };
         let mut flags = vec![OUTCOME.to_owned(), format!("{OUTCOME}.{}", outcome.label)];
         if viewer.is_some_and(|player| outcome.is_for(player)) {
-            flags.push(format!("{OUTCOME}.mine"));
+            flags.push(format!("{OUTCOME}.{}", kepler_sdk::session::MINE));
         }
         flags
     }
@@ -73,7 +73,13 @@ pub(crate) fn check(name: &str, value: &[f64]) -> Result<(), String> {
         }
         RESETS => match value {
             [] => Ok(()),
-            [count] if *count >= 0.0 && count.fract() == 0.0 => Ok(()),
+            [count]
+                if *count >= 0.0
+                    && count.fract() == 0.0
+                    && *count <= kepler_sdk::session::MAX_RESETS as f64 =>
+            {
+                Ok(())
+            }
             _ => Err(format!("{RESETS} isn't a count: {value:?}")),
         },
         _ => Ok(()),
