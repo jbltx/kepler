@@ -195,6 +195,8 @@ impl Controls<Played> for Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::join::Server;
+    use crate::player::Player;
     use crate::project::{ProjectShow, Scripts};
     use crate::show::Show;
     use kepler_content::Format;
@@ -319,6 +321,48 @@ bindings:
             drive.actions().values.is_empty(),
             "a role the project lacks sends nothing"
         );
+    }
+
+    /// A server of a project that gave a seat, or none yet.
+    struct Seated(Option<(u32, String)>);
+
+    impl crate::join::Server<Actions> for Seated {
+        fn send(&mut self, _: Vec<Actions>, _: Option<u64>) -> Option<u64> {
+            None
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn seat(&self) -> Option<(u32, String)> {
+            self.0.clone()
+        }
+    }
+
+    /// The window hands the keys the seat that the server gave, and none before it came.
+    #[test]
+    fn the_keys_take_the_seat_of_the_server() {
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut seated = None;
+        let waiting = Player::joined(show(project.clone()), Box::new(Seated(None)));
+        crate::window::seat(&waiting, &mut drive, &mut seated);
+        assert_eq!((drive.actions().player, seated.clone()), (0, None));
+        let player = Player::joined(show(project), Box::new(Seated(Some((1, "pilot".into())))));
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(seated, Some((1, "pilot".into())));
+        assert_eq!(drive.key("Key.K", true)[0].player, 1);
+        // The same seat again changes nothing: K stays down.
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(drive.held()[0].player, 1);
+        let mut server = Seated(None);
+        assert_eq!(server.send(vec![], None), None);
+        assert!(server.newest().is_none() && server.over().is_none());
     }
 
     /// The project's camera turns by the action that its control names, with the key bound to it,
