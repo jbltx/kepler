@@ -463,3 +463,179 @@ fn block_code_that_is_no_module_fails() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("the code of the block `spin`"), "{stderr}");
 }
+
+/// A script crate in `blocks/spin/systems/<name>` of `root`, with `lib` as its `lib.rs`. Its
+/// `Cargo.toml`, relative to `root`.
+fn script_crate(root: &Path, name: &str, lib: &str) -> String {
+    let relative = format!("blocks/spin/systems/{name}/Cargo.toml");
+    let manifest = root.join(&relative);
+    let crate_folder = manifest.parent().unwrap();
+    fs::create_dir_all(crate_folder.join("src")).unwrap();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk");
+    let sdk = fs::canonicalize(sdk).unwrap();
+    // Its own workspace: it is no member of the engine's.
+    let text = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [workspace]\n\n[dependencies]\nkepler-sdk = {{ path = {:?} }}\n",
+        sdk.to_str().unwrap()
+    );
+    fs::write(&manifest, text).unwrap();
+    fs::write(crate_folder.join("src/lib.rs"), lib).unwrap();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["generate-lockfile", "--offline", "--manifest-path"])
+        .arg(&manifest)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    relative
+}
+
+/// Points the code of the block `spin` of `root` at `code`.
+fn set_code(root: &Path, code: &str) {
+    let toml = root.join("project.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    for line in &mut lines {
+        if line.starts_with("code = \"blocks/spin/") {
+            *line = format!("code = \"{code}\"");
+        }
+    }
+    fs::write(&toml, lines.join("\n") + "\n").unwrap();
+}
+
+/// A copy of the neutral project with one block whose code is a script crate, with its system
+/// `Spin` in `lib.rs`.
+fn with_source(folder: &Folder, lib: &str) -> String {
+    let project = with_block(folder, b"");
+    let root = Path::new(&project);
+    let code = script_crate(root, "spin", lib);
+    set_code(root, &code);
+    project
+}
+
+const SPIN: &str = "#![no_std]\n\
+    use kepler_sdk::{Access, System, Tick, resource};\n\
+    struct Spin;\n\
+    impl System for Spin {\n\
+        const READS: &'static [Access] = &[];\n\
+        const WRITES: &'static [Access] = &[resource(\"spin.turns\")];\n\
+        fn run(tick: &mut Tick) {\n\
+            let turns = tick.resource(\"spin.turns\").first().copied().unwrap_or(0.0);\n\
+            tick.set_resource(\"spin.turns\", &[turns + 1.0]);\n\
+        }\n\
+    }\n\
+    kepler_sdk::script! { system \"Spin\" = Spin; }\n";
+
+/// Dates every file under `path` long ago, older than any module cooked in a test. Only files:
+/// Windows refuses to open a folder as a `File`.
+fn age(path: &Path) {
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    if path.is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            age(&entry.unwrap().path());
+        }
+    } else {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+    }
+}
+
+/// `kepler` with `cache` as its cache folder, so that a test cooks in a folder of its own.
+fn kepler_cached(cache: &str, args: &[&str]) -> (i32, String, String) {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(args)
+        .env("KEPLER_CACHE", cache)
+        .output()
+        .unwrap();
+    (
+        status.code().unwrap(),
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}
+
+/// A relative cache folder, with `play` run from the project's folder, would be a folder that the
+/// project brings, or a link in its place: `play` refuses it and cooks nothing.
+#[test]
+fn a_relative_cache_folder_is_refused() {
+    let folder = Folder::new();
+    let project = with_source(&folder, SPIN);
+    let root = Path::new(&project);
+    let script = folder.write("push.json", &playtest("Push"));
+    let Output { status, stderr, .. } = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["play", ".", "--script", &script])
+        .current_dir(root)
+        .env("KEPLER_CACHE", ".kepler")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("absolute path"), "{stderr}");
+    assert!(!root.join(".kepler").exists());
+}
+
+/// The modules that the CLI cooked into the cache folder `cache`.
+fn cooked_modules(cache: &Path) -> Vec<PathBuf> {
+    let mut modules = Vec::new();
+    for project in fs::read_dir(cache.join("cooked")).unwrap() {
+        for module in fs::read_dir(project.unwrap().path().join("store")).unwrap() {
+            modules.push(module.unwrap().path());
+        }
+    }
+    modules
+}
+
+/// A block's code may be the `Cargo.toml` of its script crate: `play` cooks it in the user's cache,
+/// never in a folder that the project brings. What runs is always the crate as it is now, whatever
+/// the dates of its files.
+#[test]
+fn a_block_of_source_is_cooked_as_it_is() {
+    let folder = Folder::new();
+    let project = with_source(&folder, SPIN);
+    let root = Path::new(&project);
+    let cache = folder.path("cache");
+    let script = folder.write("push.json", &playtest("Push"));
+    // A project that brings a link as the old build folder, to a folder outside it.
+    let outside = folder.0.join("outside");
+    let stage = outside.join("kepler-cook/stage");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("keep"), "mine").unwrap();
+    fs::create_dir_all(root.join(".kepler/cooked")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, root.join(".kepler/cooked/build")).unwrap();
+    let (code, _, stderr) = kepler_cached(&cache, &["play", &project, "--script", &script]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(fs::read_to_string(stage.join("keep")).unwrap(), "mine");
+    let modules = cooked_modules(Path::new(&cache));
+    assert_eq!(modules.len(), 1, "{modules:?}");
+
+    // Another crate for the same block, with older files: it runs, and offers no `Spin`.
+    let turn = script_crate(
+        root,
+        "turn",
+        &SPIN.replace("system \"Spin\"", "system \"Turn\""),
+    );
+    age(&root.join("blocks/spin/systems/turn"));
+    set_code(root, &turn);
+    let (code, _, stderr) = kepler_cached(&cache, &["play", &project, "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("can't start"), "{stderr}");
+
+    // Back to the first crate, with a change that doesn't build and an old date.
+    set_code(root, "blocks/spin/systems/spin/Cargo.toml");
+    let lib = root.join("blocks/spin/systems/spin/src/lib.rs");
+    fs::write(&lib, SPIN.replace("turns + 1.0", "turns + ")).unwrap();
+    age(&root.join("blocks/spin/systems/spin"));
+    let (code, _, stderr) = kepler_cached(&cache, &["play", &project, "--script", &script]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("the block `spin` doesn't cook"), "{stderr}");
+}

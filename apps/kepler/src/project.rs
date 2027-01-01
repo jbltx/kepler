@@ -3,11 +3,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
 
 use kepler_content::Kind;
+use kepler_cook::{Cook, Store};
 use kepler_project::Project;
 use kepler_protocol::{InputValue, playtest};
 use kepler_replay::{Game, Header, Recorder, why::Explain};
@@ -21,6 +23,60 @@ use crate::play::{self, Failure, Line, Played, read_json, wrong};
 
 /// Of a script that names no seed.
 const SEED: u64 = 7;
+
+/// Names the folder where the CLI cooks, instead of the user's cache folder.
+const CACHE: &str = "KEPLER_CACHE";
+
+/// The folder where the CLI cooks the script crates of the project at `project`. The engine owns
+/// it, never the project: cook empties part of its build folder, so a project that brought its own,
+/// or a link in its place, could have a folder outside it deleted. It is in the user's cache, one
+/// per project, named by the hash of the project's full path.
+fn cook_folder(project: &Path) -> Result<PathBuf, Failure> {
+    let cache = cache_folder(|name| std::env::var_os(name), cfg!(windows)).map_err(wrong)?;
+    let project =
+        fs::canonicalize(project).map_err(|e| wrong(format!("{}: {e}", project.display())))?;
+    let name = xxh3_64(project.as_os_str().as_encoded_bytes());
+    Ok(cache.join("cooked").join(format!("{name:016x}")))
+}
+
+/// The folder that `KEPLER_CACHE` names, else `kepler` in the user's cache folder, as each system
+/// names it, with `var` to read the environment. Never a shared folder such as the temporary one,
+/// where another user could have put a link, and never a relative path: run from the project's
+/// folder, that would be a folder the project brings.
+fn cache_folder(var: impl Fn(&str) -> Option<OsString>, windows: bool) -> Result<PathBuf, String> {
+    let var = |name| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(folder) = var(CACHE) {
+        if folder.is_absolute() {
+            return Ok(folder);
+        }
+        return Err(format!(
+            "`{CACHE}` is `{}`: it must be an absolute path",
+            folder.display()
+        ));
+    }
+    // A relative one is ignored, as the XDG spec asks.
+    let var = |name| var(name).filter(|folder| folder.is_absolute());
+    let user = if windows {
+        var("LOCALAPPDATA")
+    } else {
+        var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|home| home.join(".cache")))
+    };
+    user.map(|folder| folder.join("kepler"))
+        .ok_or_else(|| format!("no cache folder to cook in: set `{CACHE}` to an absolute path"))
+}
+
+/// The module of the script crate of `manifest`, built by `kepler-cook` in `folder`. It cooks on
+/// each read and keeps no module of its own: what the wasm depends on, such as `kepler-sdk`, the
+/// lockfile and the toolchain, lies partly outside the crate, and only Cargo knows all of it. Cargo's
+/// build folder in `folder` makes a cook of an unchanged crate quick. The bytes come from cook's
+/// store, which names a file by its hash and writes it whole before it shows up.
+fn cooked(manifest: &Path, folder: &Path, block: &str) -> Result<Vec<u8>, Failure> {
+    let failed =
+        |e: &dyn std::fmt::Display| wrong(format!("the block `{block}` doesn't cook: {e}"));
+    let cook = Cook::new(folder.join("build"), Store::new(folder.join("store")));
+    let done = cook.cook(manifest).map_err(|e| failed(&e))?;
+    fs::read(&done.path).map_err(|e| failed(&e))
+}
 
 /// A project folder with the compiled code of its blocks, ready to start many times.
 pub struct Folder {
@@ -99,7 +155,11 @@ impl Start for Folder {
                     return Err(wrong(why));
                 }
             };
-            let bytes = fs::read(&file).map_err(|e| wrong(format!("{}: {e}", file.display())))?;
+            let bytes = if file.file_name().is_some_and(|name| name == "Cargo.toml") {
+                cooked(&file, &cook_folder(path)?, &block.name)?
+            } else {
+                fs::read(&file).map_err(|e| wrong(format!("{}: {e}", file.display())))?
+            };
             let hash = xxh3_64(&bytes);
             code.insert(block.name.clone(), (bytes, hash));
         }
@@ -291,4 +351,76 @@ fn ticks_at(time: Time, from: u64, half: Time) -> u64 {
         tick += 1;
     }
     tick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `name` in a folder that is absolute on this system.
+    fn at(name: &str) -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(name)
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn cache(vars: &[(&str, &str)], windows: bool) -> Result<PathBuf, String> {
+        let var = |name: &str| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| OsString::from(v))
+        };
+        cache_folder(var, windows)
+    }
+
+    #[test]
+    fn the_cache_folder_is_the_users_own() {
+        let (k, x, h, l) = (at("k"), at("x"), at("h"), at("l"));
+        let all = [
+            ("KEPLER_CACHE", k.as_str()),
+            ("XDG_CACHE_HOME", x.as_str()),
+            ("HOME", h.as_str()),
+            ("LOCALAPPDATA", l.as_str()),
+        ];
+        let path = |p: &str| Ok(PathBuf::from(p));
+        assert_eq!(cache(&all, false), path(&k));
+        assert_eq!(cache(&all[1..], false), Ok(Path::new(&x).join("kepler")));
+        assert_eq!(
+            cache(&all[2..], false),
+            Ok(Path::new(&h).join(".cache/kepler"))
+        );
+        assert_eq!(cache(&all[1..], true), Ok(Path::new(&l).join("kepler")));
+        // An empty one counts as missing.
+        let empty = [("KEPLER_CACHE", ""), ("XDG_CACHE_HOME", ""), ("HOME", &h)];
+        assert_eq!(
+            cache(&empty, false),
+            Ok(Path::new(&h).join(".cache/kepler"))
+        );
+        // Never the temporary folder.
+        assert!(cache(&[], false).is_err());
+        assert_eq!(cache(&all[..3], true), path(&k));
+        assert!(cache(&all[1..3], true).is_err());
+    }
+
+    #[test]
+    fn a_relative_cache_folder_is_never_used() {
+        let h = at("h");
+        // Refused, not replaced: the user asked for it.
+        let relative = [("KEPLER_CACHE", "cache"), ("HOME", h.as_str())];
+        let refused = cache(&relative, false).unwrap_err();
+        assert!(refused.contains("absolute"), "{refused}");
+        // Ignored, as the XDG spec asks.
+        let xdg = [("XDG_CACHE_HOME", ".kepler"), ("HOME", h.as_str())];
+        assert_eq!(cache(&xdg, false), Ok(Path::new(&h).join(".cache/kepler")));
+        assert!(cache(&[("HOME", "home")], false).is_err());
+        assert!(cache(&[("LOCALAPPDATA", "local")], true).is_err());
+    }
+
+    #[test]
+    fn a_missing_project_has_no_cook_folder() {
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-project");
+        assert!(cook_folder(&missing).is_err());
+    }
 }
