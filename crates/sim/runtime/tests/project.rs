@@ -536,3 +536,37 @@ fn a_body_or_region_that_physics_cannot_take_is_refused() {
         Some(Error::Region(why)) if why.starts_with("Warm: ")
     ));
 }
+
+/// A capsule rests on half its straight part plus its radius, a sphere region holds who is near
+/// its centre, and a body starts turned as its placement.
+#[test]
+fn capsules_sphere_regions_and_turned_placements() {
+    let mut project = loaded();
+    project.bodies[0].shape = kepler_project::Shape::Capsule {
+        length: 2.0,
+        radius: 0.5,
+    };
+    // The ball's placement is 4 m from the centre.
+    project.game.scenes[0].regions[0].shape = kepler_content::Shape::Sphere { radius: 5.0 };
+    let turn = [0.0, 0.6, 0.0, 0.8];
+    project.game.scenes[0].placements[1].rotation = Some(turn);
+    let mut runtime = start(&project);
+    let physics = runtime.world().part::<Physics>(Physics::NAME);
+    let rotation = physics
+        .transform(runtime.entity("thing-2").unwrap())
+        .unwrap()
+        .rotation;
+    assert_eq!(
+        [rotation.x, rotation.y, rotation.z, rotation.w],
+        turn.map(|v| v as f32)
+    );
+    drop(physics);
+    runtime.tick().unwrap();
+    assert_eq!(speed(&runtime, "thing-1"), 2.0);
+    for _ in 0..300 {
+        runtime.tick().unwrap();
+    }
+    // The floor's top is at -9.
+    let rest = height(&runtime, "thing-1");
+    assert!((rest + 7.5).abs() < 0.05, "the capsule rests at {rest}");
+}
