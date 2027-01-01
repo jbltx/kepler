@@ -52,7 +52,6 @@ apps/player/src/picture.rs 7
 apps/player/src/player.rs 18
 apps/player/src/remap.rs 4
 apps/player/src/script.rs 5
-apps/player/src/settings.rs 11
 apps/player/src/web.rs 17
 apps/player/src/window.rs 57
 apps/player/web/index.html 12
