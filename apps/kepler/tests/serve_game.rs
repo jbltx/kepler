@@ -1088,8 +1088,23 @@ fn an_agent_that_no_role_takes_watches_a_project() {
     let said = server.line_with("SHA-256");
     let hash = said.rsplit(' ').next().unwrap();
 
-    let pilot = project_agent(folder, url, hash, &[r#"{"type": "sense"}"#]);
+    let pilot = project_agent(
+        folder,
+        url,
+        hash,
+        &[
+            r#"{"type": "sense"}"#,
+            r#"{"type": "act", "action": {"Push": "hard"}}"#,
+        ],
+    );
     assert_eq!(pilot[0]["role"], "pilot", "{pilot:?}");
+    assert!(
+        pilot[1]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("an action is"),
+        "{pilot:?}"
+    );
     assert!(server.line_with("takes seat").ends_with("seat 0 pilot"));
 
     let answers = project_agent(
@@ -1119,8 +1134,25 @@ fn an_agent_that_no_role_takes_watches_a_project() {
     assert!(server.line_with("takes").ends_with("takes watch"));
     server.line_with("left");
 
+    // One more stays while the server stops: it lingers for its last snapshot over the lag, and
+    // the agent hears that the run ended.
+    let mut last = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["play", folder, "--join", url, "--cert-hash", hash])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its stdin stays open: only the closed connection ends it.
+    let stdin = last.stdin.take();
+    assert!(server.line_with("takes").ends_with("takes watch"));
     support::signal(&server.child, "-INT");
     let stopped = server.line_with("stopped after");
     let mut server = server;
     assert!(server.child.wait().unwrap().success(), "{stopped}");
+    let output = last.wait_with_output().unwrap();
+    drop(stdin);
+    assert!(output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("the server closed the connection"), "{said}");
 }
