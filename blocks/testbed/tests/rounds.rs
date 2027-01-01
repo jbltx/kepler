@@ -147,7 +147,7 @@ fn the_last_team_left_wins() {
     assert_eq!(outcome(&runtime), Some(vec![]));
     fell(&mut runtime, "foe-2");
     ticks(&mut runtime, 1);
-    assert_eq!(outcome(&runtime), Some(vec![1.0]));
+    assert_eq!(outcome(&runtime), Some(vec![1.0, 1.0]));
     assert_eq!(tags(&runtime, "hero", "Round.Won"), 1);
     assert_eq!(tags(&runtime, "hero", "Round.Lost"), 0);
     for foe in ["foe-1", "foe-2"] {
@@ -156,7 +156,7 @@ fn the_last_team_left_wins() {
     // Over: nothing changes it, and a unit that falls now isn't put down.
     fell(&mut runtime, "hero");
     ticks(&mut runtime, 5);
-    assert_eq!(outcome(&runtime), Some(vec![1.0]));
+    assert_eq!(outcome(&runtime), Some(vec![1.0, 1.0]));
     assert_eq!(component(&runtime, "rounds_down", "hero"), None);
 }
 
@@ -168,10 +168,23 @@ fn nobody_wins_when_the_last_teams_go_out_together() {
         fell(&mut runtime, who);
     }
     ticks(&mut runtime, 1);
-    assert_eq!(outcome(&runtime), Some(vec![-1.0]));
+    assert_eq!(outcome(&runtime), Some(vec![0.0]));
     for who in ["hero", "foe-1", "foe-2"] {
         assert_eq!(tags(&runtime, who, "Round.Lost"), 1);
     }
+}
+
+#[test]
+fn a_win_of_team_minus_one_is_no_draw() {
+    let mut runtime = native("rounds-minus-one");
+    set(&mut runtime, "rounds_team", "hero", &[-1.0]);
+    set(&mut runtime, "rounds_team", "foe-1", &[2.0]);
+    set(&mut runtime, "rounds_team", "foe-2", &[2.0]);
+    fell(&mut runtime, "foe-1");
+    fell(&mut runtime, "foe-2");
+    ticks(&mut runtime, 1);
+    assert_eq!(outcome(&runtime), Some(vec![1.0, -1.0]));
+    assert_eq!(tags(&runtime, "hero", "Round.Won"), 1);
 }
 
 #[test]
@@ -185,7 +198,7 @@ fn a_unit_that_will_stand_up_keeps_its_team_in_but_not_once_the_round_is_over() 
     fell(&mut runtime, "foe-1");
     fell(&mut runtime, "foe-2");
     ticks(&mut runtime, 1);
-    assert_eq!(outcome(&runtime), Some(vec![1.0]));
+    assert_eq!(outcome(&runtime), Some(vec![1.0, 1.0]));
     // Nobody stands up once the round is over.
     ticks(&mut runtime, DELAY);
     assert_eq!(tags(&runtime, "hero", "State.Dead"), 1);
@@ -215,7 +228,7 @@ fn a_restart_starts_the_next_round_as_the_first_one_started() {
     assert_eq!(runtime.values("rounds_clock"), Some(vec![1.0, 1.0]));
     fell(&mut runtime, "hero");
     ticks(&mut runtime, 1);
-    assert_eq!(outcome(&runtime), Some(vec![2.0]));
+    assert_eq!(outcome(&runtime), Some(vec![1.0, 2.0]));
     assert_eq!(tags(&runtime, "foe-1", "Round.Won"), 1);
     place(&mut runtime, "foe-1", -30.0);
     restart(&mut runtime);

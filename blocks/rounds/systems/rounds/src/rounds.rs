@@ -27,7 +27,8 @@ const DOWN: &str = "rounds_down";
 const RESULT: &str = "rounds_result";
 /// `[round, tick]`: which round it is, from 1, and the ticks since it started.
 const CLOCK: &str = "rounds_clock";
-/// `[team]`: the team that won, or -1 if none did. Empty while the round goes on.
+/// `[1, team]` once `team` won, `[0]` once none did, and empty while the round goes on. A count
+/// first, so that every number can be a team.
 const OUTCOME: &str = "rounds_outcome";
 
 const HEALTH: &str = "Health";
@@ -44,8 +45,6 @@ const RATE: f64 = 60.0;
 const LONGEST: f64 = 3600.0;
 /// Where [`DOWN`] says that a unit stays down.
 const FOR_GOOD: f64 = -1.0;
-/// The outcome when no team is left.
-const NOBODY: f64 = -1.0;
 
 pub struct Rounds;
 
@@ -134,7 +133,8 @@ fn stand_up(tick: &mut Tick, unit: Entity, down: &[f64]) {
     refresh(tick, unit);
 }
 
-/// `StandUpEffect`, and the body at the spawn, still.
+/// `StandUpEffect`, and the body at the spawn, without linear velocity. The SDK can't set a spin,
+/// so a body keeps the one it had.
 fn refresh(tick: &mut Tick, unit: Entity) {
     let _ = tick.apply_effect(unit, STAND_UP);
     let spawn = tick.get(SPAWN, unit).unwrap_or_default();
@@ -172,7 +172,10 @@ fn end_if_decided(tick: &mut Tick, units: &[Entity]) {
         return;
     }
     let winner = left.first().copied();
-    tick.set_resource(OUTCOME, &[winner.unwrap_or(NOBODY)]);
+    match winner {
+        Some(team) => tick.set_resource(OUTCOME, &[1.0, team]),
+        None => tick.set_resource(OUTCOME, &[0.0]),
+    }
     for &unit in units {
         let Some(team) = team(tick, unit) else {
             continue;

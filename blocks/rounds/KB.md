@@ -3,7 +3,7 @@
 The block brings one system, `Rounds`. It plays a match as rounds between teams of units:
 
 - A unit whose `Health` reaches 0 goes down. It gets `KnockedOutEffect`, and so `State.Dead`, leaves every region it is in and enters none while it is down. It loses a life.
-- While it has lives left, it stands up again after `StandUpDelay` seconds: it loses `KnockedOutEffect`, gets `StandUpEffect`, takes part in the regions again, and its body goes to its spawn, still.
+- While it has lives left, it stands up again after `StandUpDelay` seconds: it loses `KnockedOutEffect`, gets `StandUpEffect`, takes part in the regions again, and its body goes to its spawn, without linear velocity.
 - A round ends once one team or none has a unit that stands, or will stand up again. That team wins: its units get `RoundWonEffect`. All others get `RoundLostEffect`. If no team is left, nobody wins.
 - Once a round is over, nothing changes until a player sends `RoundsRestart`. Then the next round starts as the first one did: every unit stands, at its spawn, with `StandUpEffect` and the lives it first had.
 
@@ -27,7 +27,7 @@ The block brings one system, `Rounds`. It plays a match as rounds between teams 
 | `rounds_down` | the block | `[since, stands_at, handle]`: while the unit is down, the tick of the round it went down at, the one it stands up at or -1 if it stays down, and its instance of `KnockedOutEffect` or 0 |
 | `rounds_result` | the block | `[handle]`: once the round is over, the unit's instance of `RoundWonEffect` or `RoundLostEffect`, or 0 |
 | `rounds_clock` | the block | a resource: `[round, tick]`, the round from 1 and the ticks since it started |
-| `rounds_outcome` | the block | a resource: `[team]` that won, or `[-1]` if none did. `[]` while the round goes on |
+| `rounds_outcome` | the block | a resource: `[1, team]` once `team` won, `[0]` once none did, `[]` while the round goes on. Any number can be a team |
 
 ## Change it
 
@@ -42,6 +42,7 @@ The block brings one system, `Rounds`. It plays a match as rounds between teams 
 
 - The block doesn't touch the body of a unit that goes down: the game shows it, by `State.Dead` or `rounds_down`. The chase, minds and perception blocks leave a unit with `State.Dead` alone.
 - A round of only one team never ends.
+- The block sets the linear velocity of a body that stands up, or starts a round, to 0, but keeps its spin: the SDK can't set an angular velocity yet (#996). A body that spins can roll away from its spawn.
 - A unit that goes down in the tick the round ends, with lives left, counts as standing for its team. Once the round is over, nobody stands up until the next round.
 - A `KnockedOutEffect` that a rule refuses leaves the unit down all the same, without `State.Dead`, and `handle` 0. The same holds for `RoundWonEffect` and `RoundLostEffect`: the round is over all the same.
 - Keep `KnockedOutEffect`, `RoundWonEffect` and `RoundLostEffect` `Infinite`, without stacking, and let only the block remove them. The block removes each by its handle, and a handle that went already fails the system for that tick.
@@ -50,7 +51,7 @@ The block brings one system, `Rounds`. It plays a match as rounds between teams 
 
 ## The tests
 
-`blocks/testbed` copies the block into a small project of its own and plays it through `kepler-runtime`: a hero in a warm region against two foes. A unit at 0 Health goes down and leaves its region; one with lives stands up at its spawn after the delay and enters it again; the last team left wins, and a draw is lost for all; a unit that will stand up keeps its team in; one team alone never ends; a restart starts the next round as the first one; and the copy of the block, cooked to wasm, gives the same state hashes as native code. Run them with `cargo test -p kepler-blocks-testbed`.
+`blocks/testbed` copies the block into a small project of its own and plays it through `kepler-runtime`: a hero in a warm region against two foes. A unit at 0 Health goes down and leaves its region; one with lives stands up at its spawn after the delay and enters it again; the last team left wins, whatever its number, and a draw is lost for all; a unit that will stand up keeps its team in; one team alone never ends; a restart starts the next round as the first one; and the copy of the block, cooked to wasm, gives the same state hashes as native code. Run them with `cargo test -p kepler-blocks-testbed`.
 
 ## If the game has these already
 
