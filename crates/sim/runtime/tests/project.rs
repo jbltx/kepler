@@ -197,6 +197,12 @@ fn the_header_holds_the_bodies() {
     let mut swapped = project.clone();
     swapped.bodies.swap(0, 1);
     assert_ne!(runtime.header().content, header(&swapped));
+    // -0 equals 0, so a replay of the same project must not be refused over its sign.
+    assert_eq!(project.bodies[2].velocity, [0.0; 3]);
+    assert_eq!(
+        runtime.header().content,
+        changed(2, |body| body.velocity = [-0.0; 3])
+    );
 }
 
 #[test]
