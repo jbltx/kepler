@@ -110,7 +110,9 @@ impl Game for Played {
         self.runtime.tick()?;
         self.at = self.runtime.world().tick();
         self.history.insert(self.at, self.held.clone());
-        self.history = self.history.split_off(&self.at.saturating_sub(HELD_HISTORY));
+        self.history = self
+            .history
+            .split_off(&self.at.saturating_sub(HELD_HISTORY));
         Ok(())
     }
 
