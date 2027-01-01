@@ -21,6 +21,9 @@ my-game/
   ui/                 screens
   sounds.toml         the sound table
   states.toml         the animation states
+  models/             the models
+  figures.toml        the figure map: what draws which entities
+  cameras.toml        the camera rigs
 ```
 
 Only `project.toml` has a fixed place. The other paths are what the file says.
@@ -47,6 +50,8 @@ sounds = "sounds.toml"
 states = "states.toml"
 models = ["models"]               # files or folders
 textures = ["textures"]           # files or folders
+figures = "figures.toml"          # the figure map, see below
+cameras = "cameras.toml"          # the camera rigs, see below
 
 [[roles]]
 name = "pilot"
@@ -120,6 +125,57 @@ A role says who may send which actions, and which entities they control. Nothing
 
 The order of the file is the order of the roles: a join gives a newcomer the first one that still has a seat and takes them. Someone with no role watches. A role with no actions only watches too, such as `watcher` above.
 
+## The figure map
+
+`presentation.figures` names a TOML file that says what draws each entity, so the engine draws no entity of its own. For now `kepler-project` loads and checks it, and gives it as `Project::figures`. The player doesn't read it yet: until it does, these models don't show in the player.
+
+```toml
+[[figure]]
+controller = "Mover"              # or instance = "mover-1", or tag = "State.Moving"
+model = "models/mover.gltf"       # a file among presentation.models
+scale = 0.5                       # 1 if left out
+
+[figure.clips]                    # an animation state, and the names of its clip in this model
+moving = ["Armature|Move", "move"]
+```
+
+| Field | Means |
+|---|---|
+| `instance`, `controller` or `tag` | What it draws, with exactly one of them: the placement of a scene with this instance name, every entity with this controller, or every entity with this tag of a `TagRegistry`. Two figures never name the same one |
+| `model` | A file that is there, in one of `presentation.models` |
+| `scale` | More than 0 |
+| `clips` | For a state of `presentation.states`, the names of its clip, the first one that the model has first. A state that isn't here takes the clips of `states.toml` |
+
+Several figures can match one entity, such as one for its instance and one for its controller. Only one draws it, the most precise: the figure of its instance, else of its controller, else the first figure of the file that names one of its tags. `figure_of` picks it.
+
+## Camera rigs
+
+`presentation.cameras` names a TOML file of cameras. The engine has no camera mode: a view from behind, from above or from the eyes is a rig that a project writes. A control changes one value of the camera while an input action moves; whoever binds keys or sticks to the action does so in the input documents. Like the figure map, the loader checks the rigs, but the player doesn't use them yet.
+
+```toml
+[[camera]]
+name = "along"
+follow = "mover-1"                # leave out for a camera that stays where it is put
+position = [0, 2, -6]             # from what it follows, turned as that is; else from the origin
+rotation = [0, -10, 0]            # yaw, pitch and roll in degrees
+zoom = 1                          # 1 if left out; 2 shows things twice as big
+
+[[camera.control]]
+axis = "yaw"                      # x, y, z, yaw, pitch, roll or zoom
+action = "Look"                   # an InputAction
+rate = 90                         # how much the value changes in a second at full input
+smoothing = 0.1                   # seconds to close most of the gap; 0 if left out, for at once
+
+[[camera.control]]
+axis = "zoom"
+action = "Zoom"
+rate = 0.5
+min = 0.5                         # the value stays between min and max; each can be left out
+max = 2
+```
+
+Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
+
 ## Problems
 
 Each problem is one line: the file, the field, and what is wrong.
@@ -128,6 +184,8 @@ Each problem is one line: the file, the field, and what is wrong.
 project.toml: roles[0].sets[0]: no InputActionSet is named Flying
 project.toml: tick: motion/Stop is missing: each system must have its place
 entities/mover.yaml: document 3 /placements/0/controller: ...
+figures.toml: figure[0].clips.flying: no animation state is named flying
+cameras.toml: camera[0].control[0].action: no InputAction is named Peek
 ```
 
 `crates/author/project/tests/fixtures/example` is a small neutral project to start from.

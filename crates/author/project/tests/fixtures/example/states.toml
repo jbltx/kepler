@@ -1,0 +1,14 @@
+# The animation states of the example. kepler-anim reads them; the project loader only needs their
+# names, which the figure map uses.
+rest = "still"
+
+[[state]]
+name = "moving"
+when = "moving"
+clips = ["move"]
+loops = true
+
+[[state]]
+name = "still"
+clips = ["still"]
+loops = true
