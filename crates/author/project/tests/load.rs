@@ -614,3 +614,42 @@ fn bodies_name_a_placement_and_sizes_of_their_shape() {
         ]
     );
 }
+
+/// Adds a region to the scene of the example.
+fn with_region(root: &Path, region: &str) {
+    let path = root.join("entities/mover.yaml");
+    let text = fs::read_to_string(&path).unwrap();
+    let region = format!(
+        "regions:\n  - name: Zone\n    shape: Sphere\n    radius: 2\n    origin: [0, 0, 0]\n    grantedTags: [Zone.In]\n{region}"
+    );
+    let tags = "kind: TagRegistry\ntags:\n  - tag: Zone.In\n  - tag: Zone.Kept";
+    fs::write(path, format!("{text}\n{region}---\n{tags}\n")).unwrap();
+}
+
+/// The runtime doesn't read a region's filter yet (#954). A project with one must not load, or its
+/// region would apply its effects to whoever is inside, even one that the filter leaves out.
+#[test]
+fn a_region_with_a_filter_is_refused() {
+    let root = std::env::temp_dir().join(format!("kepler-project-{}-region", std::process::id()));
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    copy(&example(), &root);
+    with_region(&root, "");
+    let result = load(&root);
+    fs::remove_dir_all(&root).unwrap();
+    let project = result.unwrap_or_else(|problems| panic!("{:#?}", shown(&problems)));
+    assert_eq!(project.game.scenes[0].regions.len(), 1);
+
+    for filter in ["requireTags", "excludeTags"] {
+        let problems = broken(filter, |root| {
+            with_region(root, &format!("    filter: {{{filter}: [Zone.Kept]}}\n"));
+        });
+        let problems = shown(&problems);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("entities/mover.yaml: document 3 /regions/0/filter: "),
+            "{problems:?}"
+        );
+    }
+}
