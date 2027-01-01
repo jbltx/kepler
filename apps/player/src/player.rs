@@ -744,7 +744,7 @@ impl<S: Show> Player<S> {
     }
 
     /// The result of the round, and what starts the next one.
-    fn end(&self) -> Option<(&'static str, &'static str)> {
+    fn end(&self) -> Option<(String, &'static str)> {
         let result = self.show.result(&self.game)?;
         let over = match (&self.live, &self.server) {
             (Some(live), _) => !live.is_joined || live.over.is_some(),
@@ -837,7 +837,7 @@ impl<S: Show> Player<S> {
         if self.is_owned()
             && let (Some(focus), Some((result, next))) = (picture.focus, self.end())
         {
-            picture.tags.push(end_tag(focus, result, next));
+            picture.tags.push(end_tag(focus, &result, next));
         }
         picture
     }

@@ -26,6 +26,8 @@ mod orbit;
 #[cfg(not(target_arch = "wasm32"))]
 mod picture;
 mod player;
+#[cfg(not(target_arch = "wasm32"))]
+mod project;
 mod remap;
 #[cfg(not(target_arch = "wasm32"))]
 mod rig;
