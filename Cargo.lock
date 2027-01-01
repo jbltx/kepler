@@ -1771,6 +1771,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-block-rounds"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-block-seek"
 version = "0.0.0"
 dependencies = [
@@ -1799,6 +1806,7 @@ dependencies = [
  "kepler-block-chase",
  "kepler-block-minds",
  "kepler-block-perception",
+ "kepler-block-rounds",
  "kepler-cook",
  "kepler-ecs",
  "kepler-physics",

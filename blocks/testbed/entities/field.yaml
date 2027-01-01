@@ -21,6 +21,32 @@ name: Ground
 attributeSets:
   - name: ThingSet
 ---
+kind: Controller
+name: Fighter
+attributeSets:
+  - name: RoundsAttributeSet
+  - name: ThingSet
+---
+kind: GameplayEffect
+name: Wound
+durationPolicy: Instant
+modifiers:
+  - attribute: Health
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -60.0
+---
+kind: GameplayEffect
+name: Warmth
+durationPolicy: Infinite
+modifiers:
+  - attribute: Size
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
 kind: GameplayEffect
 name: Down
 durationPolicy: Infinite
@@ -82,3 +108,19 @@ placements:
   - controller: Ground
     instanceId: wall
     position: [20, 0.6, -2.5]
+  # Far from the others, for the rounds: a hero in a warm region, and two foes.
+  - controller: Fighter
+    instanceId: hero
+    position: [-20, 0.4, 0]
+  - controller: Fighter
+    instanceId: foe-1
+    position: [-24, 0.4, 0]
+  - controller: Fighter
+    instanceId: foe-2
+    position: [-28, 0.4, 0]
+regions:
+  - name: Hearth
+    shape: Box
+    origin: [-20, 0, 0]
+    halfExtents: [1, 50, 1]
+    appliedEffects: [Warmth]

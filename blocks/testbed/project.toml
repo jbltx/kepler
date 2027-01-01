@@ -6,10 +6,12 @@ documents = [
     "blocks/chase/entities",
     "blocks/minds/entities",
     "blocks/perception/entities",
+    "blocks/rounds/entities",
 ]
 # Perception first, then minds: each writes `chase_targets`, and a decision that holds wins. The
 # chase reads it last.
-tick = ["perception/Perception", "minds/Mind", "chase/Chase"]
+# The rounds last: a unit that goes down in this tick is out of the next one's perception.
+tick = ["perception/Perception", "minds/Mind", "chase/Chase", "rounds/Rounds"]
 
 [[blocks]]
 name = "chase"
@@ -29,10 +31,16 @@ path = "blocks/perception"
 code = "blocks/perception/systems/perception/Cargo.toml"
 systems = ["Perception"]
 
-# Whoever joins may drive a walker.
+[[blocks]]
+name = "rounds"
+path = "blocks/rounds"
+code = "blocks/rounds/systems/rounds/Cargo.toml"
+systems = ["Rounds"]
+
+# Whoever joins may drive a walker, and start the next round.
 [[roles]]
 name = "driver"
-sets = ["Minding"]
+sets = ["Minding", "Rounding"]
 
 [[bodies]]
 placement = "floor"
@@ -105,3 +113,21 @@ placement = "wall"
 shape = "box"
 half = [2, 1, 0.2]
 motion = "static"
+
+[[bodies]]
+placement = "hero"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "foe-1"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "foe-2"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
