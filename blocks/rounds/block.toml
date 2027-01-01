@@ -1,0 +1,21 @@
+name = "rounds"
+version = "1.0.0"
+about = "Units of teams go down at 0 Health and stand up again while they have lives. A round ends once one team or none is left, and a player starts the next."
+license = "MIT"
+adds = [
+    "entities/rounds_actions.yaml",
+    "entities/rounds_attribute_set.yaml",
+    "entities/rounds_effects.yaml",
+    "systems/rounds/Cargo.toml",
+    "systems/rounds/src/lib.rs",
+    "systems/rounds/src/rounds.rs",
+]
+
+[needs]
+tags = ["State.Dead"]
+
+[[system]]
+name = "Rounds"
+crate = "rounds"
+reads = { components = ["rounds_team", "rounds_spawn"] }
+writes = { components = ["rounds_lives", "rounds_start", "rounds_down", "rounds_result"], resources = ["rounds_clock", "rounds_outcome"] }
