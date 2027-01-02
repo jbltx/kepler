@@ -8,8 +8,9 @@
 //!
 //! A page asks for a seat with `take person`, and the host answers `seat 0 pilot` or `watch`, see
 //! `serve/project.rs`. It gets the state once and then each tick with its inputs and hash, see
-//! [`kepler_replay::live`], and sends its actions as a list of the runtime's [`Actions`]. At the end
-//! the journal is a replay that plays without host, page or session.
+//! [`kepler_replay::live`], and sends its actions as a list of the runtime's [`Actions`]. A seat that
+//! somebody takes or gives back is an [`Input`] of its tick too, so the world, the pages and the
+//! replay all have it. At the end the journal is a replay that plays without host, page or session.
 //!
 //! **Who gets in.** The page and its WebSocket are on one port, on 127.0.0.1 unless `--bind` says
 //! otherwise. A request must name this host, so that a web page under another name can't reach it
@@ -41,7 +42,7 @@ use kepler_replay::{
     Game, Recorder,
     live::{Start, Step},
 };
-use kepler_runtime::{Actions, Input, Seats, Taker};
+use kepler_runtime::{Actions, Input, Seat, Seats, Taker};
 use serde_json::{Value, json};
 use tungstenite::{
     Message, WebSocket,
@@ -164,6 +165,8 @@ struct Live {
     /// `None` once the run ended.
     recorder: Option<Recorder<Run>>,
     seats: Seats,
+    /// By player: the role to give them in the world, and from which tick on.
+    given: BTreeMap<u32, (u64, Option<String>)>,
     /// The player of each role that a session drove. The hub says which session drives it now.
     agents: BTreeMap<String, u32>,
     /// By player.
@@ -188,6 +191,7 @@ impl Live {
             recorder: Some(Recorder::new(game, header, EVERY)),
             seats: Seats::new(&project),
             project,
+            given: BTreeMap::new(),
             agents: BTreeMap::new(),
             held: BTreeMap::new(),
             pages: vec![],
@@ -218,16 +222,26 @@ impl Live {
             self.seats.leave(player);
             return None;
         };
+        self.give(player, &role);
         Some((player, role))
     }
 
-    /// Nobody is at the keys any more: the next tick lets go of them, in the journal too.
+    /// The player has this role in the world from the next tick on.
+    fn give(&mut self, player: u32, role: &str) {
+        self.given.insert(player, (0, Some(role.to_owned())));
+    }
+
+    /// Nobody is at the keys any more: the next tick lets go of them, in the journal too. The role
+    /// stays for that tick, so that its entity gets the release, unless the next player of this
+    /// number has one by then.
     fn leave(&mut self, player: u32) {
         self.seats.leave(player);
-        if let Ok((tick, _)) = self.run()
-            && let Some(held) = self.held.get_mut(&player)
-        {
-            held.set(Values::new(), tick);
+        if let Ok((tick, _)) = self.run() {
+            self.given.insert(player, (tick + 1, None));
+            if let Some(held) = self.held.get_mut(&player) {
+                *held = Held::default();
+                held.set(Values::new(), tick);
+            }
         }
     }
 
@@ -242,18 +256,27 @@ impl Live {
         Ok(held.set(input.values, tick))
     }
 
-    /// What each player sends for `tick`. The runtime forgets the actions after each tick, so all
-    /// that is held goes into the journal again. An empty one lets go, once.
-    fn inputs(&mut self, tick: u64) -> Vec<Actions> {
+    /// The seats to give for `tick`, then what each player sends for it. The runtime forgets the
+    /// actions after each tick, so all that is held goes into the journal again. An empty one lets
+    /// go, once.
+    fn inputs(&mut self, tick: u64) -> Vec<Input> {
         let mut inputs = vec![];
+        self.given.retain(|seat, (from, role)| {
+            let waits = *from > tick;
+            if !waits {
+                let role = role.take();
+                inputs.push(Input::Seat(Seat { seat: *seat, role }));
+            }
+            waits
+        });
         for (player, held) in &mut self.held {
             if held.until.is_some_and(|until| until <= tick) {
                 *held = Held::default();
             }
-            inputs.push(Actions {
+            inputs.push(Input::Actions(Actions {
                 player: *player,
                 values: held.values.clone(),
-            });
+            }));
             held.is_new = held.next.is_some();
             if let Some(next) = held.next.take() {
                 held.values = next;
@@ -286,9 +309,7 @@ impl Live {
         let inputs = self.inputs(tick);
         let recorder = self.recorder.as_mut().ok_or("the run ended")?;
         for input in &inputs {
-            recorder
-                .input(input.clone().into())
-                .map_err(|e| e.to_string())?;
+            recorder.input(input.clone()).map_err(|e| e.to_string())?;
         }
         recorder.advance(1).map_err(|e| e.to_string())?;
         if let Some(first) = recorder.game().failures().first() {
@@ -339,6 +360,7 @@ impl Stage for Live {
             let none = || refusal(Code::NotAllowed, "that role has no free seat for an agent");
             let player = self.seats.join_as(Taker::Agent, role).ok_or_else(none)?;
             self.agents.insert(role.into(), player);
+            self.give(player, role);
         }
         Ok(HOLD)
     }
@@ -926,8 +948,27 @@ mod tests {
         }
     }
 
-    /// What the next tick runs with.
+    fn seated(seat: u32, role: Option<&str>) -> Input {
+        let role = role.map(str::to_owned);
+        Input::Seat(Seat { seat, role })
+    }
+
+    /// The actions among these inputs.
+    fn actions(inputs: Vec<Input>) -> Vec<Actions> {
+        let actions = inputs.into_iter().filter_map(|input| match input {
+            Input::Actions(actions) => Some(actions),
+            Input::Seat(_) => None,
+        });
+        actions.collect()
+    }
+
+    /// The actions that the next tick runs with.
     fn tick(live: &mut Live) -> Vec<Actions> {
+        actions(tick_inputs(live))
+    }
+
+    /// What the next tick runs with.
+    fn tick_inputs(live: &mut Live) -> Vec<Input> {
         let (sender, heard) = sync_channel(QUEUE);
         live.pages.push(sender);
         live.tick().unwrap();
@@ -1074,14 +1115,21 @@ mod tests {
             thread::yield_now();
         }
         let mut live = lock(&door.live);
-        assert_eq!(tick(&mut live), [nothing(0)]);
-        assert_eq!(tick(&mut live), []);
+        assert_eq!(tick_inputs(&mut live), [nothing(0).into()]);
+        assert_eq!(tick_inputs(&mut live), [seated(0, None)]);
+        assert_eq!(tick_inputs(&mut live), []);
         assert_eq!(live.take_seat(), Some((0, "pilot".into())));
         let (replay, run) = live.end().unwrap().finish().unwrap();
         drop(live);
         let journal = replay.inputs.iter().map(|timed| &timed.input);
-        let pushes: [Input; 2] = [push(0, 1.0).into(), nothing(0).into()];
-        assert_eq!(journal.collect::<Vec<_>>(), pushes.each_ref());
+        let want = [
+            seated(0, Some("pilot")),
+            seated(1, Some("watcher")),
+            push(0, 1.0).into(),
+            nothing(0).into(),
+            seated(0, None),
+        ];
+        assert_eq!(journal.collect::<Vec<_>>(), want.each_ref());
         let fresh = || still().start(SEED).unwrap();
         let played = kepler_replay::play(&replay, fresh(), fresh).unwrap();
         assert_eq!(played.world().hash().unwrap(), run.world().hash().unwrap());
@@ -1126,9 +1174,10 @@ mod tests {
         let Message::Text(step) = socket.read().unwrap() else {
             panic!("no step");
         };
-        let step: Step<Actions> = serde_json::from_str(&step).unwrap();
+        let step: Step<Input> = serde_json::from_str(&step).unwrap();
         assert_eq!(step.tick, start.start);
-        assert_eq!(step.inputs, [push(0, 1.0)]);
+        let want = [seated(0, Some("pilot")), push(0, 1.0).into()];
+        assert_eq!(step.inputs, want);
 
         // Something else than inputs ends the connection.
         socket.send(Message::text("hello")).unwrap();
@@ -1150,8 +1199,7 @@ mod tests {
         lock(&door.live).joining.push(sender);
         let stop = AtomicBool::new(false);
         assert_eq!(play(&door.live, Some(3), &stop, &out, &door).unwrap(), DONE);
-        let replay =
-            kepler_replay::Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 4);
         // The page got the state after the first tick, then two steps, and then nothing more.
         let messages: Vec<_> = heard.try_iter().collect();
@@ -1168,14 +1216,12 @@ mod tests {
         let door = self::door(Ipv4Addr::LOCALHOST.into());
         stop.store(true, SeqCst);
         play(&door.live, None, &stop, &out, &door).unwrap();
-        let replay =
-            kepler_replay::Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 2);
         // `--ticks 0`.
         let door = self::door(Ipv4Addr::LOCALHOST.into());
         play(&door.live, Some(0), &AtomicBool::new(false), &out, &door).unwrap();
-        let replay =
-            kepler_replay::Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 1);
     }
 
@@ -1194,7 +1240,7 @@ mod tests {
         let mut steps = vec![];
         self::steps(&heard, &mut steps);
         assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0].inputs, [push(player, 1.0)]);
+        assert_eq!(actions(steps.remove(0).inputs), [push(player, 1.0)]);
         assert!(live.pages.is_empty());
         let action = json!({ "Push": 1 });
         assert_eq!(
@@ -1204,7 +1250,7 @@ mod tests {
         assert!(live.send(player, push(player, 2.0)).is_err());
         drop(live);
         let (replay, _) = recorder.finish().unwrap();
-        assert_eq!(replay.inputs.len(), 1);
+        assert_eq!(replay.inputs.len(), 3, "two seats and a push");
         assert!(replay.inputs.iter().all(|timed| timed.tick < replay.last()));
     }
 
@@ -1455,8 +1501,106 @@ mod tests {
         assert_eq!(live.take_seat(), Some((0, "pilot".into())));
     }
 
+    /// A role controls an entity that no `playerIndex` names, and its action runs an ability there.
+    /// A person, a page that joins later, a session and the replay all play through the seats in the
+    /// world.
+    #[test]
+    fn a_seat_controls_its_entity_in_the_host_the_pages_and_the_replay() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/seated");
+        let folder = Folder::read(&folder).unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        let start = || folder.start(SEED).unwrap();
+        let hum = |value: f64| Actions {
+            player: 0,
+            values: BTreeMap::from([("Hum".to_owned(), value)]),
+        };
+        let hums = |run: &Run| {
+            let controlled = project::controlled(folder.project(), "pilot", run.world());
+            controlled[0]["attributes"]["Hums"].as_f64().unwrap()
+        };
+        let mut live = Live::new(&folder).unwrap();
+        assert_eq!(live.take_seat(), Some((0, "pilot".into())));
+        live.send(0, hum(1.0)).unwrap();
+        (0..3).for_each(|_| _ = live.tick().unwrap());
+        assert_eq!(hums(live.run().unwrap().1), 3.0);
+
+        // A page that joins now never hears of the seat: it's in the state.
+        let (sender, heard) = sync_channel(QUEUE);
+        live.joining.push(sender);
+        live.tick().unwrap();
+        let mut page = start();
+        let _start = heard.try_recv().unwrap();
+        let Message::Binary(state) = heard.try_recv().unwrap() else {
+            panic!("no state");
+        };
+        page.world_mut().load(&state).unwrap();
+        live.tick().unwrap();
+        // The person goes, and the seat after the release. The next one takes it at once.
+        live.leave(0);
+        live.tick().unwrap();
+        live.tick().unwrap();
+        assert_eq!(hums(live.run().unwrap().1), 5.0);
+        let follow = |page: &mut Run| {
+            let mut steps = vec![];
+            self::steps(&heard, &mut steps);
+            for step in &steps {
+                step.inputs.iter().for_each(|i| page.input(i).unwrap());
+                page.tick().unwrap();
+                assert_eq!(page.world().hash().unwrap(), step.hash, "{}", step.tick);
+            }
+            steps
+                .into_iter()
+                .map(|step| step.inputs)
+                .collect::<Vec<_>>()
+        };
+        let want: [Vec<Input>; 3] = [
+            vec![hum(1.0).into()],
+            vec![nothing(0).into()],
+            vec![seated(0, None)],
+        ];
+        assert_eq!(follow(&mut page), want);
+        // Whoever has no seat controls nothing.
+        let mut nobody = start();
+        nobody
+            .world_mut()
+            .load(&page.world().save().unwrap())
+            .unwrap();
+        nobody.input(&hum(1.0).into()).unwrap();
+        nobody.tick().unwrap();
+        assert_eq!(hums(&nobody), 5.0);
+
+        // A session drives the role.
+        let game = GameId("seated-hum".into());
+        live.drive(&game, "pilot").unwrap();
+        live.act(&game, "pilot", &json!({ "Hum": 1 })).unwrap();
+        live.tick().unwrap();
+        assert_eq!(
+            follow(&mut page),
+            [vec![seated(0, Some("pilot")), hum(1.0).into()]]
+        );
+        assert_eq!(hums(&page), 6.0);
+
+        let (replay, run) = live.end().unwrap().finish().unwrap();
+        let played = kepler_replay::play(&replay, start(), start).unwrap();
+        assert_eq!(played.world().hash().unwrap(), run.world().hash().unwrap());
+        assert_eq!(hums(&played), 6.0);
+    }
+
+    #[test]
+    fn who_takes_a_seat_as_another_leaves_keeps_it() {
+        let mut live = Live::new(&still()).unwrap();
+        live.take_seat().unwrap();
+        live.send(0, push(0, 1.0)).unwrap();
+        live.tick().unwrap();
+        live.leave(0);
+        assert_eq!(live.take_seat(), Some((0, "pilot".into())));
+        live.send(0, push(0, 2.0)).unwrap();
+        let pilot = seated(0, Some("pilot"));
+        assert_eq!(tick_inputs(&mut live), [pilot, nothing(0).into()]);
+        assert_eq!(tick_inputs(&mut live), [push(0, 2.0).into()]);
+    }
+
     /// The steps that a page got, in order.
-    fn steps(heard: &Receiver<Message>, steps: &mut Vec<Step<Actions>>) {
+    fn steps(heard: &Receiver<Message>, steps: &mut Vec<Step<Input>>) {
         for message in heard.try_iter() {
             if let Message::Text(text) = message
                 && let Ok(step) = serde_json::from_str(&text)
@@ -1491,10 +1635,10 @@ mod tests {
         let Message::Text(step) = heard.try_recv().unwrap() else {
             panic!("no step");
         };
-        let step: Step<Actions> = serde_json::from_str(&step).unwrap();
-        assert_eq!((step.tick, step.inputs.len()), (2, 1));
+        let step: Step<Input> = serde_json::from_str(&step).unwrap();
+        assert_eq!((step.tick, step.inputs.len()), (2, 2));
         for input in &step.inputs {
-            run.input(&input.clone().into()).unwrap();
+            run.input(input).unwrap();
         }
         run.tick().unwrap();
         assert_eq!(run.world().hash().unwrap(), step.hash);

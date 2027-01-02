@@ -108,7 +108,7 @@ pub fn play_project(
     (show, controls): (crate::project::ProjectShow, crate::drive::Drive),
     (screens, table): (Vec<Shown>, crate::presented::Table),
     (look, post): (crate::look::Look, bool),
-    server: Option<Box<dyn crate::join::Server<kepler_runtime::Actions>>>,
+    server: Option<Box<dyn crate::join::Server<kepler_runtime::Input>>>,
     restored: Option<PathBuf>,
 ) -> Result {
     let attributes = Window::default_attributes()

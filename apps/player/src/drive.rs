@@ -7,7 +7,7 @@ use kepler_input::{DeviceInput, Documents, Router, Store};
 use kepler_math::{Quat, Vec3};
 use kepler_project::Project;
 use kepler_render::View;
-use kepler_runtime::Actions;
+use kepler_runtime::{Actions, Input};
 use std::time::Duration;
 
 /// The platform whose mappings a computer with a keyboard and a mouse uses.
@@ -114,11 +114,11 @@ impl Drive {
     }
 
     /// The inputs of a change of the keys: the actions, if one has another value now.
-    fn changed(&mut self) -> Vec<Actions> {
+    fn changed(&mut self) -> Vec<Input> {
         if self.router.update(&self.controls).is_empty() {
             vec![]
         } else {
-            vec![self.actions()]
+            vec![self.actions().into()]
         }
     }
 }
@@ -167,7 +167,7 @@ impl Controls<Played> for Drive {
 
     fn mouse(&mut self, _x: f32, _y: f32) {}
 
-    fn key(&mut self, key: &str, down: bool) -> Vec<Actions> {
+    fn key(&mut self, key: &str, down: bool) -> Vec<Input> {
         let Some(input) = DeviceInput::named(key) else {
             return vec![];
         };
@@ -187,17 +187,17 @@ impl Controls<Played> for Drive {
             .any(|b| b.inputs.iter().any(|i| i.input == key))
     }
 
-    fn release(&mut self) -> Vec<Actions> {
+    fn release(&mut self) -> Vec<Input> {
         self.router.release_all();
         self.changed()
     }
 
-    fn held(&self) -> Vec<Actions> {
+    fn held(&self) -> Vec<Input> {
         let actions = self.actions();
         if actions.values.values().all(|v| *v == 0.0) {
             vec![]
         } else {
-            vec![actions]
+            vec![actions.into()]
         }
     }
 
@@ -215,7 +215,7 @@ pub fn neutral() -> (crate::project::ProjectShow, Drive) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::join::Server;
     use crate::player::{Owner, Player};
@@ -280,6 +280,14 @@ bindings:
         ProjectShow::new(project, scripts, 3).unwrap()
     }
 
+    /// The actions of an input that the keys gave.
+    pub(crate) fn sent(input: &Input) -> &Actions {
+        match input {
+            Input::Actions(actions) => actions,
+            Input::Seat(seat) => panic!("only a host gives {seat:?}"),
+        }
+    }
+
     fn offset(played: &Played) -> f64 {
         played.runtime().values("drift.offset").unwrap()[0]
     }
@@ -296,8 +304,11 @@ bindings:
         assert!(!drive.uses("Key.Z"), "nothing binds Z");
         let pressed = drive.key("Key.K", true);
         assert_eq!(pressed.len(), 1);
-        assert_eq!(pressed[0].player, 0);
-        assert_eq!(pressed[0].values, BTreeMap::from([("Push".into(), 1.0)]));
+        assert_eq!(sent(&pressed[0]).player, 0);
+        assert_eq!(
+            sent(&pressed[0]).values,
+            BTreeMap::from([("Push".into(), 1.0)])
+        );
         assert!(drive.key("Key.Z", true).is_empty(), "Z changes no action");
         assert_eq!(drive.held(), pressed);
         for input in &pressed {
@@ -309,7 +320,7 @@ bindings:
         // One by itself and one pushed, at each of the 5 ticks.
         assert_eq!(offset(&played), 10.0);
         let released = drive.key("Key.K", false);
-        assert_eq!(released[0].values["Push"], 0.0);
+        assert_eq!(sent(&released[0]).values["Push"], 0.0);
         assert!(drive.held().is_empty());
         for input in &released {
             played.input(input).unwrap();
@@ -318,7 +329,7 @@ bindings:
         assert_eq!(offset(&played), 11.0);
         drive.key("Key.K", true);
         let all = drive.release();
-        assert_eq!(all[0].values["Push"], 0.0);
+        assert_eq!(sent(&all[0]).values["Push"], 0.0);
     }
 
     /// A seat that a server gives sends the actions of its role for its player: the pilot's set
@@ -330,8 +341,11 @@ bindings:
         drive.seat(1, "pilot");
         let pressed = drive.key("Key.K", true);
         assert_eq!(pressed.len(), 1);
-        assert_eq!(pressed[0].player, 1);
-        assert_eq!(pressed[0].values, BTreeMap::from([("Push".into(), 1.0)]));
+        assert_eq!(sent(&pressed[0]).player, 1);
+        assert_eq!(
+            sent(&pressed[0]).values,
+            BTreeMap::from([("Push".into(), 1.0)])
+        );
         drive.seat(2, "helper");
         assert!(drive.held().is_empty(), "the new seat holds no key");
         assert!(!drive.uses("Key.K"), "the helper has no set that binds K");
@@ -348,18 +362,90 @@ bindings:
         );
     }
 
+    /// A live host, played by the test.
+    struct Host(Rc<RefCell<Vec<crate::live::Heard>>>);
+
+    impl crate::live::Link<Input> for Host {
+        fn send(&mut self, _: Vec<Input>) {}
+
+        fn heard(&mut self) -> Vec<crate::live::Heard> {
+            self.0.take()
+        }
+
+        fn ended(&mut self, _: u64, _: u64, _: &str) {}
+    }
+
+    /// The steps of a live host give seats as well as actions. The player applies both, so a role's
+    /// action runs the ability of the entity that the role controls here too.
+    #[test]
+    fn a_player_of_a_live_run_applies_the_seats_of_its_steps() {
+        use crate::live::Heard;
+        use kepler_replay::live::{Start, Step};
+        use kepler_runtime::Seat;
+        const FRAME: Duration = Duration::from_micros(16_667);
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kepler/tests/projects/seated");
+        let project = kepler_project::load(&folder).unwrap();
+        let show = || {
+            let scripts: Scripts = Box::new(|| Ok(BTreeMap::new()));
+            ProjectShow::new(project.clone(), scripts, 3).unwrap()
+        };
+        let hum = |value: f64| {
+            Input::Actions(Actions {
+                player: 0,
+                values: BTreeMap::from([("Hum".to_owned(), value)]),
+            })
+        };
+        let seat = |role: Option<&str>| {
+            let role = role.map(str::to_owned);
+            Input::Seat(Seat { seat: 0, role })
+        };
+        let (mut host, mut unseated) = (show().start(), show().start());
+        let start = Start {
+            start: 0,
+            hash: host.world().hash().unwrap(),
+        };
+        let pipe = Rc::new(RefCell::new(vec![
+            Heard::Text(serde_json::to_string(&start).unwrap()),
+            Heard::Bytes(host.world().save().unwrap()),
+        ]));
+        let mut player = Player::live(show(), Box::new(Host(pipe.clone())));
+        for (tick, inputs) in [
+            vec![seat(Some("pilot")), hum(1.0)],
+            vec![hum(1.0)],
+            vec![hum(0.0)],
+            vec![seat(None)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for input in &inputs {
+                host.input(input).unwrap();
+            }
+            unseated.input(&hum(1.0)).unwrap();
+            host.tick().unwrap();
+            unseated.tick().unwrap();
+            let hash = host.world().hash().unwrap();
+            assert_ne!(hash, unseated.world().hash().unwrap(), "the seat counts");
+            let tick = u64::try_from(tick).unwrap();
+            let step = serde_json::to_string(&Step { tick, inputs, hash }).unwrap();
+            pipe.borrow_mut().push(Heard::Text(step));
+            player.advance(FRAME * 2).unwrap();
+            assert_eq!((player.ticks(), player.hash().unwrap()), (tick + 1, hash));
+        }
+    }
+
     /// A server of a project, played by the test: it gives the person the seat that the test
     /// sets, and keeps what it gets by tick.
     #[derive(Clone)]
     struct Seating {
-        sent: Rc<RefCell<BTreeMap<u64, Vec<Actions>>>>,
+        sent: Rc<RefCell<BTreeMap<u64, Vec<Input>>>>,
         ahead: Rc<RefCell<u64>>,
         state: Rc<RefCell<Option<Vec<u8>>>>,
         seat: Rc<RefCell<Option<(u32, String)>>>,
     }
 
-    impl Server<Actions> for Seating {
-        fn send(&mut self, inputs: Vec<Actions>, tick: Option<u64>) -> Option<u64> {
+    impl Server<Input> for Seating {
+        fn send(&mut self, inputs: Vec<Input>, tick: Option<u64>) -> Option<u64> {
             let tick = tick.unwrap_or(0).max(*self.ahead.borrow());
             self.sent
                 .borrow_mut()
@@ -420,7 +506,8 @@ bindings:
         player.hold(drive.held());
         *server.ahead.borrow_mut() += 5;
         player.advance(TICK * 5).unwrap();
-        let sent: Vec<Actions> = server.sent.borrow().values().flatten().cloned().collect();
+        let sent = server.sent.borrow();
+        let sent: Vec<&Actions> = sent.values().flatten().map(self::sent).collect();
         let pushes: Vec<f64> = sent.iter().map(|actions| actions.values["Push"]).collect();
         assert_eq!(pushes, [1.0, 0.0], "{sent:?}");
         assert!(sent.iter().all(|actions| actions.player == 1), "{sent:?}");
@@ -503,7 +590,7 @@ bindings:
         let mut seated = None;
         // Before the welcome the server drops the press itself, so only the held keys remain.
         drive.key("Key.K", true);
-        assert_eq!(drive.held()[0].player, 0);
+        assert_eq!(sent(&drive.held()[0]).player, 0);
         // The window takes the held keys, then the seat comes while it draws.
         player.hold(drive.held());
         *server.seat.borrow_mut() = Some((1, "pilot".into()));
@@ -516,7 +603,9 @@ bindings:
         }
         let sent = server.sent.borrow();
         assert!(
-            sent.values().flatten().all(|actions| actions.player == 1),
+            sent.values()
+                .flatten()
+                .all(|input| self::sent(input).player == 1),
             "{sent:?}"
         );
     }
@@ -524,8 +613,8 @@ bindings:
     /// A server of a project that gave a seat, or none yet.
     struct Seated(Option<(u32, String)>);
 
-    impl crate::join::Server<Actions> for Seated {
-        fn send(&mut self, _: Vec<Actions>, _: Option<u64>) -> Option<u64> {
+    impl crate::join::Server<Input> for Seated {
+        fn send(&mut self, _: Vec<Input>, _: Option<u64>) -> Option<u64> {
             None
         }
 
@@ -554,10 +643,10 @@ bindings:
         let player = Player::joined(show(project), Box::new(Seated(Some((1, "pilot".into())))));
         crate::window::seat(&player, &mut drive, &mut seated);
         assert_eq!(seated, Some((1, "pilot".into())));
-        assert_eq!(drive.key("Key.K", true)[0].player, 1);
+        assert_eq!(sent(&drive.key("Key.K", true)[0]).player, 1);
         // The same seat again changes nothing: K stays down.
         crate::window::seat(&player, &mut drive, &mut seated);
-        assert_eq!(drive.held()[0].player, 1);
+        assert_eq!(sent(&drive.held()[0]).player, 1);
         let mut server = Seated(None);
         assert_eq!(server.send(vec![], None), None);
         assert!(server.newest().is_none() && server.over().is_none());

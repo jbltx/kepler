@@ -17,12 +17,13 @@ use std::{
 };
 
 use kepler_cook::{Cook, Store};
+use kepler_ecs::World;
 use kepler_replay::{
     Game, Replay,
     live::{Start, Step},
     play,
 };
-use kepler_runtime::{Actions, Runtime};
+use kepler_runtime::{Actions, Input, Runtime};
 use kepler_script::{Engine, Script};
 use serde_json::{Value, json};
 use support::{Agent, Project};
@@ -73,14 +74,39 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// The runtime with the seats too, as the host runs it.
+struct Run(Runtime);
+
+impl Game for Run {
+    const NAME: &'static str = Runtime::NAME;
+    type Input = Input;
+    type Error = kepler_runtime::Error;
+
+    fn input(&mut self, input: &Input) -> Result<(), Self::Error> {
+        self.0.apply(input)
+    }
+
+    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.0.tick()
+    }
+
+    fn world(&self) -> &World {
+        self.0.world()
+    }
+
+    fn world_mut(&mut self) -> &mut World {
+        self.0.world_mut()
+    }
+}
+
 /// The project in `root` at tick 0, as the host and the page start it.
-fn start(root: &Path) -> Runtime {
+fn start(root: &Path) -> Run {
     let project = kepler_project::load(root).unwrap();
     let code = fs::read(root.join("blocks/drift/drift.wasm")).unwrap();
     let script = Script::wasm(&Engine::new(), &code).unwrap();
     let hash = xxhash_rust::xxh3::xxh3_64(&code);
     let scripts = BTreeMap::from([("drift".to_owned(), (script, hash))]);
-    Runtime::new(&project, scripts, 7).unwrap()
+    Run(Runtime::new(&project, scripts, 7).unwrap())
 }
 
 fn push(player: u32, value: f64) -> Actions {
@@ -98,7 +124,7 @@ struct Seen {
 
 /// Plays as the page does: it asks for a seat, follows the host's steps on a game of its own, checks
 /// each hash, and sends its actions when they change. Ends when the host closes the run.
-fn page(port: u16, mut game: Runtime) -> Seen {
+fn page(port: u16, mut game: Run) -> Seen {
     let mut request = format!("ws://127.0.0.1:{port}/live")
         .into_client_request()
         .unwrap();
@@ -135,9 +161,9 @@ fn page(port: u16, mut game: Runtime) -> Seen {
             continue;
         };
         let player = seat.expect("a seat before the first step");
-        let step: Step<Actions> = serde_json::from_str(&text).unwrap();
+        let step: Step<Input> = serde_json::from_str(&text).unwrap();
         assert_eq!(step.tick, game.world().tick());
-        pushed += usize::from(step.inputs.contains(&push(player, 1.0)));
+        pushed += usize::from(step.inputs.contains(&push(player, 1.0).into()));
         for input in &step.inputs {
             game.input(input).unwrap();
         }
@@ -284,9 +310,9 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
 
     // The file plays without host, page or session, and gives the hashes of the run that the page
     // saw.
-    let replay = Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+    let replay = Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
     let fresh = || start(&project.root);
-    replay.fits(&fresh().header()).unwrap();
+    replay.fits(&fresh().0.header()).unwrap();
     let again = play(&replay, fresh(), fresh).unwrap();
     assert_eq!(again.world().tick(), seen.tick);
     assert_eq!(again.world().hash().unwrap(), seen.hash);
@@ -294,13 +320,15 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     assert_eq!(replay.hashes.len() as u64, TICKS + 1);
     assert!(rest.contains(&format!("{:016x}", seen.hash)), "{rest}");
     // The journal has what the session pushed from the tick that it heard.
-    let helper = replay
-        .inputs
-        .iter()
-        .filter(|t| t.input.player != seen.player);
     let mut pushes: Vec<(u64, f64)> = vec![];
-    for timed in helper {
-        let value = timed.input.values.get("Push").copied().unwrap_or(0.0);
+    for timed in &replay.inputs {
+        let Input::Actions(actions) = &timed.input else {
+            continue;
+        };
+        if actions.player == seen.player {
+            continue;
+        }
+        let value = actions.values.get("Push").copied().unwrap_or(0.0);
         if pushes.last().is_none_or(|(_, last)| *last != value) {
             pushes.push((timed.tick, value));
         }

@@ -14,7 +14,7 @@ use kepler_physics::Physics;
 use kepler_project::{Motion, Project, Shape};
 use kepler_render::{Material, Thing};
 use kepler_replay::Game;
-use kepler_runtime::{Actions, OUTCOME, Runtime, Session};
+use kepler_runtime::{Actions, Input, OUTCOME, Runtime, Session};
 use kepler_script::{Script, Values as Resource};
 use kepler_ugas::Anchor;
 use kepler_ui::{Names, Screen, Values};
@@ -46,6 +46,7 @@ const MOVING_SPEED: f32 = 0.1;
 /// The runtime of a project, with the actions that each player holds. The runtime forgets the
 /// actions after each tick, so a playtest sends the held ones again at each tick (`kepler play`).
 /// The player sends an input only when a key changes, so this sends the held ones before each tick.
+/// A host's steps also give seats: see [`Input`].
 pub struct Played {
     runtime: Runtime,
     /// By player, the last actions that it sent.
@@ -97,13 +98,17 @@ impl Played {
 
 impl Game for Played {
     const NAME: &'static str = Runtime::NAME;
-    type Input = Actions;
+    type Input = Input;
     type Error = kepler_runtime::Error;
 
-    fn input(&mut self, input: &Actions) -> Result<(), Self::Error> {
+    fn input(&mut self, input: &Input) -> Result<(), Self::Error> {
         self.sync();
-        self.runtime.input(input)?;
-        self.held.insert(input.player, input.clone());
+        self.runtime.apply(input)?;
+        match input {
+            Input::Actions(actions) => _ = self.held.insert(actions.player, actions.clone()),
+            // What the player before held isn't for the next one of that number.
+            Input::Seat(seat) => _ = self.held.remove(&seat.seat),
+        }
         Ok(())
     }
 
@@ -1320,8 +1325,8 @@ mod tests {
                     player: 0,
                     values: BTreeMap::from([("Push".to_owned(), f64::from(tick % 5))]),
                 };
-                sandboxed.input(&push).unwrap();
-                native.input(&push).unwrap();
+                sandboxed.input(&push.clone().into()).unwrap();
+                native.input(&push.into()).unwrap();
             }
             sandboxed.tick().unwrap();
             native.tick().unwrap();
@@ -1371,12 +1376,12 @@ mod tests {
         let mut show = show(false);
         let mut game = show.start();
         game.tick().unwrap();
-        game.input(&push(1.0)).unwrap();
+        game.input(&push(1.0).into()).unwrap();
         game.tick().unwrap();
         let pressed = game.world().save().unwrap();
         let pressed_at = game.world().tick();
         game.tick().unwrap();
-        game.input(&release).unwrap();
+        game.input(&release.clone().into()).unwrap();
         game.tick().unwrap();
         let hashes = |game: &mut Played| -> Vec<u64> {
             (0..3)
@@ -1394,7 +1399,7 @@ mod tests {
         game.sync();
         assert_eq!(game.held, BTreeMap::from([(0, push(1.0))]));
         game.tick().unwrap();
-        game.input(&release).unwrap();
+        game.input(&release.clone().into()).unwrap();
         game.tick().unwrap();
         assert_eq!(game.held, BTreeMap::from([(0, release.clone())]));
         assert_eq!(hashes(&mut game), first);
@@ -1403,7 +1408,7 @@ mod tests {
         let mut game = show.start();
         game.tick().unwrap();
         let before = game.world().save().unwrap();
-        game.input(&push(1.0)).unwrap();
+        game.input(&push(1.0).into()).unwrap();
         game.tick().unwrap();
         game.world_mut().load(&before).unwrap();
         game.tick().unwrap();

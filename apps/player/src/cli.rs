@@ -449,7 +449,7 @@ fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_a
 /// [`Remote::take_seat`](crate::join::Remote::take_seat).
 fn join_project(
     options: &Options,
-) -> Result<Option<Box<dyn crate::join::Server<kepler_runtime::Actions>>>> {
+) -> Result<Option<Box<dyn crate::join::Server<kepler_runtime::Input>>>> {
     remote(options, true)
 }
 

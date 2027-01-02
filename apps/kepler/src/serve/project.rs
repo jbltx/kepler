@@ -5,7 +5,8 @@
 //! A player asks reliably with [`TAKE`] and `person` or `agent`. The server answers with [`SEAT`],
 //! the player's number in the runtime's [`Actions`] and the role's name, such as `seat 0 pilot`, or
 //! with [`WATCH`] if no role takes it. Until it asks, a player watches. A seat with a role reaches
-//! the run as an input, so that its replay gives the same seats.
+//! the run as an input, so that its replay gives the same seats. A player who leaves gives theirs
+//! back the same way, and the next to ask may take it.
 //!
 //! A player sends its actions when they change. The runtime forgets them after each tick, so the
 //! server gives the run again, before each tick, the last actions of each player that still plays.
@@ -13,7 +14,7 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     rc::Rc,
     sync::{
@@ -53,6 +54,8 @@ const CONFIG: Config = Config {
 struct Seating {
     seats: Rc<RefCell<Seats>>,
     players: Rc<RefCell<BTreeMap<Player, u32>>>,
+    /// The runtime's players that left, whose role the world still has. See [`give_back`].
+    left: Rc<RefCell<BTreeSet<u32>>>,
 }
 
 impl Seating {
@@ -60,6 +63,7 @@ impl Seating {
         Self {
             seats: Rc::new(RefCell::new(seats)),
             players: Rc::default(),
+            left: Rc::default(),
         }
     }
 
@@ -92,6 +96,7 @@ impl Seating {
         let Some(role) = role else {
             return (None, None);
         };
+        self.left.borrow_mut().remove(&number);
         let given = Input::Seat(Given {
             seat: number,
             role: Some(role.clone()),
@@ -99,9 +104,23 @@ impl Seating {
         (Some(format!("{SEAT}{number} {role}")), Some(given))
     }
 
-    /// The player on the wire left: its actions are no longer held.
+    /// The player on the wire left: its actions are no longer held, and its seat is free.
     fn leave(&self, player: Player) {
-        self.players.borrow_mut().remove(&player);
+        let Some(number) = self.players.borrow_mut().remove(&player) else {
+            return;
+        };
+        let mut seats = self.seats.borrow_mut();
+        if seats.role(number).is_some() {
+            self.left.borrow_mut().insert(number);
+        }
+        seats.leave(number);
+    }
+
+    /// The runtime's players that have a role.
+    fn playing(&self) -> Vec<u32> {
+        let (players, seats) = (self.players.borrow(), self.seats.borrow());
+        let numbers = players.values().copied();
+        numbers.filter(|n| seats.role(*n).is_some()).collect()
     }
 }
 
@@ -119,12 +138,22 @@ impl Rules<Input> for Seating {
     }
 }
 
+/// Takes the role from the players that left, in the world too. Before the server hears who leaves
+/// next: a tick has run since these did, so that their entity got the release of what they held.
+fn give_back(host: &mut Host<Run, Seating>, seating: &Seating) -> Result<(), Failure> {
+    for seat in seating.left.take() {
+        let none = Input::Seat(Given { seat, role: None });
+        host.input(none).map_err(|e| wrong(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Gives the run, for its next tick, the last actions of each player that still plays: the runtime
 /// forgets them after each tick, and a player sends them only when they change. Those it sends for
 /// the tick come after, and replace them. Actions that are all 0 are as none, so a player that let go
 /// of its keys adds nothing to the replay.
 fn hold(host: &mut Host<Run, Seating>, seating: &Seating) -> Result<(), Failure> {
-    let playing: Vec<u32> = seating.players.borrow().values().copied().collect();
+    let playing = seating.playing();
     let held: Vec<Input> = host
         .game()
         .held()
@@ -192,6 +221,7 @@ pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
             );
         }
         let now = micros(start.elapsed());
+        give_back(&mut host, &seating)?;
         receive(&mut host, &mut seats, &seating, now)?;
         hold(&mut host, &seating)?;
         for (player, note) in host.tick(now).map_err(|e| failed(e.to_string()))? {
@@ -393,6 +423,7 @@ mod tests {
                 hold(host, &seating).unwrap();
                 now += 16_667;
                 host.tick(now).unwrap();
+                give_back(host, &seating).unwrap();
             }
         };
         // Before the seat, the press reaches no entity.
@@ -422,6 +453,27 @@ mod tests {
         seating.leave(pilot);
         ticks(&mut host, 3);
         assert_eq!(hums(&folder, host.game()), 7.0);
+        // Its seat is free, in the world too: nobody controls the thing.
+        host.input(hum(1.0)).unwrap();
+        ticks(&mut host, 1);
+        assert_eq!(hums(&folder, host.game()), 7.0);
+        // The next one takes it, without what was held before.
+        let (answer, given) = seating.take(Player(4), b"take person");
+        assert_eq!(answer.as_deref(), Some("seat 0 pilot"));
+        host.input(given.unwrap()).unwrap();
+        ticks(&mut host, 2);
+        assert_eq!(hums(&folder, host.game()), 7.0);
+        host.input(hum(1.0)).unwrap();
+        ticks(&mut host, 1);
+        assert_eq!(hums(&folder, host.game()), 8.0);
+        // One that takes it as another leaves keeps it.
+        seating.leave(Player(4));
+        let (_, given) = seating.take(Player(5), b"take person");
+        host.input(given.unwrap()).unwrap();
+        ticks(&mut host, 2);
+        host.input(hum(1.0)).unwrap();
+        ticks(&mut host, 1);
+        assert_eq!(hums(&folder, host.game()), 9.0);
 
         let (replay, run) = host.finish().unwrap();
         // The press before the seat at tick 0, one held for ticks 1 to 5, its release alone, then
@@ -435,7 +487,7 @@ mod tests {
         assert_eq!(counts, [1, 2, 1, 1, 1, 1, 1, 0, 0, 2, 1, 0, 0, 0]);
         let again = kepler_replay::play(&replay, start(), start).unwrap();
         assert_eq!(again.world().hash().unwrap(), run.world().hash().unwrap());
-        assert_eq!(hums(&folder, &again), 7.0);
+        assert_eq!(hums(&folder, &again), 9.0);
     }
 
     /// A stall of the network, longer than the window for late inputs, delays the changes of the

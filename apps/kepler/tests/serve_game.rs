@@ -268,6 +268,8 @@ fn project_agent(folder: &str, url: &str, hash: &str, requests: &[&str]) -> Vec<
 /// as are requests it can't read. Over lag, the server still stops well.
 #[test]
 fn an_agent_that_no_role_takes_watches_a_project() {
+    use std::io::Write;
+
     // The neutral project, where only people may watch: a second agent finds no role.
     let copy = support::Project::new(&[]);
     let still = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
@@ -300,15 +302,25 @@ fn an_agent_that_no_role_takes_watches_a_project() {
     let said = server.line_with("SHA-256");
     let hash = said.rsplit(' ').next().unwrap();
 
-    let pilot = project_agent(
-        folder,
-        url,
-        hash,
-        &[
-            r#"{"type": "sense"}"#,
-            r#"{"type": "act", "action": {"Push": "hard"}}"#,
-        ],
-    );
+    // It stays while its stdin is open, so the next one finds its seat taken.
+    let mut first = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["play", folder, "--join", url, "--cert-hash", hash])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut requests = first.stdin.take().unwrap();
+    for request in [
+        r#"{"type": "sense"}"#,
+        r#"{"type": "act", "action": {"Push": "hard"}}"#,
+    ] {
+        writeln!(requests, "{request}").unwrap();
+    }
+    let lines = BufReader::new(first.stdout.take().unwrap()).lines();
+    let pilot: Vec<Value> = lines
+        .take(2)
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
     assert_eq!(pilot[0]["role"], "pilot", "{pilot:?}");
     assert!(
         pilot[1]["error"]
@@ -346,6 +358,15 @@ fn an_agent_that_no_role_takes_watches_a_project() {
     assert!(server.line_with("takes").ends_with("takes watch"));
     server.line_with("left");
 
+    // The pilot goes, and the next one takes its seat.
+    drop(requests);
+    assert!(first.wait().unwrap().success());
+    server.line_with("left");
+    let next = project_agent(folder, url, hash, &[r#"{"type": "sense"}"#]);
+    assert_eq!(next[0]["role"], "pilot", "{next:?}");
+    assert!(server.line_with("takes").ends_with("takes seat 0 pilot"));
+    server.line_with("left");
+
     // One more stays while the server stops: it lingers for its last snapshot over the lag, and
     // the agent hears that the run ended.
     let mut last = Command::new(env!("CARGO_BIN_EXE_kepler"))
@@ -357,7 +378,7 @@ fn an_agent_that_no_role_takes_watches_a_project() {
         .unwrap();
     // Its stdin stays open: only the closed connection ends it.
     let stdin = last.stdin.take();
-    assert!(server.line_with("takes").ends_with("takes watch"));
+    assert!(server.line_with("takes").ends_with("takes seat 0 pilot"));
     support::signal(&server.child, "-INT");
     let stopped = server.line_with("stopped after");
     let mut server = server;

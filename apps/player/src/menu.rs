@@ -277,11 +277,12 @@ bindings:
 mod tests {
     use super::*;
     use crate::drive::Drive;
+    use crate::drive::tests::sent;
     use crate::project::{Played, ProjectShow, Scripts};
     use crate::show::{Controls as _, Show as _};
     use kepler_project::Project;
     use kepler_replay::Game as _;
-    use kepler_runtime::Actions;
+    use kepler_runtime::Input;
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -369,7 +370,7 @@ bindings:
         let mut drive = Drive::kept_in(&project, store());
         assert_eq!(drive.key("Key.K", true), []);
         let pushed = drive.key("Key.L", true);
-        assert_eq!(pushed[0].values["Push"], 1.0);
+        assert_eq!(sent(&pushed[0]).values["Push"], 1.0);
 
         // Kept for the next menu too, and R puts the keys of the game back.
         let mut menu = Menu::kept_in(of(&project), store());
@@ -381,7 +382,7 @@ bindings:
             "Push has the keys of the game again"
         );
         let mut drive = Drive::kept_in(&project, store());
-        assert_eq!(drive.key("Key.K", true)[0].values["Push"], 1.0);
+        assert_eq!(sent(&drive.key("Key.K", true)[0]).values["Push"], 1.0);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -438,7 +439,7 @@ bindings:
     ];
 
     /// What the game gets and the state hash of each tick, from these keys with these controls.
-    fn run(mut drive: Drive, keys: &[(u64, &str, bool)]) -> (Vec<Actions>, Vec<u64>) {
+    fn run(mut drive: Drive, keys: &[(u64, &str, bool)]) -> (Vec<Input>, Vec<u64>) {
         let mut played = start(project());
         let (mut journal, mut hashes) = (vec![], vec![]);
         for tick in 0..120 {

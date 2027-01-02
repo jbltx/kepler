@@ -119,8 +119,10 @@ impl Game for Run {
 
     fn input(&mut self, input: &Input) -> Result<(), Self::Error> {
         self.0.apply(input)?;
-        if let Input::Actions(actions) = input {
-            self.2.insert(actions.player, actions.clone());
+        match input {
+            Input::Actions(actions) => _ = self.2.insert(actions.player, actions.clone()),
+            // What the player before held isn't for the next one of that number.
+            Input::Seat(seat) => _ = self.2.remove(&seat.seat),
         }
         Ok(())
     }
