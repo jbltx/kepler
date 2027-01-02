@@ -5,7 +5,10 @@ mod support;
 use std::{
     collections::BTreeMap,
     io::{self, Read as _},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use kepler_hub::{Disk, Hub, Kind};
@@ -433,27 +436,56 @@ fn check(disk: &Memory, clock: &Clock, answered: &Answered, when: &str) {
 /// The hub stops at each write and sync, or not at all. Then the power goes, or it doesn't.
 #[test]
 fn a_hub_can_stop_at_any_write() {
-    for how in [How::Nothing, How::Half, How::All] {
-        let mut stops = 0;
-        for first in 1.. {
-            let clock = Clock::default();
-            let disk = Memory::new(start(), Some(first), how);
-            let answered = work(disk.clone(), &clock);
-            for loss in LOSSES {
-                let mut left = disk.tree().clone();
-                left.cut_power(loss);
-                let when = format!("{how:?} at write {first}, lost {loss:?}");
-                stop_again(&left, how, &clock, &answered, &when);
-            }
-            if !disk.failed() {
-                assert!(answered.edited && answered.task && answered.decided);
-                break;
-            }
-            stops += 1;
+    std::thread::scope(|scope| {
+        for how in [How::Nothing, How::Half, How::All] {
+            scope.spawn(move || {
+                let last = until_done(|first| {
+                    let clock = Clock::default();
+                    let disk = Memory::new(start(), Some(first), how);
+                    let answered = work(disk.clone(), &clock);
+                    std::thread::scope(|scope| {
+                        for loss in LOSSES {
+                            let mut left = disk.tree().clone();
+                            left.cut_power(loss);
+                            let when = format!("{how:?} at write {first}, lost {loss:?}");
+                            let (clock, answered) = (&clock, &answered);
+                            scope.spawn(move || stop_again(&left, how, clock, answered, &when));
+                        }
+                    });
+                    let done = !disk.failed();
+                    assert!(!done || answered.edited && answered.task && answered.decided);
+                    done
+                });
+                // The log's header, then the lines and files of four calls.
+                let stops = last - 1;
+                assert!(stops > 15, "only {stops} writes");
+            });
         }
-        // The log's header, then the lines and files of four calls.
-        assert!(stops > 15, "only {stops} writes");
-    }
+    });
+}
+
+/// Runs `case` with 1, 2, 3… on several threads, as the cases don't depend on each other, until
+/// one says it is done. Gives the first that is: each one before it ran.
+fn until_done(case: impl Fn(usize) -> bool + Sync) -> usize {
+    let next = AtomicUsize::new(1);
+    let done = AtomicUsize::new(usize::MAX);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    if n > done.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if case(n) {
+                        done.fetch_min(n, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    done.into_inner()
 }
 
 /// The next hub can stop too, while it cleans up.
