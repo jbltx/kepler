@@ -534,6 +534,33 @@ fn a_role_names_its_camera_which_may_follow_the_seat() {
     assert!(!project.cameras[0].follows_own());
 }
 
+/// A placement named `own` would change what `follow = "own"` means without a word.
+#[test]
+fn a_camera_that_follows_own_refuses_a_placement_named_own() {
+    let refused = shown(&broken("own-named", |root| {
+        edit_file(
+            root,
+            "cameras.toml",
+            "follow = \"mover-1\"",
+            "follow = \"own\"",
+        );
+        edit_file(
+            root,
+            "entities/mover.yaml",
+            "instanceId: mover-1",
+            "instanceId: own",
+        );
+    }));
+    assert!(
+        refused.contains(
+            &"cameras.toml: camera[0].follow: \"own\" is the entity of the seat, but a placement \
+              instance or controller is named own too: rename it"
+                .to_owned()
+        ),
+        "{refused:#?}"
+    );
+}
+
 #[test]
 fn a_role_names_a_camera_of_the_project() {
     assert_eq!(

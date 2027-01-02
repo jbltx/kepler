@@ -769,7 +769,15 @@ fn check_cameras<'n>(
         } else {
             seen.insert(entry.name.as_str(), file.to_owned());
         }
-        if let Some(follow) = &entry.follow
+        if entry.follow.as_deref() == Some(OWN) && names.entities.contains(OWN) {
+            add(
+                format!("{field}.follow"),
+                format!(
+                    "{OWN:?} is the entity of the seat, but a placement instance or controller is \
+                     named {OWN} too: rename it"
+                ),
+            );
+        } else if let Some(follow) = &entry.follow
             && follow != OWN
             && !names.entities.contains(follow.as_str())
         {
