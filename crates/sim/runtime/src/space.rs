@@ -237,6 +237,23 @@ mod tests {
         assert_eq!(answer(&world, Ask::Sight, e[1], e[0], &[]), Ok(vec![1]));
     }
 
+    /// The ray goes from one centre to the other, also away from the origin.
+    #[test]
+    fn a_body_sees_another_off_the_origin_unless_one_is_between() {
+        let (clear, e) = world(&[[0.0, 2.0, 0.0], [2.0, 2.0, 0.0]]);
+        assert_eq!(answer(&clear, Ask::Sight, e[0], e[1], &[]), Ok(vec![1]));
+        let (hidden, e) = world(&[[0.0, 2.0, 0.0], [2.0, 2.0, 0.0], [1.0, 2.0, 0.0]]);
+        assert_eq!(answer(&hidden, Ask::Sight, e[0], e[1], &[]), Ok(vec![0]));
+    }
+
+    /// Centres `SMALLEST` apart are far enough for a ray, so a third body around them can be first
+    /// on its way: at the same distance, the lowest entity is.
+    #[test]
+    fn centres_the_smallest_length_apart_take_a_ray() {
+        let (three, e) = world(&[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [SMALLEST, 0.0, 0.0]]);
+        assert_eq!(answer(&three, Ask::Sight, e[1], e[2], &[]), Ok(vec![0]));
+    }
+
     #[test]
     fn a_body_on_a_slanted_axis_is_in_a_cone_of_no_width() {
         let (world, e) = world(&[[1.0, 1.0, 0.0]]);
