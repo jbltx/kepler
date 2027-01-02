@@ -9,8 +9,8 @@ A small game: a hero who walks and casts, two goblins who see, chase and claw, a
 - `ui/`, `render/`, `sounds.toml`, `states.toml`, `figures.toml`, `cameras.toml`, `models/` and `sounds/` are the look and the sound.
 - `playtests/` are scripts of input actions, with what each must give. `cargo test -p kepler-arena --test project` plays them through `kepler-runtime`, with the blocks as native code and cooked to wasm.
 
-## The game before the blocks
+## Tests
 
-`src/`, `build.rs`, `examples/`, the other files of `tests/` and `legacy/` are the same game written in Rust, as the crate `kepler-arena`. Some of `apps/` and `gates/scenes` still use it. They go once nobody does. `legacy/` has its documents, screens and playtests with keys, [the demo](legacy/DEMO.md) and the setup of its hub.
+The crate `kepler-arena` holds only the tests, in `tests/`. `cargo test -p kepler-arena --test project` plays the playtests, and `--test marks` holds the markers of its models to their limits, as `cargo xtask anim` measures them.
 
-Its `legacy/entities/` and `legacy/playtests/` are those of `packages/js/games/arena` in [jbltx/UGAS](https://github.com/jbltx/UGAS) at 1.0.0-draft.37. Only the `expect` steps, the files `rounds_*` and `goblin_*`, and the playtests of rounds and goblins are ours. MIT, see [LICENSE](../../gates/ugas/LICENSE).
+Some of its documents started as those of `packages/js/games/arena` in [jbltx/UGAS](https://github.com/jbltx/UGAS) at 1.0.0-draft.37. MIT, see [LICENSE](../../gates/ugas/LICENSE).

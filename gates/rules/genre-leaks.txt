@@ -4,7 +4,6 @@
 # A new file or a higher count fails, here and against `main`: the check `loosening` wants
 # `gate-review` for it. Take a leak out, and `cargo xtask rules` writes the lower
 # count here: commit it. A reviewed exception goes in `exceptions.txt` instead, with `gate-review`.
-apps/kepler/Cargo.toml 2
 apps/player/src/look.rs 1
 crates/author/content/tests/load.rs 91
 crates/present/input/tests/remap.rs 2

@@ -1,8 +1,0 @@
-{
-  "members": [
-    { "agent": "fire", "roles": ["author"], "writes": ["entities/**", "playtests/**"] },
-    { "agent": "lava", "roles": ["author"], "writes": ["entities/**", "playtests/**"] },
-    { "agent": "watch", "roles": ["reviewer"], "writes": [] },
-    { "agent": "claude", "roles": ["player"], "writes": [] }
-  ]
-}

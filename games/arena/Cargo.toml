@@ -1,6 +1,6 @@
 [package]
 name = "kepler-arena"
-description = "The arena game: a hero who walks, two goblins, a fireball and lava"
+description = "The tests of arena, a project that plays with no Rust of its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,16 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-kepler-content = { workspace = true }
-kepler-ecs = { workspace = true }
-kepler-math = { workspace = true }
-kepler-physics = { workspace = true }
-kepler-replay = { workspace = true }
-kepler-spatial = { workspace = true }
-kepler-ugas = { workspace = true }
-serde = { workspace = true }
-xxhash-rust = { version = "0.8", features = ["xxh3"] }
+[lib]
+path = "src/lib.rs"
+doctest = false
 
 [dev-dependencies]
 # What `tests/project.rs` plays the project with: the systems of its blocks as native code, and cooked.
@@ -31,30 +24,15 @@ kepler-arena-block-rounds = { path = "blocks/rounds/systems/rounds" }
 kepler-arena-block-walk = { path = "blocks/walk/systems/walk" }
 kepler-anim = { workspace = true }
 kepler-cook = { workspace = true }
+kepler-physics = { workspace = true }
 # `cargo xtask anim` measures the markers of arena's models with the player's `--marks`.
 kepler-player = { path = "../../apps/player" }
 kepler-project = { workspace = true }
 kepler-protocol = { workspace = true }
+kepler-replay = { workspace = true }
 kepler-runtime = { path = "../../crates/sim/runtime" }
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-sdk = { workspace = true }
-toml = { workspace = true }
-# The net crates' tests over arena's rounds, which live here so that no crate needs a game.
-kepler-client = { workspace = true }
-kepler-delta = { workspace = true }
-kepler-netsim = { workspace = true }
-kepler-server = { workspace = true }
-# The soak gate's file, which `tests/soak.rs` includes for its counting allocator, plays it.
-kepler-testgame = { workspace = true }
-kepler-wire = { workspace = true }
+kepler-ugas = { workspace = true }
 serde_json = { workspace = true }
-
-# A wasm module without a runner, see there.
-[[example]]
-name = "arena_digest"
-crate-type = ["cdylib"]
-
-# The same, for replays with other documents.
-[[example]]
-name = "arena_replay"
-crate-type = ["cdylib"]
+toml = { workspace = true }

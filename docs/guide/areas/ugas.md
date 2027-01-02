@@ -29,7 +29,7 @@ A playtest is a JSON script: `set` gives an input or presses keys, `advance` let
             { "observe": "hero.Health", "expect": 80 }] }
 ```
 
-`kepler play --script <file> --game arena` plays one on arena. The hub runs the playtests of `playtests/` before it merges a workspace.
+`kepler play games/arena --script <file>` plays one on arena. The hub runs the playtests of `playtests/` before it merges a workspace.
 
 ## Scripts
 

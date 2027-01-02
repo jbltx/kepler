@@ -31,7 +31,6 @@ publish = false
 
 [workspace.dependencies]
 kepler-anim = { path = "crates/present/anim" }
-kepler-arena = { path = "games/arena" }
 kepler-audio = { path = "crates/present/audio" }
 kepler-audit = { path = "crates/author/audit" }
 kepler-blocks = { path = "crates/author/blocks" }

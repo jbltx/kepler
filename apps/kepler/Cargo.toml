@@ -48,6 +48,5 @@ tungstenite = { workspace = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
-kepler-arena = { workspace = true }
 kepler-ui = { workspace = true }
 rcgen = { workspace = true }

@@ -1668,7 +1668,6 @@ name = "kepler"
 version = "0.0.0"
 dependencies = [
  "kepler-anim",
- "kepler-arena",
  "kepler-audit",
  "kepler-blocks",
  "kepler-content",
@@ -1721,13 +1720,7 @@ dependencies = [
  "kepler-arena-block-reach",
  "kepler-arena-block-rounds",
  "kepler-arena-block-walk",
- "kepler-client",
- "kepler-content",
  "kepler-cook",
- "kepler-delta",
- "kepler-ecs",
- "kepler-math",
- "kepler-netsim",
  "kepler-physics",
  "kepler-player",
  "kepler-project",
@@ -1736,15 +1729,9 @@ dependencies = [
  "kepler-runtime",
  "kepler-script",
  "kepler-sdk",
- "kepler-server",
- "kepler-spatial",
- "kepler-testgame",
  "kepler-ugas",
- "kepler-wire",
- "serde",
  "serde_json",
  "toml",
- "xxhash-rust",
 ]
 
 [[package]]
