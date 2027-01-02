@@ -18,7 +18,7 @@ use kepler_ugas::{EffectId, EffectSpec, apply_from_world};
 
 pub const SEED: u64 = 7;
 /// The blocks that the testbed's `project.toml` adds.
-const BLOCKS: [&str; 5] = ["chase", "minds", "perception", "rounds", "walk"];
+const BLOCKS: [&str; 6] = ["chase", "minds", "perception", "reach", "rounds", "walk"];
 
 pub fn here() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -88,6 +88,7 @@ pub fn start_with(block: &str, script: Script, test: &str) -> Runtime {
         ("chase", kepler_block_chase::SCRIPT),
         ("minds", kepler_block_minds::SCRIPT),
         ("perception", kepler_block_perception::SCRIPT),
+        ("reach", kepler_block_reach::SCRIPT),
         ("rounds", kepler_block_rounds::SCRIPT),
         ("walk", kepler_block_walk::SCRIPT),
     ])

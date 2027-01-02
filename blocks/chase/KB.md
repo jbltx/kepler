@@ -22,7 +22,7 @@ It doesn't decide whom an agent perceives. Something else writes that: a percept
 
 An agent without `chase_targets` is left alone: the block neither moves nor stops it. So a game can take an agent over by removing the component, and give it back by writing it again.
 
-`chase_reached` is where an attack, a greeting or a pickup starts. The block only walks: another system reads `chase_reached` and acts.
+`chase_reached` is where an attack, a greeting or a pickup starts. The block only walks: another system reads `chase_reached` and acts, such as the reach block's.
 
 ## Change it
 

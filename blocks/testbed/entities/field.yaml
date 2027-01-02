@@ -28,6 +28,23 @@ attributeSets:
   - name: ThingSet
 ---
 kind: Controller
+name: Reacher
+attributeSets:
+  - name: ChaseAttributeSet
+abilities:
+  - abilityClass: ReachAbility
+---
+kind: GameplayEffect
+name: ReachEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: Size
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: Controller
 name: Strider
 attributeSets:
   - name: WalkAttributeSet
@@ -157,6 +174,16 @@ placements:
   - controller: Strider
     instanceId: strider
     position: [0, 0.4, 30]
+  # Far from the others, for the reach: a reacher, whom it reaches, and a walker without the ability.
+  - controller: Reacher
+    instanceId: reacher
+    position: [40, 0.4, 0]
+  - controller: Mark
+    instanceId: reached
+    position: [40, 0.4, 5]
+  - controller: Walker
+    instanceId: walker-3
+    position: [44, 0.4, 0]
 regions:
   - name: Hearth
     shape: Box

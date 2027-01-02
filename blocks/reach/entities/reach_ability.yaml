@@ -1,0 +1,35 @@
+# What an agent does to whom it reaches. Grant `ReachAbility` to the controller of each agent that
+# does it, and write `ReachEffect`: what the target takes. See KB.md.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Cooldown.Reach
+    description: The agent's ReachAbility is cooling down
+    allowMultiple: false
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_ability.json
+name: ReachAbility
+activationBlockedTags:
+  - State.Dead
+cooldown: ReachCooldown
+tasks:
+  - type: WaitDelay
+    params:
+      duration: 0.4  # the wind-up, in seconds
+  # Only if the target is still this near once the wind-up is over: a step back and it misses.
+  - type: ApplyEffectToTarget
+    params:
+      effectClass: ReachEffect
+      maxRange: 2.0
+metadata:
+  displayName: Reach
+  description: What an agent does to whom it reaches
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: ReachCooldown
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 1.9  # from the start: the wind-up, then 1.5 after the effect
+grantedTags:
+  - Cooldown.Reach

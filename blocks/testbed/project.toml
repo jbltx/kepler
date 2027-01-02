@@ -6,16 +6,19 @@ documents = [
     "blocks/chase/entities",
     "blocks/minds/entities",
     "blocks/perception/entities",
+    "blocks/reach/entities",
     "blocks/rounds/entities",
     "blocks/walk/entities",
 ]
 # Perception first, then minds: each writes `chase_targets`, and a decision that holds wins. The
 # chase reads it last.
+# The reach right after the chase, which writes whom each agent reaches.
 # The rounds last: a unit that goes down in this tick is out of the next one's perception.
 tick = [
     "perception/Perception",
     "minds/Mind",
     "chase/Chase",
+    "reach/Reach",
     "walk/Walk",
     "rounds/Rounds",
 ]
@@ -37,6 +40,12 @@ name = "perception"
 path = "blocks/perception"
 code = "blocks/perception/systems/perception/Cargo.toml"
 systems = ["Perception"]
+
+[[blocks]]
+name = "reach"
+path = "blocks/reach"
+code = "blocks/reach/systems/reach/Cargo.toml"
+systems = ["Reach"]
 
 [[blocks]]
 name = "rounds"
@@ -150,4 +159,22 @@ motion = "dynamic"
 placement = "strider"
 shape = "box"
 half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "reacher"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "reached"
+shape = "sphere"
+radius = 0.4
+motion = "dynamic"
+
+[[bodies]]
+placement = "walker-3"
+shape = "sphere"
+radius = 0.4
 motion = "dynamic"
