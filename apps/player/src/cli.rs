@@ -240,9 +240,10 @@ fn options(
 }
 
 /// With `natives`, the blocks' systems are linked into the program, and without a project folder
-/// it plays [`BESIDE`].
-pub fn run(natives: Option<crate::Natives>) -> ExitCode {
-    let beside = natives.is_some().then(beside);
+/// it plays the folder `data`, relative to the program's folder.
+pub fn run(natives: Option<(crate::Natives, &str)>) -> ExitCode {
+    let beside = natives.map(|(_, data)| beside(data));
+    let natives = natives.map(|(natives, _)| natives);
     let options = match options(lexopt::Parser::from_env(), beside) {
         Ok(Some(options)) => options,
         Ok(None) => {
@@ -304,16 +305,14 @@ fn play(options: &Options, natives: Option<crate::Natives>) -> Result {
     }
 }
 
-/// The folder of the project that a native build plays, beside its program: `kepler build` copies
-/// the project's data there.
-pub const BESIDE: &str = "project";
-
-/// [`BESIDE`], next to this program, or in the current folder if the program can't say where it is.
-fn beside() -> PathBuf {
+/// The folder `data` of the project that a native build plays, relative to the folder of this
+/// program, where `kepler build` put the project's data. Relative to the current folder if the
+/// program can't say where it is.
+fn beside(data: &str) -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|folder| folder.join(BESIDE)))
-        .unwrap_or_else(|| PathBuf::from(BESIDE))
+        .and_then(|exe| exe.parent().map(|folder| folder.join(data)))
+        .unwrap_or_else(|| PathBuf::from(data))
 }
 
 /// Plays the project in `folder`, in a window or for `--frames` without one, or prints its

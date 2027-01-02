@@ -47,7 +47,8 @@ pub fn run() -> std::process::ExitCode {
 
 /// Runs the player of a project that `kepler build` made: each block's systems are native code,
 /// linked into the program, and not cooked to wasm. Without a project folder on the command line,
-/// it plays the folder `project` beside the program.
-pub fn run_native(natives: Natives) -> std::process::ExitCode {
-    cli::run(Some(natives))
+/// it plays the folder `data`, relative to the program's folder: `project` beside it, or
+/// `../Resources/project` in a macOS bundle.
+pub fn run_native(natives: Natives, data: &str) -> std::process::ExitCode {
+    cli::run(Some((natives, data)))
 }

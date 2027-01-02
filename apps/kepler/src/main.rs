@@ -9,6 +9,7 @@ mod join;
 mod lag;
 mod live;
 mod mcp;
+mod package;
 mod play;
 mod player;
 mod project;

@@ -7,33 +7,42 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use lexopt::{Arg, Parser};
+use lexopt::{Arg, Parser, ValueExt as _};
 
+use crate::package::{self, Kind};
 use crate::play::{DONE, FAILED, Failure, exit, wrong};
 use crate::web;
 
-const USAGE: &str = "usage: kepler build <project folder> [--out <folder>] [--no-compile | --web]
+const USAGE: &str = "usage: kepler build <project folder> [--target <target>] [--out <folder>]
+                    [--no-compile]
 
-  Makes a native player for the project: a crate that links the engine's player and the script
-  crate of each block with systems, with a copy of the project's data. The player plays the
-  project as `kepler play` does in the wasm sandbox, with the same state hashes, but runs the
-  blocks' systems as native code. Use `kepler play` while you edit, and this to ship.
+  Makes the package of the project for a platform, ready to ship: its player, with the script
+  crate of each block with systems linked in as native code, and the files of the project that
+  the player reads. The player plays the project as `kepler play` does in the wasm sandbox, with
+  the same state hashes, and cooks nothing. Use `kepler play` while you edit, and this to ship.
 
-  --out <folder>   where the crate and the player go, by default build/<project name>
-  --no-compile     cooks the blocks, writes the crate and copies the data, but doesn't
-                   compile the player
-  --web            writes what the web player needs instead: the files that the project names, its
-                   blocks cooked to wasm, and their list, project.json. By default to
-                   build/<project name>-web. `node apps/player/web/run.mjs serve <project folder>`
-                   does it and serves them next to the page
+  --target <target>  the platform, by default the one this runs on. A native target builds only
+                     on its own system:
+                       linux    a folder with the program and its data, for a tarball
+                       windows  a folder with the .exe and its data, for a zip
+                       macos    an .app bundle with its Info.plist and its data
+                       web      what the web player reads: the project's files, its blocks cooked
+                                to wasm, and their list, project.json. `node
+                                apps/player/web/run.mjs serve <project folder>` does it and serves
+                                them next to the page
+                       ios, android  not yet: they need their own toolchains
+  --out <folder>     where it goes, by default build/<project name>, or build/<project name>-web
+                     for the web. A native build writes there the crate that links the player,
+                     and the package in the folder named by its target, such as linux/
+  --no-compile       cooks the blocks, writes the crate and the package's data, but doesn't
+                     compile the player
+  --web              the same as --target web
 
 Exit codes:
   0  built
   1  the project can't be built
   2  wrong arguments";
 
-/// The folder of the project's data, beside the player. `kepler-player` looks there.
-const DATA: &str = "project";
 /// The list of the files that `kepler build` made in the output folder, with their hashes: a
 /// rebuild removes those and nothing else. A crate name holds no `.`, so no player takes this
 /// name.
@@ -55,6 +64,7 @@ struct Options {
     out: Option<PathBuf>,
     no_compile: bool,
     web: bool,
+    target: Option<String>,
     /// The cargo to run, else `$CARGO` or `cargo`. Tests set it; no flag does.
     cargo: Option<PathBuf>,
     /// How to cook, else in the folder of `kepler play`. Tests set it; no flag does.
@@ -84,6 +94,7 @@ fn parse(args: &mut Parser) -> Result<Options, Failure> {
             Arg::Long("out") => options.out = Some(args.value()?.into()),
             Arg::Long("no-compile") => options.no_compile = true,
             Arg::Long("web") => options.web = true,
+            Arg::Long("target") => options.target = Some(args.value()?.string()?),
             Arg::Value(value) if options.project.is_none() => options.project = Some(value.into()),
             other => return Err(other.unexpected().into()),
         }
@@ -91,7 +102,13 @@ fn parse(args: &mut Parser) -> Result<Options, Failure> {
     if !options.help && options.project.is_none() {
         return Err(wrong("name the folder of the project"));
     }
-    if options.web && options.no_compile {
+    if options.web {
+        if options.target.as_ref().is_some_and(|t| t != "web") {
+            return Err(wrong("--web or --target, not both"));
+        }
+        options.target = Some("web".to_owned());
+    }
+    if options.no_compile && options.target.as_deref() == Some("web") {
         return Err(wrong("--web or --no-compile, not both"));
     }
     Ok(options)
@@ -108,10 +125,34 @@ fn build(options: Options) -> Result<u8, Failure> {
         failed(format!("{}: {}", folder.display(), lines.join("\n")))
     })?;
     let name = crate_name(&project.name);
-    if options.web {
-        let out = (options.out).unwrap_or_else(|| Path::new("build").join(format!("{name}-web")));
-        return build_web(&folder, &out);
-    }
+    let target = options.target.as_deref().or(options.web.then_some("web"));
+    let format = match target {
+        Some(target) => package::format(target).map_err(wrong)?,
+        None => package::here().ok_or_else(|| {
+            failed(format!(
+                "no package is made on {} yet; name a --target",
+                std::env::consts::OS
+            ))
+        })?,
+    };
+    let (target, here) = (format.target, std::env::consts::OS);
+    let native = match &format.kind {
+        Kind::Web => {
+            let out =
+                (options.out).unwrap_or_else(|| Path::new("build").join(format!("{name}-web")));
+            return build_web(&folder, &out);
+        }
+        Kind::Native(native) if native.os == here => native,
+        Kind::Native(native) => {
+            return Err(failed(format!(
+                "--target {target}: builds only on {}, and this is {here}. Run `kepler build` there",
+                native.os
+            )));
+        }
+        Kind::Later(what) => return Err(failed(format!("--target {target}: would be {what}"))),
+    };
+    let program = package::filled(native.program, &name, &project.name, false);
+    let data = package::filled(native.data, &name, &project.name, false);
     let out = options
         .out
         .unwrap_or_else(|| Path::new("build").join(&name));
@@ -126,8 +167,21 @@ fn build(options: Options) -> Result<u8, Failure> {
     remove_build(&out, &earlier).map_err(failed)?;
     // The earlier player went too: it was linked for other data.
     let mut made = vec![];
-    let written = write_crate(&out, &name, &blocks, &mut made)
-        .and_then(|()| copy_data(&folder, &out, DATA, &mut made));
+    let shipped = target;
+    let beside = package::data_from_program(&program, &data);
+    let written = write_crate(&out, &name, &blocks, &beside, &mut made)
+        .and_then(|()| write_data(&folder, &out, &format!("{shipped}/{data}"), &mut made))
+        .and_then(|()| {
+            let files = package::files(native, &name, &project.name);
+            files.iter().try_for_each(|(path, text)| {
+                write_file(
+                    &out,
+                    &format!("{shipped}/{path}"),
+                    text.as_bytes(),
+                    &mut made,
+                )
+            })
+        });
     // Also after a failed step, so that a rebuild removes what this one made.
     list(&out, &made).map_err(failed)?;
     written.map_err(failed)?;
@@ -140,13 +194,17 @@ fn build(options: Options) -> Result<u8, Failure> {
             .unwrap_or_else(|| "cargo".into())
             .into()
     });
-    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let file = format!("{shipped}/{program}");
     let copied =
         compile(&cargo, &out, &name).and_then(|built| copy_file(&built, &out, &file, &mut made));
     // Again, since cargo may have changed the lock file, also when it then failed.
     list(&out, &made).map_err(failed)?;
     copied.map_err(failed)?;
-    println!("built {}", out.join(file).display());
+    println!(
+        "built {}: ship {}",
+        out.join(file).display(),
+        out.join(shipped).display()
+    );
     Ok(DONE)
 }
 
@@ -286,10 +344,10 @@ fn crate_name(project: &str) -> String {
         })
         .collect();
     let name = name.trim_matches('-');
-    // The player goes beside the crate's own files and folders, so it can't take their names.
+    // The player goes beside its data folder, `project`, and a crate's folders keep their names.
     if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
         format!("project-{name}")
-    } else if [DATA, "src", "target", "test"].contains(&name) {
+    } else if ["project", "src", "target", "test"].contains(&name) {
         format!("{name}-player")
     } else {
         name.to_owned()
@@ -550,8 +608,9 @@ fn manifest(name: &str, engine: &Path, blocks: &[Linked]) -> String {
     text
 }
 
-/// The main.rs of the generated crate: it hands each block's systems to the player, by name.
-fn main_rs(blocks: &[Linked]) -> String {
+/// The main.rs of the generated crate: it hands each block's systems to the player, by name, with
+/// the folder of the project's data, `data`, relative to the program's folder.
+fn main_rs(blocks: &[Linked], data: &str) -> String {
     let mut text = String::from(
         "//! Made by `kepler build`: the player of a project, with its blocks' systems linked in.\n\
          //! Changed a block's code? Run it again: each number names the code in replays.\n\n\
@@ -564,21 +623,26 @@ fn main_rs(blocks: &[Linked]) -> String {
             block.block, block.alias, block.code
         );
     }
-    text.push_str(
-        "];\n\nfn main() -> std::process::ExitCode {\n    kepler_player::run_native(NATIVES)\n}\n",
+    let _ = write!(
+        text,
+        "];\n\n/// The project's data, from the program's folder.\nconst DATA: &str = {data:?};\n\n\
+         fn main() -> std::process::ExitCode {{\n    kepler_player::run_native(NATIVES, DATA)\n}}\n",
     );
     text
 }
+
+/// Writes the crate in `out`: see [`manifest`] and [`main_rs`].
 fn write_crate(
     out: &Path,
     name: &str,
     blocks: &[Linked],
+    data: &str,
     made: &mut Vec<String>,
 ) -> Result<(), String> {
     let engine = engine()?;
     let manifest = manifest(name, &engine, blocks);
     write_file(out, "Cargo.toml", manifest.as_bytes(), made)?;
-    write_file(out, "src/main.rs", main_rs(blocks).as_bytes(), made)?;
+    write_file(out, "src/main.rs", main_rs(blocks, data).as_bytes(), made)?;
     // The engine's versions of its dependencies, which its gates checked.
     copy_file(&engine.join("Cargo.lock"), out, "Cargo.lock", made)
 }
@@ -637,90 +701,14 @@ fn copy_file(
     std::fs::set_permissions(&to, permissions).map_err(|e| failed(&to, e))
 }
 
-/// Copies the project in `from` to the folder `to` in `out`, without build folders, hidden files
-/// and `out` itself, and adds each file to `made`. An empty folder isn't copied.
-fn copy_data(from: &Path, out: &Path, to: &str, made: &mut Vec<String>) -> Result<(), String> {
-    let skip = std::fs::canonicalize(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let root = std::fs::canonicalize(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    let mut copying = vec![root.clone()];
-    copy_all(
-        &root,
-        to,
-        &CopyTo {
-            out,
-            skip: &skip,
-            root: &root,
-        },
-        &mut copying,
-        made,
-    )
-}
-
-/// Where [`copy_all`] copies to, and what it leaves.
-struct CopyTo<'a> {
-    out: &'a Path,
-    skip: &'a Path,
-    root: &'a Path,
-}
-
-/// Copies `from` to the folder `to` in `out`. A link is copied as what it names, which must be in
-/// `root`: the export ships the project, never a file beside it. `copying` holds the real folders
-/// being copied, `from` last: a link back to one of them is a loop, even through sibling folders.
-fn copy_all(
-    from: &Path,
-    to: &str,
-    copy: &CopyTo,
-    copying: &mut Vec<PathBuf>,
-    made: &mut Vec<String>,
-) -> Result<(), String> {
-    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-    let mut entries: Vec<_> = std::fs::read_dir(from)
-        .map_err(|e| failed(from, e))?
-        .collect::<Result<_, _>>()
-        .map_err(|e| failed(from, e))?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in entries {
-        let name = entry.file_name();
-        let path = entry.path();
-        if name.to_string_lossy().starts_with('.') || name == "target" {
-            continue;
-        }
-        let Some(text) = name.to_str() else {
-            return Err(format!("{}: a name that isn't UTF-8", path.display()));
-        };
-        let relative = format!("{to}/{text}");
-        let kind = entry.file_type().map_err(|e| failed(&path, e))?;
-        let real = if kind.is_symlink() {
-            let real = std::fs::canonicalize(&path).map_err(|e| failed(&path, e))?;
-            if !real.starts_with(copy.root) {
-                return Err(format!(
-                    "{}: links to {}, outside the project",
-                    path.display(),
-                    real.display()
-                ));
-            }
-            real
-        } else {
-            path.clone()
-        };
-        if real.is_dir() {
-            if std::fs::canonicalize(&real).is_ok_and(|p| p == copy.skip) {
-                continue;
-            }
-            if kind.is_symlink() && (from.starts_with(&real) || copying.contains(&real)) {
-                return Err(format!(
-                    "{}: links to a folder that holds it, a loop",
-                    path.display()
-                ));
-            }
-            copying.push(real.clone());
-            copy_all(&real, &relative, copy, copying, made)?;
-            copying.pop();
-        } else {
-            copy_file(&real, copy.out, &relative, made)?;
-        }
-    }
-    Ok(())
+/// Writes the files of the project in `from` that the player reads to the folder `to` in `out`,
+/// as the web build takes them: not the rest of the folder, such as its sources, hidden files or
+/// build folders.
+fn write_data(from: &Path, out: &Path, to: &str, made: &mut Vec<String>) -> Result<(), String> {
+    let (_, files) = web::named(from).map_err(|f| f.1)?;
+    files
+        .iter()
+        .try_for_each(|(name, bytes)| write_file(out, &format!("{to}/{name}"), bytes, made))
 }
 
 /// Compiles the crate in `out` for release: where cargo put the player.
@@ -770,6 +758,55 @@ mod tests {
         kepler_project::load(folder).unwrap_or_else(|problems| panic!("{problems:#?}"))
     }
 
+    /// The native package of the system that the tests run on.
+    fn native_here() -> (&'static str, &'static package::Native) {
+        let format = package::here().expect("a package for this system");
+        let Kind::Native(native) = &format.kind else {
+            panic!("{} isn't native", format.target);
+        };
+        (format.target, native)
+    }
+
+    /// The data of the package in `out`, of the project `name`.
+    fn data(out: &Path, name: &str) -> PathBuf {
+        let (target, native) = native_here();
+        out.join(target)
+            .join(package::filled(native.data, name, name, false))
+    }
+
+    /// The program of the package in `out`, of the project `name`, relative to `out`.
+    fn program(name: &str) -> String {
+        let (target, native) = native_here();
+        format!(
+            "{target}/{}",
+            package::filled(native.program, name, name, false)
+        )
+    }
+
+    /// The neutral project's name.
+    const NAME: &str = "drift-field";
+
+    /// Copies the folder `from` to `to`, all of it.
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                copy_tree(&path, &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+
+    /// Adds a document that the project reads to its folder `entities`.
+    fn add_document(project: &Path, file: &str) {
+        let text = "$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json\n\
+                    tags:\n  - tag: State.Added\n    description: Added by a test\n    \
+                    allowMultiple: false\n";
+        std::fs::write(project.join("entities").join(file), text).unwrap();
+    }
+
     /// The neutral project of the runtime's tests, in a folder of its own, whose block names its
     /// script crate as its code instead of a wasm file.
     fn neutral(name: &str) -> PathBuf {
@@ -778,7 +815,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).unwrap();
         let project = scratch.join("game");
-        copy_data(&engine_path(RUNTIME), &scratch, "game", &mut vec![]).unwrap();
+        copy_tree(&engine_path(RUNTIME), &project);
         let manifest = project.join("project.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
         let text = text.replace("blocks/drift/drift.wasm", &format!("{DRIFT}/Cargo.toml"));
@@ -844,14 +881,15 @@ mod tests {
                 code: xxhash_rust::xxh3::xxh3_64(&wasm),
             }]
         );
-        let main = main_rs(&blocks);
+        let main = main_rs(&blocks, "project");
         let line = format!(
             "(\"drift\", block_kepler_runtime_test_drift::SCRIPT, {:#018x}),",
             blocks[0].code
         );
         assert!(main.contains(&line), "{main}");
         assert!(
-            main.contains("kepler_player::run_native(NATIVES)"),
+            main.contains("kepler_player::run_native(NATIVES, DATA)")
+                && main.contains("const DATA: &str = \"project\";"),
             "{main}"
         );
         let manifest = manifest("drift-field", &engine().unwrap(), &blocks);
@@ -997,7 +1035,7 @@ mod tests {
             dependencies["block_more_moves_2"]["package"].as_str(),
             Some("more_moves")
         );
-        let main = main_rs(&blocks);
+        let main = main_rs(&blocks, "project");
         for line in [
             "(\"a\", block_moves::SCRIPT, 0x0000000000000000),",
             "(\"b\", block_moves::SCRIPT, 0x0000000000000000),",
@@ -1043,52 +1081,36 @@ mod tests {
         path
     }
 
-    /// A link is copied as what it names inside the project; a link out of it stops the build,
-    /// whether it names a file or a folder, and so does a link to a folder that holds it.
-    #[cfg(unix)]
+    /// The package holds the files that the player reads, as the web build takes them: not the
+    /// sources of the blocks' code, a hidden file, a file that the project doesn't name or one
+    /// behind a link.
     #[test]
-    fn links_never_bring_files_from_outside_the_project() {
-        use std::os::unix::fs::symlink;
-        let project = neutral("links-out");
+    fn the_package_holds_only_what_the_player_reads() {
+        let project = neutral("only-read");
         let scratch = project.parent().unwrap().to_owned();
-        let secret = scratch.join("secret");
-        std::fs::create_dir_all(&secret).unwrap();
-        std::fs::write(secret.join("key"), "private").unwrap();
-        symlink(project.join("project.toml"), project.join("inside.toml")).unwrap();
-        symlink(project.join("blocks"), project.join("more")).unwrap();
+        std::fs::write(project.join("notes.txt"), "mine").unwrap();
+        std::fs::write(project.join(".token"), "secret").unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::write(scratch.join("secret"), "private").unwrap();
+            std::os::unix::fs::symlink(scratch.join("secret"), project.join("entities/key"))
+                .unwrap();
+        }
         let out = scratch.join("out");
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
-        let data = out.join(DATA);
-        assert!(data.join("inside.toml").is_file());
-        assert!(data.join("more/drift/block.toml").is_file());
-
-        for (link, target) in [
-            ("key", secret.join("key")),
-            ("secrets", secret.clone()),
-            ("loop", project.join("blocks")),
+        let data = data(&out, NAME);
+        assert!(data.join("project.toml").is_file());
+        assert!(data.join("entities/field.yaml").is_file());
+        assert!(data.join(format!("{DRIFT}/Cargo.toml")).is_file());
+        for left in [
+            &format!("{DRIFT}/src"),
+            "notes.txt",
+            ".token",
+            "entities/key",
         ] {
-            let at = if link == "loop" {
-                project.join("blocks/drift/loop")
-            } else {
-                project.join(link)
-            };
-            symlink(&target, &at).unwrap();
-            let Err(Failure(code, said)) = no_compile(&project, &out) else {
-                panic!("copied the link {link}");
-            };
-            assert_eq!(code, FAILED);
-            assert!(
-                said.contains("outside the project") || said.contains("holds it"),
-                "{said}"
-            );
-            std::fs::remove_file(&at).unwrap();
+            assert!(!data.join(left).exists(), "{left} was shipped");
         }
-        let copied = std::fs::read_dir(&data).unwrap();
-        assert!(
-            copied
-                .flatten()
-                .all(|e| e.file_name() != "key" && e.file_name() != "secrets")
-        );
+        loaded(&data);
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
@@ -1160,19 +1182,20 @@ mod tests {
         std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cargo = cargo_for(&scratch, &name, &built);
         assert_eq!(compiled(&project, &out, cargo).ok(), Some(DONE));
-        let player = out.join(&name);
+        let player = out.join(program(&name));
         assert_eq!(std::fs::read_to_string(&player).unwrap(), "the player");
         assert_eq!(
             player.metadata().unwrap().permissions().mode() & 0o111,
             0o111
         );
         let files = listed(&out);
+        let shipped = data(Path::new(""), &name).join("project.toml");
         for file in [
-            &name,
+            &program(&name),
             "Cargo.toml",
             "Cargo.lock",
             "src/main.rs",
-            "project/project.toml",
+            &shipped.to_string_lossy(),
         ] {
             assert!(files.iter().any(|f| f == file), "{file} in {files:?}");
         }
@@ -1193,7 +1216,7 @@ mod tests {
         std::fs::write(&built, "the old player").unwrap();
         let cargo = cargo_for(&scratch, &name, &built);
         assert_eq!(compiled(&project, &out, cargo).ok(), Some(DONE));
-        std::fs::write(project.join("new"), "").unwrap();
+        add_document(&project, "new.yaml");
 
         let Err(Failure(code, said)) = compiled(&project, &out, fake_cargo(&scratch, "exit 101"))
         else {
@@ -1201,13 +1224,15 @@ mod tests {
         };
         assert_eq!(code, FAILED);
         assert!(said.starts_with("cargo couldn't build"), "{said}");
-        assert!(!out.join(&name).exists());
-        assert!(out.join(DATA).join("new").exists());
-        assert!(listed(&out).contains(&"project/new".to_owned()));
+        assert!(!out.join(program(&name)).exists());
+        let new = data(&out, &name).join("entities/new.yaml");
+        assert!(new.exists());
+        let listed_new = data(Path::new(""), &name).join("entities/new.yaml");
+        assert!(listed(&out).contains(&listed_new.to_string_lossy().into_owned()));
 
-        std::fs::remove_file(project.join("new")).unwrap();
+        std::fs::remove_file(project.join("entities/new.yaml")).unwrap();
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
-        assert!(!out.join(DATA).join("new").exists());
+        assert!(!new.exists());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
@@ -1250,7 +1275,9 @@ mod tests {
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         let list = std::fs::read_to_string(out.join(LIST)).unwrap();
         let main = std::fs::read_to_string(out.join("src/main.rs")).unwrap();
-        for theirs in ["notes.txt", "project/mine", "docs/readme", "src/lib.rs"] {
+        let (target, _) = native_here();
+        let in_data = format!("{target}/project/mine");
+        for theirs in ["notes.txt", &in_data, "docs/readme", "src/lib.rs"] {
             let path = out.join(theirs);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "mine").unwrap();
@@ -1271,7 +1298,7 @@ mod tests {
                 std::fs::read_to_string(out.join("src/main.rs")).unwrap(),
                 main
             );
-            assert!(out.join(DATA).join("project.toml").is_file());
+            assert!(data(&out, NAME).join("project.toml").is_file());
             std::fs::remove_file(&path).unwrap();
             if theirs.starts_with("docs") {
                 std::fs::remove_dir(out.join("docs")).unwrap();
@@ -1293,7 +1320,9 @@ mod tests {
         let out = scratch.join("out");
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         let list = std::fs::read_to_string(out.join(LIST)).unwrap();
-        for changed in ["src/main.rs", "project/project.toml", "Cargo.lock"] {
+        let (target, _) = native_here();
+        let in_data = format!("{target}/project/project.toml");
+        for changed in ["src/main.rs", &in_data, "Cargo.lock"] {
             let path = out.join(changed);
             let was = std::fs::read(&path).unwrap();
             std::fs::write(&path, "changed").unwrap();
@@ -1312,7 +1341,7 @@ mod tests {
         #[cfg(unix)]
         {
             let theirs = scratch.join("theirs.rs");
-            std::fs::write(&theirs, main_rs(&[])).unwrap();
+            std::fs::write(&theirs, main_rs(&[], "project")).unwrap();
             std::fs::remove_file(out.join("src/main.rs")).unwrap();
             std::os::unix::fs::symlink(&theirs, out.join("src/main.rs")).unwrap();
             let Err(Failure(_, said)) = no_compile(&project, &out) else {
@@ -1332,21 +1361,20 @@ mod tests {
         let project = neutral("unchanged");
         let scratch = project.parent().unwrap().to_owned();
         let out = scratch.join("out");
-        std::fs::create_dir_all(project.join("levels")).unwrap();
-        std::fs::write(project.join("levels/old"), "old").unwrap();
+        add_document(&project, "old.yaml");
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
-        assert!(out.join(DATA).join("levels/old").is_file());
+        assert!(data(&out, NAME).join("entities/old.yaml").is_file());
         std::fs::create_dir_all(out.join(CARGO_TARGET).join("release")).unwrap();
         std::fs::write(out.join(CARGO_TARGET).join("release/cache"), "cargo's").unwrap();
 
-        std::fs::remove_dir_all(project.join("levels")).unwrap();
-        std::fs::write(project.join("new"), "new").unwrap();
+        std::fs::remove_file(project.join("entities/old.yaml")).unwrap();
+        add_document(&project, "new.yaml");
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
-        assert!(!out.join(DATA).join("levels").exists());
-        assert!(out.join(DATA).join("new").is_file());
+        assert!(!data(&out, NAME).join("entities/old.yaml").exists());
+        assert!(data(&out, NAME).join("entities/new.yaml").is_file());
         assert!(out.join(CARGO_TARGET).join("release/cache").is_file());
         let files = listed(&out);
-        assert!(!files.iter().any(|f| f.contains("levels")), "{files:?}");
+        assert!(!files.iter().any(|f| f.contains("old.yaml")), "{files:?}");
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
@@ -1413,38 +1441,18 @@ mod tests {
             std::fs::write(&manifest, text).unwrap();
         };
         assert_eq!(compiled("drift-field"), Some(DONE));
-        assert!(out.join("drift-field").is_file());
+        assert!(out.join(program("drift-field")).is_file());
 
         rename("drift-field", "Alpha");
         assert_eq!(compiled("alpha"), Some(DONE));
-        assert!(!out.join("drift-field").exists());
-        assert!(out.join("alpha").is_file());
+        assert!(!out.join(program("drift-field")).exists());
+        assert!(out.join(program("alpha")).is_file());
 
         rename("Alpha", "Beta");
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
-        assert!(!out.join("alpha").exists());
-        assert!(!out.join("beta").exists());
-        assert!(!listed(&out).contains(&"alpha".to_owned()));
-        std::fs::remove_dir_all(&scratch).unwrap();
-    }
-
-    /// Two folders that link to each other are a loop too: the build stops instead of copying
-    /// them without end.
-    #[cfg(unix)]
-    #[test]
-    fn links_between_sibling_folders_are_a_loop() {
-        use std::os::unix::fs::symlink;
-        let project = neutral("siblings");
-        let scratch = project.parent().unwrap().to_owned();
-        std::fs::create_dir_all(project.join("a")).unwrap();
-        std::fs::create_dir_all(project.join("b")).unwrap();
-        symlink(project.join("b"), project.join("a/link")).unwrap();
-        symlink(project.join("a"), project.join("b/link")).unwrap();
-        let Err(Failure(code, said)) = no_compile(&project, &scratch.join("out")) else {
-            panic!("copied a loop");
-        };
-        assert_eq!(code, FAILED);
-        assert!(said.contains("a loop"), "{said}");
+        assert!(!out.join(program("alpha")).exists());
+        assert!(!out.join(program("beta")).exists());
+        assert!(!listed(&out).contains(&program("alpha")));
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
@@ -1472,7 +1480,7 @@ mod tests {
     fn the_project_is_never_replaced() {
         let game = neutral("itself");
         let scratch = game.parent().unwrap().to_owned();
-        let project = scratch.join(DATA);
+        let project = scratch.join("project");
         std::fs::rename(&game, &project).unwrap();
         for out in [
             scratch.clone(),
@@ -1496,9 +1504,9 @@ mod tests {
         let project = neutral("others");
         let scratch = project.parent().unwrap().to_owned();
         let other = scratch.join("workspace");
-        std::fs::create_dir_all(other.join(DATA)).unwrap();
+        std::fs::create_dir_all(other.join("project")).unwrap();
         std::fs::write(other.join("Cargo.toml"), "[package]\nname = \"mine\"\n").unwrap();
-        std::fs::write(other.join(DATA).join("notes"), "mine").unwrap();
+        std::fs::write(other.join("project/notes"), "mine").unwrap();
         let Err(Failure(code, said)) = no_compile(&project, &other) else {
             panic!("built over another crate");
         };
@@ -1508,7 +1516,7 @@ mod tests {
             std::fs::read_to_string(other.join("Cargo.toml")).unwrap(),
             "[package]\nname = \"mine\"\n"
         );
-        assert!(other.join(DATA).join("notes").is_file());
+        assert!(other.join("project/notes").is_file());
         assert!(!other.join("src").exists());
 
         let out = scratch.join("out");
@@ -1523,9 +1531,9 @@ mod tests {
         let project = neutral("dotdot");
         let scratch = project.parent().unwrap().to_owned();
         let other = scratch.join("workspace");
-        std::fs::create_dir_all(other.join(DATA)).unwrap();
+        std::fs::create_dir_all(other.join("project")).unwrap();
         std::fs::write(other.join("Cargo.toml"), "[package]\nname = \"mine\"\n").unwrap();
-        std::fs::write(other.join(DATA).join("notes"), "mine").unwrap();
+        std::fs::write(other.join("project/notes"), "mine").unwrap();
         let Err(Failure(code, said)) = no_compile(&project, &other.join("missing/..")) else {
             panic!("built over another crate");
         };
@@ -1535,12 +1543,12 @@ mod tests {
             std::fs::read_to_string(other.join("Cargo.toml")).unwrap(),
             "[package]\nname = \"mine\"\n"
         );
-        assert!(other.join(DATA).join("notes").is_file());
+        assert!(other.join("project/notes").is_file());
         assert!(!other.join("missing").exists());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
-    /// `--no-compile` writes the crate and a copy of the project, without its build folders and
+    /// `--no-compile` writes the crate and the project's data, without its build folders and
     /// without the output folder inside it.
     #[test]
     fn the_crate_and_the_data_are_written() {
@@ -1558,7 +1566,7 @@ mod tests {
         assert!(out.join("Cargo.toml").is_file());
         assert!(out.join("Cargo.lock").is_file());
         assert!(out.join("src/main.rs").is_file());
-        let data = out.join(DATA);
+        let data = data(&out, NAME);
         assert!(data.join("project.toml").is_file());
         assert!(data.join("blocks/drift/block.toml").is_file());
         assert!(!data.join("target").exists());
@@ -1592,6 +1600,75 @@ mod tests {
         std::fs::remove_dir_all(&scratch).unwrap();
         let mut both = Parser::from_iter(["build", "p", "--web", "--no-compile"]);
         assert!(parse(&mut both).is_err());
+    }
+
+    /// `--target` picks a row of the table: one of no row is a wrong argument, a native one of
+    /// another system and a later one can't be built, and each says why before anything is
+    /// written.
+    #[test]
+    fn the_target_picks_the_package() {
+        let project = engine_path(RUNTIME);
+        let scratch =
+            std::env::temp_dir().join(format!("kepler-build-target-{}", std::process::id()));
+        let out = scratch.join("out");
+        let built = |target: &str| {
+            let mut args = Parser::from_iter(["build", "p", "--target", target, "--no-compile"]);
+            let mut options = parse(&mut args).unwrap();
+            options.project = Some(project.clone());
+            options.out = Some(out.clone());
+            options.cook = Some(Cooking::Free);
+            build(options)
+        };
+        let Err(Failure(code, said)) = built("dos") else {
+            panic!("built for dos");
+        };
+        assert_eq!(code, crate::play::USED_WRONG);
+        assert!(said.contains("choose one of linux"), "{said}");
+        for target in ["ios", "android"] {
+            let Err(Failure(code, said)) = built(target) else {
+                panic!("built for {target}");
+            };
+            assert_eq!(code, FAILED);
+            assert!(said.contains("doesn't make it yet"), "{said}");
+        }
+        let (here, _) = native_here();
+        let other = ["linux", "windows", "macos"]
+            .into_iter()
+            .find(|t| *t != here)
+            .unwrap();
+        let Err(Failure(code, said)) = built(other) else {
+            panic!("built for {other}");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.contains("builds only on"), "{said}");
+        assert!(!out.exists());
+
+        let mut both = Parser::from_iter(["build", "p", "--web", "--target", here]);
+        assert!(parse(&mut both).is_err());
+        let mut same = Parser::from_iter(["build", "p", "--web", "--target", "web"]);
+        assert_eq!(parse(&mut same).unwrap().target.as_deref(), Some("web"));
+    }
+
+    /// The platform's own files go in the package, with the project's names in them.
+    #[test]
+    fn the_package_has_its_platforms_files() {
+        let project = neutral("platform");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
+        let (target, native) = native_here();
+        for (path, text) in package::files(native, NAME, NAME) {
+            let made = std::fs::read_to_string(out.join(target).join(&path)).unwrap();
+            assert_eq!(made, text, "{path}");
+        }
+        let main = std::fs::read_to_string(out.join("src/main.rs")).unwrap();
+        let data = package::data_from_program(native.program, native.data);
+        let data = package::filled(&data, NAME, NAME, false);
+        assert!(
+            main.contains(&format!("const DATA: &str = {data:?};")),
+            "{main}"
+        );
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
