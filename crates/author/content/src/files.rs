@@ -90,9 +90,18 @@ pub struct Memory {
 }
 
 impl Memory {
-    #[must_use]
-    pub fn new(files: BTreeMap<String, Vec<u8>>) -> Self {
-        Self { files }
+    /// # Errors
+    /// `InvalidInput` if a path isn't written in its one plain form, such as `/a`, `a//b`,
+    /// `a/./b` or `a/../b`. Listing a folder could then name the folder itself as its child, and
+    /// a walk would never end.
+    pub fn new(files: BTreeMap<String, Vec<u8>>) -> io::Result<Self> {
+        for name in files.keys() {
+            if name.is_empty() || Self::key(Path::new(name)).as_ref() != Some(name) {
+                let message = format!("{name:?} isn't a plain path from the root");
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+            }
+        }
+        Ok(Self { files })
     }
 
     /// `path` as a key, or `None` for a path that can't name a file here, such as one with `..`.
@@ -177,6 +186,33 @@ mod tests {
             ("documents/more/scene.json".to_owned(), b"{}".to_vec()),
             ("documents-old.txt".to_owned(), vec![]),
         ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn memory_refuses_a_path_that_would_list_a_folder_in_itself() {
+        for name in [
+            "",
+            ".",
+            "./game.yaml",
+            "documents/./game.yaml",
+            "documents/.",
+            "documents//game.yaml",
+            "documents/",
+            "/documents/game.yaml",
+            "//game.yaml",
+            "../game.yaml",
+            "documents/../game.yaml",
+            "documents/..",
+        ] {
+            let files = BTreeMap::from([(name.to_owned(), vec![])]);
+            let error = Memory::new(files).expect_err(name);
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        // Names that only start with a dot are plain.
+        let files = BTreeMap::from([("documents/.hidden/..game.yaml".to_owned(), vec![])]);
+        assert!(Memory::new(files).is_ok());
     }
 
     #[test]

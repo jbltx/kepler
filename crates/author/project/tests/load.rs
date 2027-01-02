@@ -996,11 +996,11 @@ fn files_of(root: &Path, folder: &Path, into: &mut std::collections::BTreeMap<St
 fn a_project_in_memory_loads_as_from_its_folder() {
     let mut files = std::collections::BTreeMap::new();
     files_of(&example(), &example(), &mut files);
-    let memory = kepler_content::Memory::new(files.clone());
+    let memory = kepler_content::Memory::new(files.clone()).unwrap();
     let project = kepler_project::load_in(&memory, Path::new("")).unwrap();
     assert_eq!(format!("{project:?}"), format!("{:?}", loaded()));
     // And a missing document is a problem, as on disk.
     files.retain(|name, _| !name.starts_with("entities/"));
-    let memory = kepler_content::Memory::new(files);
+    let memory = kepler_content::Memory::new(files).unwrap();
     assert!(kepler_project::load_in(&memory, Path::new("")).is_err());
 }
