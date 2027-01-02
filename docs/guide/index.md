@@ -22,10 +22,10 @@ cargo install --locked --path apps/kepler
 
 ## Play arena
 
-Arena is the sample game: a hero, goblins, a fireball and lava.
+Arena is a sample game, a project of blocks in `games/arena`: a hero, goblins, a fireball and lava. The player plays the project folder that it is given.
 
 ```bash
-cargo run --release -p kepler-player
+cargo run --release -p kepler-player -- games/arena
 ```
 
 `--help` lists its options and keys.
