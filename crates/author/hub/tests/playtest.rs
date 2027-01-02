@@ -20,7 +20,7 @@ use std::{
 };
 
 use kepler_hub::{
-    Client, Found, Game, Limits, Load, Past, Playtests, Server, World, serve_playtests,
+    Client, Found, Game, Instances, Limits, Load, Past, Playtests, Server, World, serve_playtests,
 };
 use kepler_protocol::{
     InputValue, Revision, Seed, Sequence, SessionId, StateHash, WorkspaceId, edit as edits,
@@ -169,7 +169,9 @@ impl Game for Walker {
     fn observe(&self) -> Value {
         json!({ "process": process::id(), "loads": self.loads })
     }
+}
 
+impl Instances for Walker {
     fn has(&self, instance: &str) -> bool {
         instance == "walker"
     }

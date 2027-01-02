@@ -639,3 +639,90 @@ fn a_block_of_source_is_cooked_as_it_is() {
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("the block `spin` doesn't cook"), "{stderr}");
 }
+
+/// A copy of the project `tests/projects/<name>`, with these playtests in its `playtests` folder.
+fn with_playtests(folder: &Folder, name: &str, playtests: &[(&str, Value)]) -> String {
+    let to = folder.0.join(name);
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects");
+    copy(&from.join(name), &to);
+    for (file, value) in playtests {
+        let path = to.join("playtests").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+    }
+    to.to_str().unwrap().to_owned()
+}
+
+/// Player 0 holds `Hum` for half a second. Only a player in the role `pilot` hums the thing.
+fn hum(hums: f64) -> Value {
+    json!({ "steps": [
+        { "set": { "Hum": 1 } },
+        { "advance": 0.5 },
+        { "observe": "hummed" },
+        { "expect": "thing", "attributes": { "Hums": hums } },
+    ] })
+}
+
+#[test]
+fn a_project_plays_each_of_its_playtests_with_its_players_seated() {
+    let folder = Folder::new();
+    let playtests = [("hum.json", hum(30.0)), ("more/again.json", hum(30.0))];
+    let project = with_playtests(&folder, "seated", &playtests);
+    let (code, stdout, stderr) = kepler(&["play", &project]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("playtests/hum.json: passed in 30 ticks"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("playtests/more/again.json: passed"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("2 playtests, 0 failed"), "{stdout}");
+    // The state hash at each `observe`, the same in both.
+    let hashes: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("@30 hummed "))
+        .collect();
+    assert_eq!(hashes.len(), 2, "{stdout}");
+    assert_eq!((hashes[0].len(), hashes[0]), (16, hashes[1]));
+    // It writes no replay.
+    let written = fs::read_dir(Path::new(&project).join("playtests")).unwrap();
+    assert_eq!(written.count(), 2);
+}
+
+#[test]
+fn a_failed_expectation_names_the_file_the_step_the_tick_and_both_values() {
+    let folder = Folder::new();
+    let playtests = [("hum.json", hum(31.0)), ("right.json", hum(30.0))];
+    let project = with_playtests(&folder, "seated", &playtests);
+    let (code, stdout, stderr) = kepler(&["play", &project]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let why = "playtests/hum.json: step 4, tick 30: Hums of thing is 30, expected 31";
+    assert!(stdout.contains(why), "{stdout}");
+    assert!(stdout.contains("playtests/hum.json: FAILED"), "{stdout}");
+    assert!(stdout.contains("playtests/right.json: passed"), "{stdout}");
+    assert!(stdout.contains("2 playtests, 1 failed"), "{stdout}");
+}
+
+#[test]
+fn an_expectation_of_what_the_project_lacks_is_refused() {
+    let folder = Folder::new();
+    let typo = json!({ "steps": [{ "advance": 0.1 }, { "expect": "thnig" }] });
+    let project = with_playtests(&folder, "seated", &[("typo.json", typo)]);
+    let (code, _, stderr) = kepler(&["play", &project]);
+    assert_eq!(code, 2, "{stderr}");
+    let why = "playtests/typo.json: step 2: no instance is named `thnig`";
+    assert!(stderr.contains(why), "{stderr}");
+}
+
+#[test]
+fn a_project_without_playtests_says_where_they_go() {
+    let project = still();
+    let (code, _, stderr) = kepler(&["play", project.to_str().unwrap()]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("no playtest in `playtests/`") && stderr.contains("--script"),
+        "{stderr}"
+    );
+}

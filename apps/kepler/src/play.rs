@@ -20,7 +20,8 @@ use crate::{
     live,
 };
 
-const USAGE: &str = "usage: kepler play <project> --script <file> [--out <file>]
+const USAGE: &str = "usage: kepler play <project>
+       kepler play <project> --script <file> [--out <file>]
        kepler play --script <file> [--game <name>] [--out <file>]
        kepler play <project> --hub [--out <file>] [--ticks <n>] [--page <folder>] [--bind <address>]
                    [--port <n>] [--listen <address> --cert <file> --key <file> [--shared-address]]
@@ -32,7 +33,14 @@ Runs the steps of a script and records them.
                  the systems of its blocks. The script is a playtest: `set` gives input actions
                  of a player their values until a later `set`, such as
                  {\"set\": {\"Push\": 1}, \"player\": 0}; `advance` takes seconds; `observe`
-                 prints the tick. `kepler replay check <replay> --project <project>` checks it
+                 prints the tick and the state hash; `expect` names an instance and the values of
+                 its attributes, the tags it has and those it hasn't, such as
+                 {\"expect\": \"crate\", \"attributes\": {\"Health\": 100}, \"without\": [\"State.Dead\"]}.
+                 Player 0 sits at the start, any other when a step first sets their actions,
+                 as a server seats people who join: in the first role with a seat left.
+                 `kepler replay check <replay> --project <project>` checks it.
+                 Without --script, it plays each JSON file of the project's playtests/ folder
+                 and writes no replay
 
 Without a project, a script is JSON:
 
@@ -90,7 +98,7 @@ A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
 
 Exit codes:
   0  done
-  1  a value wasn't the expected one. The replay is written
+  1  a value wasn't the expected one. The replay is written, if one was asked
   2  wrong arguments, or a script that can't run. Nothing is written";
 
 pub const DONE: u8 = 0;
@@ -131,6 +139,7 @@ pub fn run(mut args: Parser) -> ExitCode {
             (games::find(&options.game).map_err(wrong)?.play)(&options)
         }
         Some(Command::Live(options)) => live::run(*options),
+        Some(Command::Playtests(project)) => crate::project::playtests(&project),
         Some(Command::Join(options)) => crate::join::run(&options),
         None => {
             println!("{USAGE}");
@@ -149,6 +158,8 @@ pub struct Options {
 
 enum Command {
     Join(crate::join::Options),
+    /// Each playtest of the project in this folder.
+    Playtests(PathBuf),
     Script(Options),
     Live(Box<live::Options>),
 }
@@ -239,7 +250,24 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     if hashes.is_some() {
         return Err(wrong("--hashes belongs to --join"));
     }
-    let script = script.ok_or_else(|| wrong("say which script to play with --script <file>"))?;
+    let script = match (script, &project, &game) {
+        (Some(script), ..) => script,
+        (None, Some(_), Some(_)) => {
+            return Err(wrong("the runtime plays a project: leave out --game"));
+        }
+        (None, Some(project), None) if out.is_none() => {
+            return Ok(Some(Command::Playtests(project.clone())));
+        }
+        (None, Some(_), None) => {
+            return Err(wrong(
+                "a project's playtests write no replay: leave out --out, or name one with \
+                 --script <file>",
+            ));
+        }
+        (None, None, _) => {
+            return Err(wrong("say which script to play with --script <file>"));
+        }
+    };
     // A project folder: the runtime runs it. Without one, the script brings its UGAS scene.
     let game = match (&project, game) {
         (Some(_), Some(_)) => {
@@ -382,8 +410,16 @@ pub enum Line {
         step: usize,
         refused: String,
     },
-    /// An `observe` of a playtest.
-    Label { tick: u64, label: String },
+    /// An `observe` of a playtest, with the state hash there.
+    Label { tick: u64, label: String, hash: u64 },
+    /// What an `expect` of a playtest wanted and didn't get, such as `Health of crate is 50,
+    /// expected 100`.
+    Unmet {
+        file: String,
+        tick: u64,
+        step: usize,
+        why: String,
+    },
 }
 
 impl fmt::Display for Line {
@@ -407,7 +443,13 @@ impl fmt::Display for Line {
                 step,
                 refused,
             } => write!(f, "@{tick} step {step}: UGAS refused it: {refused}"),
-            Self::Label { tick, label } => write!(f, "@{tick} {label}"),
+            Self::Label { tick, label, hash } => write!(f, "@{tick} {label} {hash:016x}"),
+            Self::Unmet {
+                file,
+                tick,
+                step,
+                why,
+            } => write!(f, "{file}: step {step}, tick {tick}: {why}"),
         }
     }
 }
@@ -417,7 +459,7 @@ pub struct Played<I> {
     pub replay: Replay<I>,
     /// What it printed.
     pub lines: Vec<Line>,
-    /// How many values weren't the expected ones.
+    /// How many values weren't the expected ones, and expectations that didn't hold.
     pub wrong: usize,
 }
 
@@ -442,7 +484,7 @@ impl<I> Played<I> {
                 Line::Observed {
                     expected: Some(_),
                     ..
-                }
+                } | Line::Unmet { .. }
             )
         };
         Ok(Self {
@@ -664,7 +706,14 @@ mod tests {
         };
         assert_eq!(options.game, "x");
         assert!(refused(&[STILL, "--game", "x", "--script", "s"]).contains("leave out --game"));
-        assert!(refused(&[STILL]).contains("--script"));
+        // Without a script, each playtest of the project, and no replay.
+        let Ok(Some(Command::Playtests(project))) = command(&[STILL]) else {
+            panic!("a project alone is refused");
+        };
+        assert_eq!(project, PathBuf::from(STILL));
+        assert!(refused(&[STILL, "--out", "x"]).contains("no replay"));
+        assert!(refused(&[STILL, "--game", "x"]).contains("leave out --game"));
+        assert!(refused(&[]).contains("--script"));
         assert!(matches!(command(&["--help"]), Ok(None)));
     }
 

@@ -13,16 +13,19 @@ use kepler_cook::{Cook, Store};
 use kepler_project::Project;
 use kepler_protocol::{InputValue, playtest};
 use kepler_replay::{Game, Header, Recorder, why::Explain};
-use kepler_runtime::{Actions, Input, MAX_PLAYERS, Runtime};
+use kepler_runtime::{Actions, Input, MAX_PLAYERS, Runtime, Seat, Seats, Taker};
 use kepler_script::{Engine, Script};
-use kepler_ugas::Time;
+use kepler_ugas::{AttributeId, TagId, Time};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::games::Start;
-use crate::play::{self, Failure, Line, Played, read_json, wrong};
+use crate::play::{self, DONE, FAILED, Failure, Line, Played, read_json, wrong};
 
 /// Of a script that names no seed.
 const SEED: u64 = 7;
+
+/// Where a project keeps its playtests.
+const PLAYTESTS: &str = "playtests";
 
 /// Names the folder where the CLI cooks, instead of the user's cache folder.
 const CACHE: &str = "KEPLER_CACHE";
@@ -186,11 +189,7 @@ impl Start for Folder {
     fn play(script: &Path, documents: Option<&Path>) -> Result<Played<Input>, Failure> {
         let folder = documents.ok_or_else(|| wrong("say which project to play"))?;
         let from = Self::read(folder)?;
-        let script: playtest::Script = read_json(script)?;
-        let seed = script.seed().map_or(SEED, |seed| seed.0);
-        let mut recorder = Recorder::new(from.start(seed)?, from.header(seed)?, play::EVERY);
-        let lines = press(&mut recorder, &from.actions(), script.steps())?;
-        Played::end(recorder, lines)
+        from.playtest(script, &script.display().to_string())
     }
 
     fn header(&self, seed: u64) -> Result<Header, Failure> {
@@ -224,14 +223,29 @@ impl Start for Folder {
     }
 
     fn run(&self, recorder: &mut Recorder<Run>, steps: &Path) -> Result<Vec<Line>, Failure> {
+        let file = steps.display().to_string();
         let steps = playtest::Script::new(None, read_json(steps)?).map_err(wrong)?;
-        press(recorder, &self.actions(), steps.steps())
+        // The run has its seats already: the replay holds them.
+        let mut pressed = Pressed::new(self, &file, None);
+        pressed.steps(recorder, steps.steps())
     }
 }
 
 impl Folder {
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// Plays the playtest in `script`, which a failure names as `file`, from tick 0: each player in
+    /// a seat as [`Seating`] gives them.
+    fn playtest(&self, script: &Path, file: &str) -> Result<Played<Input>, Failure> {
+        let script: playtest::Script = read_json(script)?;
+        let seed = script.seed().map_or(SEED, |seed| seed.0);
+        let mut recorder = Recorder::new(self.start(seed)?, self.header(seed)?, play::EVERY);
+        let mut pressed = Pressed::new(self, file, Some(Seating::new(&self.project)));
+        pressed.seat(&mut recorder, 0, 0)?;
+        let lines = pressed.steps(&mut recorder, script.steps())?;
+        Played::end(recorder, lines)
     }
 
     /// The wasm module of the systems of `block`, if it has any.
@@ -251,6 +265,160 @@ impl Folder {
         let documents = self.project.game.documents.iter();
         let actions = documents.filter(|d| d.kind == Kind::InputAction);
         actions.filter_map(kepler_content::Document::name).collect()
+    }
+}
+
+/// `kepler play <project>`: plays each playtest of the project's `playtests` folder, in the order of
+/// their paths, and prints what each gives. The code of the blocks cooks or loads once.
+pub fn playtests(project: &Path) -> Result<u8, Failure> {
+    let mut files = Vec::new();
+    json_files(&project.join(PLAYTESTS), &mut files)?;
+    if files.is_empty() {
+        return Err(wrong(format!(
+            "{}: the project has no playtest in `{PLAYTESTS}/`. Add a JSON file there, or name \
+             a script with --script <file>",
+            project.display()
+        )));
+    }
+    files.sort();
+    let from = Folder::read(project)?;
+    let mut failed = 0;
+    for file in &files {
+        let name = file
+            .strip_prefix(project)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        let named = |Failure(code, why)| Failure(code, format!("{name}: {why}"));
+        let played = from.playtest(file, &name).map_err(named)?;
+        let verdict = if played.wrong == 0 {
+            "passed"
+        } else {
+            failed += 1;
+            "FAILED"
+        };
+        println!("{name}: {verdict} in {} ticks", played.replay.ticks());
+        for line in &played.lines {
+            println!("  {line}");
+        }
+    }
+    println!("{} playtests, {failed} failed", files.len());
+    Ok(if failed == 0 { DONE } else { FAILED })
+}
+
+/// The JSON files in `folder` and the folders in it.
+fn json_files(folder: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failure> {
+    let failed = |e: std::io::Error| wrong(format!("{}: {e}", folder.display()));
+    let entries = match fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(failed)?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        let path = entry.path();
+        if entry.file_type().map_err(failed)?.is_dir() {
+            json_files(&path, files)?;
+        } else if path.extension().is_some_and(|e| e == "json") {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Seats the players of a playtest as a server seats people who join: player 0 at the start, and
+/// each other one when a step first sets their actions, after those below them. Each takes the
+/// first role that takes people and has a seat left, as [`Seats::join`] gives it, or watches.
+/// `kepler play` and `kepler hub player` seat them so, and give the same hashes.
+pub(crate) struct Seating {
+    seats: Seats,
+    /// The next player to seat.
+    next: u32,
+}
+
+impl Seating {
+    pub(crate) fn new(project: &Project) -> Self {
+        Self {
+            seats: Seats::new(project),
+            next: 0,
+        }
+    }
+
+    /// The seats to give so that `player`, below [`MAX_PLAYERS`], has one.
+    pub(crate) fn up_to(&mut self, player: u32) -> Vec<Input> {
+        let mut given = Vec::new();
+        while self.next <= player {
+            let (seat, role) = self.seats.join(Taker::Person);
+            let role = role.map(str::to_owned);
+            given.push(Input::Seat(Seat { seat, role }));
+            self.next += 1;
+        }
+        given
+    }
+}
+
+/// What an `expect` step reads of a run: the instances of its placements, their attributes, and
+/// the tags that `tags` names.
+pub(crate) struct Looked<'a> {
+    pub run: &'a Run,
+    pub tags: &'a BTreeSet<String>,
+}
+
+impl Looked<'_> {
+    fn view(&self, instance: &str) -> Option<kepler_ugas::View<'_>> {
+        let entity = self.run.runtime().entity(instance)?;
+        kepler_ugas::view(self.run.world(), entity)
+    }
+}
+
+impl kepler_hub::Instances for Looked<'_> {
+    fn has(&self, instance: &str) -> bool {
+        self.run.runtime().entity(instance).is_some()
+    }
+
+    fn attribute(&self, instance: &str, name: &str) -> Option<f64> {
+        let view = self.view(instance)?;
+        if !view.attributes().any(|attribute| attribute == name) {
+            return None;
+        }
+        view.current(AttributeId::of(name))
+    }
+
+    fn tag(&self, instance: &str, tag: &str) -> Option<bool> {
+        if !self.tags.contains(tag) {
+            return None;
+        }
+        // As UGAS matches tags: who holds `State.Dead` holds `State`.
+        Some(self.view(instance)?.all_tag_count(TagId::of(tag)) > 0)
+    }
+}
+
+/// The tags of the project's `GameplayTag` documents, with those that hold others, such as `State`
+/// for `State.Dead`: what an `expect` step may name.
+pub(crate) fn tags(project: &Project) -> BTreeSet<String> {
+    let mut tags = BTreeSet::new();
+    let documents = project.game.documents.iter();
+    for document in documents.filter(|d| d.kind == Kind::GameplayTag) {
+        texts(&document.value, "tag", &mut tags);
+    }
+    for tag in tags.clone() {
+        let ends = tag.match_indices('.').map(|(end, _)| tag[..end].to_owned());
+        tags.extend(ends);
+    }
+    tags
+}
+
+/// Collects each text with this key.
+fn texts(value: &kepler_content::Value, key: &str, found: &mut BTreeSet<String>) {
+    for item in value.as_list().unwrap_or_default() {
+        texts(item, key, found);
+    }
+    for (name, value) in value.as_map().iter().flat_map(|map| map.iter()) {
+        match value.as_text() {
+            Some(text) if name == key => {
+                found.insert(text.into());
+            }
+            _ => texts(value, key, found),
+        }
     }
 }
 
@@ -328,76 +496,134 @@ pub fn controlled(
 
 /// Runs the steps of a playtest. An action that a step sets keeps its value until a step sets it
 /// again, as a key stays down, so each tick sends it.
-fn press(
-    recorder: &mut Recorder<Run>,
-    actions: &BTreeSet<&str>,
-    steps: &[playtest::Step],
-) -> Result<Vec<Line>, Failure> {
-    let half = Time::from_seconds(0.5 / 60.0).expect("a time");
-    let mut held: BTreeMap<u32, BTreeMap<String, f64>> = BTreeMap::new();
-    let mut seconds = Time::default();
-    let first = recorder.tick();
-    let mut lines = vec![];
-    for (number, step) in (1..).zip(steps) {
-        let fail = |why: String| wrong(format!("step {number}: {why}"));
-        match step {
-            playtest::Step::Set(set) => {
-                if set.player >= MAX_PLAYERS {
-                    let why = format!(
-                        "player {} is too many: at most {MAX_PLAYERS} play",
-                        set.player
-                    );
-                    return Err(fail(why));
-                }
-                let values = held.entry(set.player).or_default();
-                for (action, value) in &set.set {
-                    let InputValue::One(value) = value else {
-                        let action = action.as_str();
-                        return Err(fail(format!("the action `{action}` takes one number")));
-                    };
-                    let action = action.as_str();
-                    if !actions.contains(action) {
-                        let why = format!("the project has no InputAction named {action}");
-                        return Err(fail(why));
-                    }
-                    values.insert(action.to_owned(), *value);
-                }
-            }
-            playtest::Step::Advance(step) => {
-                let length = Time::from_seconds(step.advance.get());
-                let length = length.ok_or_else(|| fail("a time that can't be".into()))?;
-                seconds = seconds.after(length);
-                // A tick and a half later must still be on the clock, or no tick would reach the end.
-                if seconds.after(Time::from_ticks(1)).after(half) == Time::from_ticks(u64::MAX) {
-                    return Err(fail("the run would outlast the clock".into()));
-                }
-                let end = first + ticks_at(seconds, recorder.tick() - first, half);
-                while recorder.tick() < end {
-                    for (player, values) in &held {
-                        let input = Actions {
-                            player: *player,
-                            values: values.clone(),
-                        };
-                        let input = input.into();
-                        recorder.input(input).map_err(|e| fail(e.to_string()))?;
-                    }
-                    recorder.advance(1).map_err(|e| fail(e.to_string()))?;
-                }
-                if let Some(first) = recorder.game().failures().first() {
-                    return Err(Failure(play::FAILED, format!("step {number}: {first}")));
-                }
-            }
-            playtest::Step::Observe(step) => lines.push(Line::Label {
-                tick: recorder.tick(),
-                label: step.observe.as_str().to_owned(),
-            }),
-            _ => {
-                let why = "a project only takes `set`, `advance` and `observe` here yet";
-                return Err(fail(why.into()));
-            }
+struct Pressed<'a> {
+    actions: BTreeSet<&'a str>,
+    tags: BTreeSet<String>,
+    /// The playtest, as a failed expectation names it.
+    file: &'a str,
+    /// `None` if the run has its seats already.
+    seating: Option<Seating>,
+}
+
+impl<'a> Pressed<'a> {
+    fn new(folder: &'a Folder, file: &'a str, seating: Option<Seating>) -> Self {
+        Self {
+            actions: folder.actions(),
+            tags: tags(&folder.project),
+            file,
+            seating,
         }
     }
-    Ok(lines)
+
+    /// Gives `player`, and each player below them, a seat if they have none yet.
+    fn seat(
+        &mut self,
+        recorder: &mut Recorder<Run>,
+        player: u32,
+        step: usize,
+    ) -> Result<(), Failure> {
+        let Some(seating) = &mut self.seating else {
+            return Ok(());
+        };
+        for seat in seating.up_to(player) {
+            let failed = |e: kepler_runtime::Error| wrong(format!("step {step}: {e}"));
+            recorder.input(seat).map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    fn steps(
+        &mut self,
+        recorder: &mut Recorder<Run>,
+        steps: &[playtest::Step],
+    ) -> Result<Vec<Line>, Failure> {
+        let half = Time::from_seconds(0.5 / 60.0).expect("a time");
+        let mut held: BTreeMap<u32, BTreeMap<String, f64>> = BTreeMap::new();
+        let mut seconds = Time::default();
+        let first = recorder.tick();
+        let mut lines = vec![];
+        for (number, step) in (1..).zip(steps) {
+            let fail = |why: String| wrong(format!("step {number}: {why}"));
+            match step {
+                playtest::Step::Set(set) => {
+                    if set.player >= MAX_PLAYERS {
+                        let why = format!(
+                            "player {} is too many: at most {MAX_PLAYERS} play",
+                            set.player
+                        );
+                        return Err(fail(why));
+                    }
+                    let values = held.entry(set.player).or_default();
+                    for (action, value) in &set.set {
+                        let InputValue::One(value) = value else {
+                            let action = action.as_str();
+                            return Err(fail(format!("the action `{action}` takes one number")));
+                        };
+                        let action = action.as_str();
+                        if !self.actions.contains(action) {
+                            let why = format!("the project has no InputAction named {action}");
+                            return Err(fail(why));
+                        }
+                        values.insert(action.to_owned(), *value);
+                    }
+                    self.seat(recorder, set.player, number)?;
+                }
+                playtest::Step::Advance(step) => {
+                    let length = Time::from_seconds(step.advance.get());
+                    let length = length.ok_or_else(|| fail("a time that can't be".into()))?;
+                    seconds = seconds.after(length);
+                    // A tick and a half later must still be on the clock, or no tick would reach
+                    // the end.
+                    if seconds.after(Time::from_ticks(1)).after(half) == Time::from_ticks(u64::MAX)
+                    {
+                        return Err(fail("the run would outlast the clock".into()));
+                    }
+                    let end = first + ticks_at(seconds, recorder.tick() - first, half);
+                    while recorder.tick() < end {
+                        for (player, values) in &held {
+                            let input = Actions {
+                                player: *player,
+                                values: values.clone(),
+                            };
+                            let input = input.into();
+                            recorder.input(input).map_err(|e| fail(e.to_string()))?;
+                        }
+                        recorder.advance(1).map_err(|e| fail(e.to_string()))?;
+                    }
+                    if let Some(first) = recorder.game().failures().first() {
+                        return Err(Failure(play::FAILED, format!("step {number}: {first}")));
+                    }
+                }
+                playtest::Step::Observe(step) => {
+                    let hash = recorder.game().world().hash();
+                    lines.push(Line::Label {
+                        tick: recorder.tick(),
+                        label: step.observe.as_str().to_owned(),
+                        hash: hash.map_err(|e| fail(e.to_string()))?,
+                    });
+                }
+                playtest::Step::Expect(expect) => {
+                    let looked = Looked {
+                        run: recorder.game(),
+                        tags: &self.tags,
+                    };
+                    let unmet = kepler_hub::unmet(&looked, expect).map_err(fail)?;
+                    lines.extend(unmet.into_iter().map(|why| Line::Unmet {
+                        file: self.file.to_owned(),
+                        tick: recorder.tick(),
+                        step: number,
+                        why,
+                    }));
+                }
+                _ => {
+                    let why =
+                        "a project only takes `set`, `advance`, `observe` and `expect` here yet";
+                    return Err(fail(why.into()));
+                }
+            }
+        }
+        Ok(lines)
+    }
 }
 
 /// The ticks since the start after this time: the nearest, and the later one of two. `Time` is

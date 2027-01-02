@@ -319,3 +319,25 @@ fn a_hub_playtest_ends_as_kepler_play_does() {
     assert_eq!(checked["hash"], report["hash"], "{checked} {report}");
     assert_eq!(report["ticks"], 90);
 }
+
+/// The hub's player seats the players as `kepler play` does: the action of a role hums its thing.
+#[test]
+fn a_hub_playtest_seats_its_players_in_roles() {
+    let project = support::Project::new(&[]);
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/seated");
+    for file in ["project.toml", "entities/thing.yaml", "input/actions.yaml"] {
+        let to = project.root.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from.join(file), to).unwrap();
+    }
+    let _hub = project.serve();
+    let ada = project.agent("ada");
+    passes(
+        &ada,
+        &json!([
+            { "set": { "Hum": 1 } },
+            { "advance": 0.5 },
+            { "expect": "thing", "attributes": { "Hums": 30 } },
+        ]),
+    );
+}

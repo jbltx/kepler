@@ -58,6 +58,8 @@ const MAX_WAIT: u32 = 25 * 60;
 const STEPS: &str = "\
 Run in order. Each has one of these: \
 `{\"set\": {\"Push\": 1}}` gives an input action of the project this value until a later `set`. \
+With `\"player\": 1` it is another player's. Player 0 sits at the start, another at its first `set`, \
+each in the project's first role with a seat left, as `kepler play` seats them. \
 `{\"advance\": 1.6}` runs that many seconds, 60 ticks each, at most 600 in all. \
 `{\"expect\": \"thing-1\", \"attributes\": {\"Speed\": 2}, \"tags\": [\"State.Still\"], \
 \"without\": [\"State.Gone\"]}` checks the instance with that `instanceId`, now. \

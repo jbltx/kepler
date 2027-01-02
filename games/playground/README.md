@@ -9,6 +9,7 @@ logic is the block [`seek`](blocks/seek/KB.md), whose crate `kepler play` cooks 
 
 ```bash
 cargo run -p kepler-player -- games/playground
+cargo run -p kepler -- play games/playground
 cargo run -p kepler -- play games/playground --script games/playground/playtests/drive.json
 cargo test -p kepler-playground
 ```

@@ -7,7 +7,7 @@ A small game: a hero who walks and casts, two goblins who see, chase and claw, a
 - `input/` has the hero's actions and keys: W A S D walk, the left mouse button casts, R starts the next round.
 - The first who joins plays the hero. The next two may decide for a goblin each. Everybody else watches.
 - `ui/`, `render/`, `sounds.toml`, `states.toml`, `figures.toml`, `cameras.toml`, `models/` and `sounds/` are the look and the sound.
-- `playtests/` are scripts of input actions, with what each must give. `cargo test -p kepler-arena --test project` plays them through `kepler-runtime`, with the blocks as native code and cooked to wasm.
+- `playtests/` are scripts of input actions, with what each must give. `kepler play games/arena` plays each one and checks its `expect` steps, with the blocks cooked to wasm. `cargo test -p kepler-arena --test project` plays them through `kepler-runtime` too, with the blocks as native code and cooked to wasm, to the same state hashes.
 
 ## Tests
 

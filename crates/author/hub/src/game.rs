@@ -62,7 +62,7 @@ pub trait World {
 }
 
 /// A running game. The same calls must always give the same results.
-pub trait Game {
+pub trait Game: Instances {
     /// Sets an input until the next call for it.
     ///
     /// # Errors
@@ -80,7 +80,11 @@ pub trait Game {
     /// The state as people and agents read it. A report shows what changed from one to the next, so
     /// use objects with names rather than lists.
     fn observe(&self) -> Value;
+}
 
+/// What an `expect` step reads of a game. Apart from [`Game`], so that a program that plays a
+/// playtest its own way, such as one that records it, checks it with [`unmet`] as the hub does.
+pub trait Instances {
     fn has(&self, instance: &str) -> bool;
 
     /// `None` if the instance has no such attribute.
@@ -283,9 +287,20 @@ fn play(mut game: impl Game, order: &Order) -> Result<Seen, String> {
 
 const NOT_YET: &str = "a playtest can only `set`, `advance`, `observe` and `expect` yet";
 
+/// What isn't as expected, in the words of a playtest's report, such as `Health of crate is 50,
+/// expected 100`.
+///
+/// # Errors
+/// If the step names an instance, an attribute or a tag that the game doesn't have: a misspelt tag
+/// in `without` would pass otherwise.
+pub fn unmet(game: &impl Instances, expect: &Expect) -> Result<Vec<String>, String> {
+    let wrong = check(game, expect)?;
+    Ok(wrong.into_iter().map(|(why, _)| why).collect())
+}
+
 /// What isn't as expected. An error if the script asks for something that isn't there: a misspelt tag
 /// in `without` would pass otherwise.
-fn check(game: &impl Game, expect: &Expect) -> Result<Vec<(String, Miss)>, String> {
+fn check(game: &impl Instances, expect: &Expect) -> Result<Vec<(String, Miss)>, String> {
     let name = expect.expect.as_str();
     if !game.has(name) {
         return Err(format!("no instance is named `{name}`"));
@@ -395,7 +410,9 @@ mod tests {
         fn observe(&self) -> Value {
             json!({ "one": self.value })
         }
+    }
 
+    impl Instances for Counter {
         fn has(&self, instance: &str) -> bool {
             instance == "one"
         }

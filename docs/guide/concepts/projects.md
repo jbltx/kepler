@@ -24,9 +24,10 @@ my-game/
   models/             the models
   figures.toml        the figure map: what draws which entities
   cameras.toml        the camera rigs
+  playtests/          the playtests, see below
 ```
 
-Only `project.toml` has a fixed place. The other paths are what the file says.
+Only `project.toml` and `playtests/` have a fixed place. The other paths are what the file says.
 
 ## `project.toml`
 
@@ -156,6 +157,40 @@ A role says who may send which actions, and which entities they control. Nothing
 | `controls` | Placement instances of a scene, or controllers for every entity that has one |
 
 The order of the file is the order of the roles: a join gives a newcomer the first one that still has a seat and takes them. Someone with no role watches. A role with no actions only watches too, such as `watcher` above.
+
+## Playtests
+
+A playtest is a JSON file in `playtests/`, or in a folder in it. `kepler play <project>` plays each one, in the order of their paths, and the hub plays them at each `submit`. Each starts from tick 0 with its own `seed`, 16 hex digits, or 7 with `kepler play` and 0 on the hub if it names none. So give each one a seed.
+
+```json
+{
+  "seed": "0000000000000007",
+  "steps": [
+    { "set": { "MoveX": 1 } },
+    { "advance": 1.0 },
+    { "observe": "moved" },
+    { "expect": "hero", "attributes": { "Health": 100 }, "tags": ["State.Moving"], "without": ["State.Dead"] }
+  ]
+}
+```
+
+- `set` gives input actions of a player their values, player 0 if it names none. A value holds until a later `set`, as a key stays down.
+- `advance` runs that many seconds, 60 ticks a second.
+- `observe` prints the tick and the state hash there.
+- `expect` names an instance of a placement: the Current Value of each attribute, the tags it holds and those it doesn't. An instance, attribute or tag that the project lacks stops the playtest, so that a typo isn't a result.
+
+Player 0 sits at the start. Any other player sits when a step first sets their actions, after the players below them. Each takes a role as a server gives one to a person who joins: the first that still has a seat and takes people, or none (see Roles).
+
+`kepler play` prints each playtest with `passed` or `FAILED`, a line for each `observe`, and a line for each `expect` that didn't hold, with the file, the step, the tick and both values:
+
+```text
+playtests/walk.json: FAILED in 60 ticks
+  @60 moved 3c1f0d9a2b7e4f55
+  playtests/walk.json: step 4, tick 60: Health of hero is 80, expected 100
+2 playtests, 1 failed
+```
+
+Its exit code is 0 if all passed, 1 if an expectation didn't hold, and 2 if a playtest can't run: then it says why and plays no more. `kepler play <project> --script <file>` plays one file the same way, and records its replay.
 
 ## The figure map
 

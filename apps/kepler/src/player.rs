@@ -14,8 +14,8 @@ use std::{
     time::Duration,
 };
 
-use kepler_content::{Disk, Entry, Files, Format, Kind, Memory, Value as Node, check};
-use kepler_hub::{Game, Load, Playtests, World, serve_playtests};
+use kepler_content::{Disk, Entry, Files, Format, Kind, Memory, check};
+use kepler_hub::{Game, Instances, Load, Playtests, World, serve_playtests};
 use kepler_project::PROJECT_FILE;
 use kepler_protocol::{InputValue, Path as Document, Pattern, Seed, StateHash};
 use kepler_replay::Game as _;
@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::games::Start;
-use crate::project::{Folder, Run, is_project};
+use crate::project::{self, Folder, Looked, Run, Seating, is_project};
 
 /// Where a project has its playtests.
 const SCRIPTS: &str = "playtests/**";
@@ -225,21 +225,14 @@ impl Load for Loader {
         let project = kepler_project::load_in(&files, &self.folder)
             .map_err(|all| all.iter().map(ToString::to_string).collect::<Vec<_>>())?;
         let game = &project.game;
-        let mut names = Names {
-            actions: BTreeSet::new(),
-            tags: BTreeSet::new(),
+        let actions = game
+            .documents
+            .iter()
+            .filter(|d| d.kind == Kind::InputAction);
+        let names = Names {
+            actions: actions.filter_map(|d| d.name().map(Into::into)).collect(),
+            tags: project::tags(&project),
         };
-        for document in &game.documents {
-            match document.kind {
-                Kind::InputAction => names.actions.extend(document.name().map(Into::into)),
-                Kind::GameplayTag => texts(&document.value, "tag", &mut names.tags),
-                _ => {}
-            }
-        }
-        for tag in names.tags.clone() {
-            let ends = tag.match_indices('.').map(|(end, _)| tag[..end].to_owned());
-            names.tags.extend(ends);
-        }
         if !game.scenes.iter().any(|s| s.name == scene) {
             let had: Vec<_> = game
                 .scenes
@@ -261,30 +254,24 @@ impl Load for Loader {
     }
 }
 
-/// Collects each text with this key.
-fn texts(value: &Node, key: &str, found: &mut BTreeSet<String>) {
-    for item in value.as_list().unwrap_or_default() {
-        texts(item, key, found);
-    }
-    for (name, value) in value.as_map().iter().flat_map(|map| map.iter()) {
-        match value.as_text() {
-            Some(text) if name == key => {
-                found.insert(text.into());
-            }
-            _ => texts(value, key, found),
-        }
-    }
-}
-
 impl World for Loaded {
     type Game = Running;
 
     fn start(&self, seed: Seed) -> Running {
+        let mut seating = Seating::new(self.folder.project());
+        let run = self.folder.start(seed.0).map_err(|failure| failure.1);
+        let run = run.and_then(|mut run| {
+            for seat in seating.up_to(0) {
+                run.input(&seat).map_err(|e| e.to_string())?;
+            }
+            Ok(run)
+        });
         Running {
-            run: self.folder.start(seed.0).map_err(|failure| failure.1),
+            run,
             held: BTreeMap::new(),
             names: Arc::clone(&self.names),
             folder: Arc::clone(&self.folder),
+            seating,
         }
     }
 }
@@ -297,6 +284,8 @@ struct Running {
     held: BTreeMap<u32, BTreeMap<String, f64>>,
     names: Arc<Names>,
     folder: Arc<Folder>,
+    /// As `kepler play` seats the players, so that both give the same hashes.
+    seating: Seating,
 }
 
 impl Running {
@@ -333,6 +322,11 @@ impl Game for Running {
         };
         let held = self.held.entry(player).or_default();
         held.insert(input.to_owned(), *value);
+        if let Ok(run) = &mut self.run {
+            for seat in self.seating.up_to(player) {
+                run.input(&seat).map_err(|e| e.to_string())?;
+            }
+        }
         Ok(())
     }
 
@@ -383,27 +377,29 @@ impl Game for Running {
         }
         Value::Object(all)
     }
+}
 
+impl Running {
+    fn looked(&self) -> Option<Looked<'_>> {
+        let run = self.run.as_ref().ok()?;
+        Some(Looked {
+            run,
+            tags: &self.names.tags,
+        })
+    }
+}
+
+impl Instances for Running {
     fn has(&self, instance: &str) -> bool {
-        self.run
-            .as_ref()
-            .is_ok_and(|run| run.runtime().entity(instance).is_some())
+        self.looked().is_some_and(|looked| looked.has(instance))
     }
 
     fn attribute(&self, instance: &str, name: &str) -> Option<f64> {
-        let view = self.view(instance)?;
-        if !view.attributes().any(|attribute| attribute == name) {
-            return None;
-        }
-        view.current(AttributeId::of(name))
+        self.looked()?.attribute(instance, name)
     }
 
     fn tag(&self, instance: &str, tag: &str) -> Option<bool> {
-        if !self.names.tags.contains(tag) {
-            return None;
-        }
-        // As UGAS matches tags: who holds `State.Dead` holds `State`.
-        Some(self.view(instance)?.all_tag_count(TagId::of(tag)) > 0)
+        self.looked()?.tag(instance, tag)
     }
 }
 
