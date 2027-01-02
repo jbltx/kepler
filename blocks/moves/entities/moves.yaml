@@ -1,0 +1,56 @@
+# What every move shares. The moves themselves are the game's abilities: see KB.md for one.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Move
+    description: A unit does a move. Each move has a tag of its own below it, such as Move.Step
+    allowMultiple: false
+  - tag: MovePart.WindUp
+    description: The move winds up
+    allowMultiple: false
+  - tag: MovePart.Active
+    description: The move is active
+    allowMultiple: false
+  - tag: MovePart.Recovery
+    description: The move recovers
+    allowMultiple: false
+  - tag: MoveStop
+    description: Ends the move that the unit does, and keeps a move from starting
+    allowMultiple: false
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: MoveWindUpEffect
+durationPolicy: Infinite
+grantedTags:
+  - MovePart.WindUp
+metadata:
+  displayName: Wind-up
+  description: A move applies it when it starts, and removes it when it is active
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: MoveActiveEffect
+durationPolicy: Infinite
+grantedTags:
+  - MovePart.Active
+metadata:
+  displayName: Active
+  description: A move applies it after its wind-up, and removes it when it recovers
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: MoveRecoveryEffect
+durationPolicy: Infinite
+grantedTags:
+  - MovePart.Recovery
+metadata:
+  displayName: Recovery
+  description: A move applies it after its active part, and removes it when it ends
+---
+# The `Moves` system tries it on a unit that has `MoveStop` while it does a move. It ends the move
+# at once, and the move takes back the effects of its parts.
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_ability.json
+name: MoveStopAbility
+cancelAbilitiesWithTags:
+  - Move
+metadata:
+  displayName: Stop the move
+  description: Ends the move that the unit does

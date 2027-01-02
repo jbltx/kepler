@@ -1814,6 +1814,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-block-moves"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-block-perception"
 version = "1.0.0"
 dependencies = [
@@ -1870,6 +1877,7 @@ version = "0.0.0"
 dependencies = [
  "kepler-block-chase",
  "kepler-block-minds",
+ "kepler-block-moves",
  "kepler-block-perception",
  "kepler-block-reach",
  "kepler-block-rounds",
