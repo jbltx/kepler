@@ -42,9 +42,10 @@ apps/player/src/file.rs 1
 apps/player/src/follow.rs 12
 apps/player/src/hashes.rs 31
 apps/player/src/join.rs 42
+apps/player/src/lib.rs 1
 apps/player/src/live.rs 1
 apps/player/src/look.rs 1
-apps/player/src/main.rs 2
+apps/player/src/main.rs 1
 apps/player/src/marks.rs 50
 apps/player/src/picture.rs 7
 apps/player/src/player.rs 18

@@ -85,6 +85,15 @@ Each block has a unique `name`, a folder with a `block.toml`, and the systems th
 
 `code` is a wasm module, or the `Cargo.toml` of the block's script crate. `kepler play` and `kepler serve-game` cook such a crate with `kepler-cook` each time they read the project, in a folder of the user's cache, one per project: `$XDG_CACHE_HOME/kepler/cooked`, else `~/.cache/kepler/cooked`, or `%LOCALAPPDATA%\kepler\cooked` on Windows. `KEPLER_CACHE` names another cache folder. The engine owns that folder, never the project, as cook empties part of it. Cargo rebuilds only what changed, so a second cook is quick, and what runs is always the crate as it is now. So a project keeps no built wasm in git.
 
+### The sandbox and the native build
+
+A block's code runs in one of two ways, with the same state hashes for the same inputs:
+
+- **In the wasm sandbox**, while you edit: `kepler play`, `kepler serve-game` and `kepler-player <project folder>` cook each script crate to wasm, as above. A change to a crate shows at the next run, and a block's code can't reach the machine.
+- **Natively**, to ship: `kepler build <project folder> [--out <folder>]` writes a crate that links the engine's player and each block's script crate through `kepler-sdk`, with a copy of the project's data in `project/`, and compiles it for release. The crate only lists the project's blocks, so the engine still holds no game. Its program plays the folder `project` beside it, or another project folder given on its command line. `--no-compile` writes the crate and the data, and leaves cargo to you. `--out` must be a new or empty folder, or one that holds only an earlier build: `kepler build` lists the files it made in `kepler-build.txt`, with their hashes. A rebuild removes those files, and only while they are as it made them. Any other file, or a listed one that changed, stops the build with its path, and nothing is touched. Cargo's `target/` stays.
+
+A native build needs each block's `code` to be its `Cargo.toml`: a wasm file has no Rust to link. Build again after a change to a crate or to the data.
+
 `tick` is the order in which the systems run in each tick, as `<block>/<system>`. Each system of each block is there exactly once.
 
 The engine has three steps of its own: `ugas` (effects, abilities and the clock), `physics` (the bodies move) and `regions` (who entered a region gets its effects, who left loses them). `tick` may name each once, to put it between the systems. The steps it doesn't name run first, in that order. So by default a tick runs UGAS, the physics, the regions, then the systems.
