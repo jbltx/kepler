@@ -126,7 +126,7 @@ A `Thing` with `glow` adds its colour times `glow` as light of its own, so that 
 
 ## Budgets
 
-Each `stage.toml` says how many milliseconds a frame of 1920 × 1080 may spend in it. `kepler-player --bench` measures arena natively, and `node apps/player/web/run.mjs bench <project>` measures a project in headless Chrome. Each measures the scene alone, each stage alone, and all of them. They fail if a stage takes longer than its budget, or a frame longer than 8 ms, half of a frame at 60 Hz.
+Each `stage.toml` says how many milliseconds a frame of 1920 × 1080 may spend in it. `kepler-player --bench <project>` measures a project natively, and `node apps/player/web/run.mjs bench <project>` measures a project in headless Chrome. Each measures the scene alone, each stage alone, and all of them. They fail if a stage takes longer than its budget, or a frame longer than 8 ms, half of a frame at 60 Hz.
 
 A stage from a block needs a `budget` too, or the bench refuses it.
 

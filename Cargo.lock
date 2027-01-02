@@ -1714,6 +1714,7 @@ dependencies = [
 name = "kepler-arena"
 version = "0.0.0"
 dependencies = [
+ "kepler-anim",
  "kepler-arena-block-chase",
  "kepler-arena-block-minds",
  "kepler-arena-block-perception",
@@ -1728,6 +1729,7 @@ dependencies = [
  "kepler-math",
  "kepler-netsim",
  "kepler-physics",
+ "kepler-player",
  "kepler-project",
  "kepler-protocol",
  "kepler-replay",
@@ -2144,7 +2146,6 @@ version = "0.0.0"
 dependencies = [
  "js-sys",
  "kepler-anim",
- "kepler-arena",
  "kepler-audio",
  "kepler-client",
  "kepler-content",
@@ -2162,6 +2163,7 @@ dependencies = [
  "kepler-script",
  "kepler-sdk",
  "kepler-server",
+ "kepler-testgame",
  "kepler-ugas",
  "kepler-ui",
  "kepler-wire",

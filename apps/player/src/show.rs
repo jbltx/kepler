@@ -135,14 +135,6 @@ impl Seen {
             tags: vec![],
         }
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn sign(entity: Entity, part: u16, thing: Thing) -> Self {
-        Self {
-            is_sign: true,
-            ..Self::thing(entity, part, thing)
-        }
-    }
 }
 
 /// A camera, and what the keys and the mouse do. It doesn't know the state either: it gives inputs.

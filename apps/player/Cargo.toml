@@ -39,11 +39,10 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 kepler-render = { workspace = true, features = ["noop"] }
 kepler-netsim = { workspace = true }
 kepler-server = { workspace = true }
+kepler-testgame = { workspace = true }
 kepler-runtime-test-drift = { path = "../../crates/sim/runtime/tests/project/blocks/drift/systems/drift" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# The sample that plays without a project folder (#1014).
-kepler-arena = { workspace = true }
 # A browser can't cook: the page gets the modules.
 kepler-cook = { workspace = true }
 # The systems of the blocks that `kepler build` links into the player of a project.

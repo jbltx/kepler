@@ -47,7 +47,15 @@ fn a_replay_never_goes_over_another_file() {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("notes.txt");
     std::fs::write(&path, "my notes").unwrap();
     // It says so before it plays, so this needs no graphics card.
-    let out = player(&["--frames", "5", "--replay", path.to_str().unwrap()]);
+    let project = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("a-project");
+    let replay = path.to_str().unwrap();
+    let out = player(&[
+        "--frames",
+        "5",
+        "--replay",
+        replay,
+        project.to_str().unwrap(),
+    ]);
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("isn't a replay, so it is kept"));
@@ -62,4 +70,15 @@ fn a_folder_without_a_project_is_named() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no-project-here"));
+}
+
+/// Without a project, the player says in one sentence what it needs.
+#[test]
+fn without_a_project_the_player_says_what_it_needs() {
+    let out = player(&[]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(said.trim().lines().count(), 1, "{said}");
+    assert!(said.contains("project.toml"), "{said}");
 }

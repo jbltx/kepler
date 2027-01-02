@@ -686,28 +686,6 @@ impl<S: Show> Player<S> {
         Ok(self.game.world().hash()?)
     }
 
-    /// How far the own character is shown from where it is predicted, after a correction.
-    #[cfg(test)]
-    pub fn correcting(&self) -> f32 {
-        let focus = self.now.iter().find(|seen| seen.is_focus);
-        focus
-            .and_then(|seen| self.offsets.get(&seen.key))
-            .map_or(0.0, |offset| offset.length())
-    }
-
-    /// Where each other one faces, and what its model does, by entity.
-    #[cfg(test)]
-    pub fn others(&self) -> BTreeMap<Entity, (Quat, Option<kepler_anim::Doing>)> {
-        let focus = self.focus();
-        (self.now.iter())
-            .filter(|seen| Some(seen.key.0) != focus && seen.figure.is_some())
-            .map(|seen| {
-                let doing = seen.figure.as_ref().map(|posed| posed.animator.doing());
-                (seen.key.0, (seen.thing.at.rotation, doing))
-            })
-            .collect()
-    }
-
     /// The player's number and role that the server or the host gave the person, once it gave them.
     pub fn seat(&self) -> Option<(u32, String)> {
         if let Some(live) = &self.live {

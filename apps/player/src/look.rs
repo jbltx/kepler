@@ -30,7 +30,7 @@ impl Look {
     /// From the files of a render folder, by their paths in it: `post.toml`, `presets.toml` and
     /// the stages in `stages/`. A file that isn't there is left out.
     #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(test)]
     pub fn from_files(files: &[(&str, &str)]) -> Self {
         let file = |name: &str| files.iter().find(|(path, _)| *path == name).map(|f| f.1);
         let stages = files

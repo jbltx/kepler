@@ -99,9 +99,9 @@ const USAGE: &str = "usage: cargo xtask <command>
   golden               writes new golden hashes. Say in the PR why they changed
   tools                downloads the C++ compiler for wasm32
       --mutants        also installs cargo-mutants
-  anim                 how far each marker of each clip of arena's characters misses, such as a
-                       planted foot that slides
-      --model <file>   of this GLB file instead
+  anim [project]       how far each marker of each clip of each model of a project misses, such
+                       as a planted foot that slides, and fails if one is over its limit. The
+                       project is games/arena if none is named
   loosening <pr> [sha] sets the status `loosening` of a PR: does a gate get looser without
                        `gate-review`? With a sha, only if that is still the PR's head. For CI, see
                        .github/workflows/loosening.yml
@@ -190,7 +190,7 @@ fn main() -> ExitCode {
         ["pipeline", "gate", run, sha] => pipeline::gate(run, sha),
         ["pipeline", "review"] => pipeline::review(),
         ["anim"] => anim::run(None, None),
-        ["anim", "--model", model] => anim::run(Some(model), here.as_deref()),
+        ["anim", project] => anim::run(Some(project), here.as_deref()),
         _ => Err(USAGE.into()),
     });
     match result {

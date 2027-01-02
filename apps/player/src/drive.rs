@@ -261,7 +261,7 @@ bindings:
         input: Key.K
 ";
 
-    pub(super) fn project(camera: bool) -> Project {
+    pub(crate) fn project(camera: bool) -> Project {
         let folder =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project");
         let mut project =
@@ -290,7 +290,7 @@ bindings:
         project
     }
 
-    pub(super) fn show(project: Project) -> ProjectShow {
+    pub(crate) fn show(project: Project) -> ProjectShow {
         let scripts: Scripts = Box::new(|| {
             let script =
                 Script::native(kepler_runtime_test_drift::SCRIPT).map_err(|e| e.to_string())?;

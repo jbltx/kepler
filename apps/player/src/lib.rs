@@ -4,7 +4,6 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-mod arena;
 mod bench;
 mod calm;
 mod cli;
@@ -12,21 +11,23 @@ mod clock;
 mod drive;
 mod figure;
 mod file;
-mod follow;
 mod hashes;
 mod hud;
 mod join;
 mod keys;
 mod live;
 mod look;
-mod marks;
+pub mod marks;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the keys screen of the window (#325) shows it")
+)]
 mod menu;
 mod orbit;
 mod picture;
 mod player;
 mod presented;
 mod project;
-mod remap;
 mod rig;
 mod scene;
 mod script;

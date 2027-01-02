@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::file;
 use crate::{
     Result,
     calm::Calm,
@@ -9,15 +11,6 @@ use crate::{
     settings::{PLATFORM, Settings},
     show::{Controls, Show},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{
-    arena::{ArenaShow, look as sample_look, screens},
-    figure::Characters,
-    file,
-    follow::{self, Follow},
-};
-#[cfg(not(target_arch = "wasm32"))]
-use kepler_arena::{DOCUMENTS, Input, Setup};
 use kepler_audio::{Audio, Cue, Kind, Sounds, space::Listener};
 use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
@@ -39,21 +32,6 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
-/// A file of `games/arena/sounds`, in the program.
-#[cfg(not(target_arch = "wasm32"))]
-macro_rules! sound {
-    ($name:literal) => {
-        (
-            $name,
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../games/arena/sounds/",
-                $name
-            )),
-        )
-    };
-}
-
 /// How often the status line changes. A person can't read faster, and it isn't free.
 const STATUS: Duration = Duration::from_millis(250);
 /// The name of the native window. The tick, hash and frame time go in the overlay, not here: on
@@ -64,44 +42,25 @@ const NAME_PAUSED: &str = "Kepler (paused)";
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
 
-/// The real sound files, by the names in arena's `sounds.toml`. A sound without one plays a
-/// placeholder made in code. They were made with Unity AI: the `.unityai.json` beside each says how.
-#[cfg(not(target_arch = "wasm32"))]
-const SOUND_FILES: &kepler_audio::Files = &[
-    sound!("fireball-impact.wav"),
-    sound!("goblin-claw.wav"),
-    sound!("lava-loop.wav"),
-    sound!("fireball-cast.wav"),
-    sound!("round-won.wav"),
-    sound!("round-lost.wav"),
-];
-
 /// The graphics card is ready, or there is none.
 type Opened = Result<Open>;
 
 /// The sound table of a game and the real files that it names.
 type Table = (Sounds, &'static kepler_audio::Files);
 
-/// Plays until somebody closes the window: arena, or a pile with this many bodies. Then it writes a
-/// replay, if there is a file for it. Arena's characters are models if there are `characters`.
+/// Plays a pile with this many bodies in a window until somebody closes it.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn play(
-    bodies: Option<u16>,
-    characters: Option<Characters>,
-    replay: Option<PathBuf>,
-    post: bool,
-    server: Option<Box<dyn crate::join::Server<Input>>>,
-) -> Result {
+pub fn play_pile(bodies: u16, post: bool) -> Result {
     let attributes = Window::default_attributes()
         .with_title(NAME)
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-    start(
-        bodies,
-        characters,
-        replay,
-        attributes,
-        server.map(Owner::Server),
-        post,
+    open(
+        Player::new(Pile { bodies }),
+        Orbit::new(bodies),
+        None,
+        (attributes, post),
+        (vec![], (Sounds::default(), &[])),
+        Settings::new(crate::look::Look::plain(), PLATFORM)?,
     )
 }
 
@@ -171,49 +130,6 @@ fn on_canvas(canvas: web_sys::HtmlCanvasElement) -> WindowAttributes {
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn start(
-    bodies: Option<u16>,
-    characters: Option<Characters>,
-    replay: Option<PathBuf>,
-    attributes: WindowAttributes,
-    owner: Option<Owner<Input>>,
-    post: bool,
-) -> Result {
-    // The pile demo draws as the sample does, and keeps the same preset.
-    let settings = Settings::kept(sample_look(), follow::KEPT, PLATFORM)?;
-    if let Some(bodies) = bodies {
-        return open(
-            Player::new(Pile { bodies }),
-            Orbit::new(bodies),
-            None,
-            (attributes, post),
-            (vec![], built_in_sounds()),
-            settings,
-        );
-    }
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
-    let screens = screens()?;
-    // The keys that the player changed in an earlier run.
-    let follow = Follow::with_remaps(&setup, follow::kept(&setup));
-    let show = ArenaShow::new(setup).with_characters(characters);
-    let player = Player::owned(show, owner);
-    open(
-        player,
-        follow,
-        replay,
-        (attributes, post),
-        (screens.clone(), built_in_sounds()),
-        settings.with_menu(&screens),
-    )
-}
-
-/// The sound table of the sample that is built in, and its files in the program.
-#[cfg(not(target_arch = "wasm32"))]
-fn built_in_sounds() -> Table {
-    (crate::arena::sounds(), SOUND_FILES)
 }
 
 fn open<S, C>(
@@ -315,7 +231,7 @@ pub fn again<S: Show>(player: &mut Player<S>, controls: &mut impl Controls<S::Ga
 }
 
 /// Whether a key may be a shortcut of the player, such as P for a pause. A key that the game reads
-/// is the game's alone, so a fireball on P never pauses too. The game reads where a key is, and the
+/// is the game's alone, so an action on P never pauses too. The game reads where a key is, and the
 /// shortcuts read the letter on it: asking the game about the place is right on any layout.
 fn is_free<G: kepler_replay::Game>(controls: &impl Controls<G>, key: PhysicalKey) -> bool {
     match key {
@@ -654,7 +570,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                 }
                 return Ok(());
             }
-            // We don't hear of a key that goes up now, and the hero would walk on forever.
+            // We don't hear of a key that goes up now, and the own character would walk on forever.
             WindowEvent::Focused(false) => self.player.input(self.controls.release()),
             WindowEvent::ModifiersChanged(modifiers) => {
                 let keys = modifiers.state();
@@ -695,7 +611,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     // Only this one makes sense while a key is held.
                     Key::Character("n" | "N") => self.player.step()?,
                     _ if repeat => {}
-                    // Arena's documents have other plans for Space and R.
+                    // A project may have other plans for Space and R.
                     Key::Character("p" | "P") => self.player.pause_or_go_on(),
                     Key::Character("k" | "K") => open.hud.keys = !open.hud.keys,
                     Key::Character("g" | "G") => open.settings.toggle(),
@@ -735,7 +651,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     (state.is_pressed(), button, self.cursor)
                     && on_menu(&mut open.settings, at)
                 {
-                    // A click on the menu is no fireball.
+                    // A click on the menu is no action of the game.
                 } else if let Some(button) = keys::button(button) {
                     let inputs = self.controls.key(button, state.is_pressed());
                     self.player.input(inputs);
@@ -892,7 +808,6 @@ impl Held {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use kepler_input::Mode;
     use winit::keyboard::KeyCode;
 
     /// The audio after a start: quiet first, then the places of the frame, then its cues, so a
@@ -961,218 +876,79 @@ mod tests {
 
     #[test]
     fn a_key_of_the_game_is_never_a_shortcut() {
-        let setup = Setup::from_texts(&DOCUMENTS).unwrap();
-        let mut follow = Follow::new(&setup);
+        use crate::drive::{Drive, tests::project};
+        let drive = Drive::new(&project(false));
         let p = PhysicalKey::Code(KeyCode::KeyP);
         let enter = PhysicalKey::Code(KeyCode::Enter);
-        assert!(is_free(&follow, p) && is_free(&follow, enter));
-        assert!(!is_free(&follow, PhysicalKey::Code(KeyCode::KeyD)));
-
-        // Fire on P doesn't pause, and walking right on Enter doesn't start again.
-        follow
-            .remap("Fire", "Mouse.LeftButton", "Key.P", Mode::Report)
-            .unwrap();
-        follow
-            .remap("Move", "Key.D", "Key.Enter", Mode::Report)
-            .unwrap();
-        assert!(!is_free(&follow, p));
-        assert!(!is_free(&follow, enter));
-        assert!(is_free(&follow, PhysicalKey::Code(KeyCode::KeyN)));
+        assert!(is_free(&drive, p) && is_free(&drive, enter));
+        // The project binds K.
+        assert!(!is_free(&drive, PhysicalKey::Code(KeyCode::KeyK)));
     }
 
-    /// Where the hero stands, right and forward.
-    fn hero(player: &Player<ArenaShow>) -> [f32; 2] {
-        let mut actors = player.game().actors();
-        let hero = actors.find(|a| a.is_player).unwrap().position.unwrap();
-        [hero.x, -hero.z]
-    }
-
-    /// D held through Enter walks the hero right in the new round at once, without a new press.
+    /// K held through Enter pushes in the new round at once, without a new press.
     #[test]
     fn a_key_held_through_a_restart_goes_on_in_the_new_round() {
-        let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let mut follow = Follow::new(&setup);
-        let mut player = Player::new(ArenaShow::new(setup.clone()));
-        let start = hero(&player);
-        player.input(follow.key("Key.D", true));
-        for _ in 0..30 {
+        use crate::drive::{
+            Drive,
+            tests::{project, show},
+        };
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut player = Player::new(show(project));
+        let offset = |player: &Player<crate::project::ProjectShow>| {
+            let values = player.game().runtime().values("drift.offset").unwrap();
+            values.first().copied().unwrap_or(0.0)
+        };
+        player.input(drive.key("Key.K", true));
+        for _ in 0..5 {
             player.step().unwrap();
         }
-        assert!(hero(&player)[0] > start[0] + 0.5);
-        again(&mut player, &mut follow);
-        assert_eq!(hero(&player), start);
-        for _ in 0..30 {
+        // One by itself and one pushed, at each tick.
+        assert_eq!(offset(&player), 10.0);
+        again(&mut player, &mut drive);
+        assert_eq!(offset(&player), 0.0);
+        for _ in 0..5 {
             player.step().unwrap();
         }
-        let [right, forward] = hero(&player);
-        assert!(right > start[0] + 0.5, "{right}");
-        assert!((forward - start[1]).abs() < 1e-3);
-
-        // It lets go as before.
-        assert_eq!(follow.key("Key.D", false), [Input::Move([0.0; 2])]);
-        assert!(follow.held().is_empty());
+        assert_eq!(offset(&player), 10.0, "the new round is pushed too");
     }
 
-    /// A server that keeps what was sent.
-    #[derive(Clone, Default)]
-    struct Sent(std::rc::Rc<std::cell::RefCell<Vec<Vec<Input>>>>);
-
-    impl crate::join::Server<Input> for Sent {
-        fn send(&mut self, inputs: Vec<Input>, _: Option<u64>) -> Option<u64> {
-            self.0.borrow_mut().push(inputs);
-            None
-        }
-
-        fn newest(&mut self) -> Option<Vec<u8>> {
-            None
-        }
-
-        fn over(&self) -> Option<String> {
-            None
-        }
-    }
-
-    /// To a server, the walk goes after the restart, so that the new round gets it.
-    #[test]
-    fn a_joined_player_sends_the_held_keys_after_a_restart() {
-        let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let mut follow = Follow::new(&setup);
-        let sent = Sent::default();
-        let owner = Owner::Server(Box::new(sent.clone()));
-        let mut player = Player::owned(ArenaShow::new(setup), Some(owner));
-        player.input(follow.key("Key.W", true));
-        player.input(follow.key("Key.D", true));
-        again(&mut player, &mut follow);
-        let walk = [1.0, 1.0];
-        let want = [
-            vec![Input::Move([0.0, 1.0])],
-            vec![Input::Move(walk)],
-            vec![Input::Restart],
-            vec![Input::Move(walk)],
-        ];
-        assert_eq!(*sent.0.borrow(), want);
-
-        // Nothing held, nothing more.
-        follow.release();
-        again(&mut player, &mut follow);
-        assert_eq!(sent.0.borrow().len(), want.len() + 1);
-        assert_eq!(sent.0.borrow().last(), Some(&vec![Input::Restart]));
-    }
-
-    /// A host on the other end of a live run, played by the test.
-    #[derive(Clone, Default)]
-    struct Wire(std::rc::Rc<std::cell::RefCell<Vec<crate::live::Heard>>>);
-
-    impl crate::live::Link<Input> for Wire {
-        fn send(&mut self, _: Vec<Input>) {}
-
-        fn heard(&mut self) -> Vec<crate::live::Heard> {
-            self.0.take()
-        }
-
-        fn ended(&mut self, _: u64, _: u64, _: &str) {}
-    }
-
-    /// The hero stands in the lava when another client of the host starts a new round. The rumble
-    /// of the last round stops, though no `Remove` of it ever comes.
-    #[test]
-    fn a_round_that_another_player_starts_stops_the_last_rounds_loops() {
-        use crate::live::Heard;
-        use crate::show::Show as _;
-        use kepler_replay::Game as _;
-        use kepler_replay::live::{Start, Step};
-        let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let wire = Wire::default();
-        let mut player = Player::live(ArenaShow::new(setup.clone()), Box::new(wire.clone()));
-        let mut host = ArenaShow::new(setup).start();
-        let start = Start {
-            start: 0,
-            hash: host.world().hash().unwrap(),
-        };
-        wire.0.borrow_mut().extend([
-            Heard::Text(serde_json::to_string(&start).unwrap()),
-            Heard::Bytes(host.world().save().unwrap()),
-        ]);
-        let (mut audio, mut held) = (Audio::silent(crate::arena::sounds()), Held::default());
-        let frame = std::time::Duration::from_nanos(1_000_000_000 / 60 + 1);
-        let mut tick = |inputs: Vec<Input>, player: &mut Player<ArenaShow>, held: &mut Held| {
-            for input in &inputs {
-                host.input(input).unwrap();
-            }
-            let tick = host.world().tick();
-            host.tick().unwrap();
-            let hash = host.world().hash().unwrap();
-            let step = Step { tick, inputs, hash };
-            let text = serde_json::to_string(&step).unwrap();
-            wire.0.borrow_mut().push(Heard::Text(text));
-            player.advance(frame).unwrap();
-            listen(player, &mut audio, held, None);
-        };
-        let lava = |held: &Held| held.0.iter().any(|cue| cue.tag == "GameplayCue.Lava.Burn");
-        let mut burns = false;
-        for at in 0..600 {
-            let walk = if at % 60 == 0 {
-                vec![Input::Move([0.0, -1.0])]
-            } else {
-                vec![]
-            };
-            tick(walk, &mut player, &mut held);
-            if lava(&held) {
-                burns = true;
-                break;
-            }
-        }
-        assert!(burns, "the hero never stood in the lava");
-
-        tick(vec![Input::Restart], &mut player, &mut held);
-        assert!(!lava(&held), "the last round still rumbles");
-    }
-
-    /// Two stand in the lava before the first click opens the device, and one has left. The device
-    /// starts the rumble, and stops it when the other leaves.
+    /// Two stand in a burning region before the first click opens the device, and one has left.
+    /// The device starts the loop, and stops it when the other leaves.
     #[test]
     fn a_device_that_opens_late_plays_the_loops_held_before() {
         use kepler_audio::{Action, Voices};
-        let lava = Cue::new("GameplayCue.Lava.Burn", "LavaBurnEffect", Kind::Add);
+        let burn = Cue::new("GameplayCue.Region.Burn", "BurnEffect", Kind::Add);
         let out = Cue {
             kind: Kind::Remove,
-            ..lava.clone()
+            ..burn.clone()
         };
         let hit = Cue::new(
             "GameplayCue.Character.Damage",
             "SimpleDamageEffect",
             Kind::Add,
         );
-        let sounds = crate::arena::sounds();
+        let sounds = Sounds::new(
+            "[[sound]]\ntag = \"GameplayCue.Region.Burn\"\nfile = \"burn.wav\"\n\
+             placeholder = \"drone\"\nlooping = true\n\
+             [[sound]]\ntag = \"GameplayCue.Character.Damage\"\nfile = \"hit.wav\"\n\
+             placeholder = \"knock\"\n",
+        )
+        .unwrap();
         let mut held = Held::default();
-        for cue in [&lava, &hit, &lava, &out] {
+        for cue in [&burn, &hit, &burn, &out] {
             held.hear(&sounds, cue);
         }
         held.hear(&sounds, &Cue::new("GameplayCue.Unknown", "", Kind::Add));
-        assert_eq!(held.0, std::slice::from_ref(&lava));
+        assert_eq!(held.0, std::slice::from_ref(&burn));
         // A new device, as `App::open_audio` gives it the held loops.
         let mut voices = Voices::new(sounds.clone());
-        let sound = sounds.get(&lava.tag, &lava.effect).unwrap().clone();
+        let sound = sounds.get(&burn.tag, &burn.effect).unwrap().clone();
         let started: Vec<_> = held.0.iter().filter_map(|cue| voices.cue(cue)).collect();
         assert_eq!(started, [Action::Start(sound.clone())]);
         held.hear(&sounds, &out);
         assert!(held.0.is_empty());
         assert_eq!(voices.cue(&out), Some(Action::Stop(sound)));
         held.hear(&sounds, &out);
-    }
-
-    #[test]
-    fn each_sound_has_its_wav_file() {
-        let sounds = crate::arena::sounds();
-        for sound in sounds.iter() {
-            let file = SOUND_FILES.iter().find(|(name, _)| *name == sound.file);
-            let (_, bytes) = file.unwrap_or_else(|| panic!("{}", sound.file));
-            assert!(
-                bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE",
-                "{}",
-                sound.file
-            );
-        }
-        assert_eq!(SOUND_FILES.len(), sounds.len());
     }
 }

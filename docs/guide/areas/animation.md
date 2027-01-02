@@ -22,7 +22,7 @@ A clip can mark points of a limb:
 - A `reach` marker moves a hand to a target that the game gives.
 - A `pole` marker says which way a knee or an elbow faces.
 
-A small two-bone IK moves the limb to hold each marker. `cargo xtask anim` measures how far each marker of each clip misses, such as a planted foot that slides.
+A small two-bone IK moves the limb to hold each marker. `cargo xtask anim [project]` measures how far each marker of each clip of a project's models misses, such as a planted foot that slides, and fails if one is over its limit.
 
 :::note
 A pose uses only `kepler-math` and `+ - * /`, so it has the same bits natively and in wasm, and a test can compare them.

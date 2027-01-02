@@ -1,12 +1,12 @@
 //! The controls menu of a project's input documents, with only the public API of `kepler-input`:
 //! an example for any game. Up and Down choose an action, Left and Right one of its slots, Enter listens for the new
 //! input, Backspace unbinds, R resets the action and Escape cancels a capture. Each change is
-//! kept for the next run, where [`Remaps::kept`](crate::remap::Remaps::kept) reads it.
+//! kept for the next run, where [`Drive::kept_in`](crate::drive::Drive::kept_in) reads it.
 
 use kepler_content::{Format, check};
 use kepler_input::{Controls, DeviceInput, Documents, Listen, Look, Mode, Row, Slot, Store};
 
-/// The platform of the keys, as [`remap`](crate::remap) has it.
+/// The platform of the keys.
 const PLATFORM: &str = "PC";
 
 /// Where the menu is, and what it said last.
@@ -48,11 +48,7 @@ impl Menu {
         }
     }
 
-    /// With the keys of the last run of the project named `game`, and a change kept for the next.
-    pub fn kept(documents: Documents, game: &str) -> Self {
-        Self::kept_in(documents, Store::new(game, 0))
-    }
-
+    /// With the keys of the last run kept in `store`, and a change kept for the next.
     pub fn kept_in(documents: Documents, store: Store) -> Self {
         let mut menu = Self::new(documents);
         menu.controls.load(&store.read().unwrap_or_default());

@@ -1,70 +1,49 @@
 use crate::{
-    Result,
-    arena::{ArenaShow, screens},
-    bench,
-    figure::{self, Character, Characters},
-    file,
-    follow::{self, Follow},
-    hashes,
-    look::Look,
-    marks,
-    orbit::Orbit,
-    picture, remap, scene, script, window,
+    Result, bench, figure, file, hashes, look::Look, marks, orbit::Orbit, picture, scene, script,
+    window,
 };
-use kepler_arena::{DOCUMENTS, Setup};
 use kepler_render::Gpu;
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
 };
 
 const USED_WRONG: u8 = 2;
 
-/// The end of the name of a marker file, beside the model file that it marks: `hero.glb` has
-/// `hero.glb.markers.json`. `build.rs` embeds arena's by the same name.
-const MARKERS_SUFFIX: &str = ".markers.json";
+/// What the player says when it has nothing to play.
+const NEEDS_PROJECT: &str =
+    "kepler-player plays a project: give the folder with its project.toml, or see --help";
 
-const USAGE: &str = "usage: kepler-player [options] [project folder]
+const USAGE: &str = "usage: kepler-player [options] <project folder>
 
   <project folder>      plays the project in this folder, the one with its project.toml. Its
                         InputMapping documents bind the keys to the actions of its first role, its
                         screens read its resources by name, and its first camera rig follows. Goes
-                        alone, or with --frames, --script, --screenshot and --no-post, with --hashes
-                        and --script, or with --bench. With --join,
-                        it joins the server of the project, such as `kepler serve-game <project>`,
-                        and the keys send the actions of the role that the server gives
+                        alone, or with --frames, --script, --screenshot, --replay, --preset and
+                        --no-post, with --hashes and --script, with --bench, or with --marks. With
+                        --join, it joins the server of the project, such as `kepler serve-game
+                        <project>`, and the keys send the actions of the role that the server gives
 
-  --bodies <n>          plays a pile of this many bodies instead of arena, at most 10000
+  --bodies <n>          plays a pile of this many bodies instead of a project, at most 10000
   --frames <n>          plays this many ticks without a window, and says how long they took
-  --script <file>       presses the keys of a playtest, such as games/arena/legacy/playtests/*.json
+  --script <file>       presses the keys of a playtest, a JSON file of `kepler_protocol::playtest`
   --screenshot <file>   writes the last of these frames as a PNG
-  --replay <file>       writes a replay of arena when the run ends or the window closes. `kepler
-                        replay` can check, branch, compare and explain it
+  --replay <file>       writes a replay of the project when the run ends or the window closes.
+                        `kepler replay` can check, branch, compare and explain it
   --hashes <n>          prints the state hash of each of this many ticks, and draws nothing. A project
-                        plays the keys of --script, or none, and arena or a pile fixed keys
-  --model <file>        draws arena's characters with this glTF model, a GLB file, instead of
-                        arena's hero and goblin. Its clips named idle, walk, cast, hit and death
-                        follow what each character does. A file beside it with `.markers.json`
-                        added to its name changes the markers of its first clip
-  --marks               plays each clip of arena's characters, or of --model, at arena's speeds, and
+                        plays the keys of --script, or none, and a pile fixed keys
+  --marks               with a project folder: plays each clip of each model of its figure map, and
                         prints how far each marker misses its constraint, such as how far a planted
-                        foot slides. `cargo xtask anim` runs it
+                        foot slides. Fails if one is over its limit. `cargo xtask anim` runs it
   --figure <n>          prints a hash of the skinned test model at each of this many ticks, and
                         draws nothing
-  --key <change>        changes a key of arena for the next runs in the window, such as
-                        `Fire:Mouse.LeftButton:Key.F`. With `:swap` at the end, the action that has
-                        the new key gets the old one
-  --reset-keys          gives arena the keys of its documents again
-  --controls            prints arena's controls menu, with the keys of the last run
-  --no-post             draws without post effects, which games/arena/render/post.toml lists
-  --preset <name>       without a window: draws with this preset of the game's
-                        presets, and its settings menu open
+  --no-post             draws without post effects
+  --preset <name>       without a window: draws with this preset of the project's presets, and its
+                        settings menu open
   --bench               with a project folder: measures a frame of the project with each post effect
                         of its look, and fails if one takes longer than its budget
-  --join <url>          joins the arena that a server runs, such as `kepler serve-game`, at an
-                        address such as https://127.0.0.1:4433. It shows the server's run, and the
-                        first player that joined drives the hero. Needs --cert-hash
+  --join <url>          with a project folder: joins the server that runs it, such as `kepler
+                        serve-game`, at an address such as https://127.0.0.1:4433. Needs --cert-hash
   --cert-hash <hash>    the SHA-256 of the server's certificate, which `kepler serve-game` prints
   --hashes <file>       with --join: writes the state hash of each tick restored from the server
                         there when the window closes, or on V. `kepler replay check <replay>
@@ -76,39 +55,33 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
                         server acknowledged it and a snapshot of a later tick came. An input the
                         server refused, such as one that came too late, counts as shown too
 
-In the window:
-  W A S D      walk
-  Left click   cast a fireball at the nearest goblin
+In the window, beside the keys of the project:
   B            throw a ball, at a pile
   P            pause, and go on
   N            one tick
   Enter        start again
-  C            put the camera back, or only the zoom in arena
+  C            put the camera back
   E            post effects off, and on again
   V            write a replay since the start, to --replay or else to run.replay. Once
                joined: the hashes restored from the server, to --hashes or else to restored.hashes
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 
 /// What may go with a project folder.
-const PROJECT_GOES: &str = "a project folder goes alone, with --frames, --script, --screenshot or \
---no-post, with --hashes and --script, with --bench, or with --join, --cert-hash, --hashes, --no-post \
-or --trace";
+const PROJECT_GOES: &str = "a project folder goes alone, with --frames, --script, --screenshot, \
+--replay, --preset or --no-post, with --hashes and --script, with --bench, with --marks, or with \
+--join, --cert-hash, --hashes, --no-post or --trace";
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
-    /// Of the pile. `None` plays arena.
+    /// Of the pile, which plays instead of a project.
     bodies: Option<u16>,
     frames: Option<u64>,
     script: Option<PathBuf>,
     screenshot: Option<PathBuf>,
     replay: Option<PathBuf>,
     hashes: Option<u64>,
-    key: Option<String>,
-    reset_keys: bool,
-    model: Option<PathBuf>,
     figure: Option<u64>,
     marks: bool,
-    controls: bool,
     no_post: bool,
     preset: Option<String>,
     bench: bool,
@@ -136,12 +109,8 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("screenshot") => options.screenshot = Some(args.value()?.into()),
             Long("replay") => options.replay = Some(args.value()?.into()),
             Long("hashes") => hashes = Some(args.value()?),
-            Long("key") => options.key = Some(args.value()?.string()?),
-            Long("reset-keys") => options.reset_keys = true,
-            Long("model") => options.model = Some(args.value()?.into()),
             Long("figure") => options.figure = Some(args.value()?.parse()?),
             Long("marks") => options.marks = true,
-            Long("controls") => options.controls = true,
             Long("no-post") => options.no_post = true,
             Long("preset") => options.preset = Some(args.value()?.string()?),
             Long("bench") => options.bench = true,
@@ -169,10 +138,11 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         frames: options.frames,
         script: options.script.clone(),
         screenshot: options.screenshot.clone(),
+        replay: options.replay.clone(),
+        preset: options.preset.clone(),
         no_post: options.no_post,
         ..Options::default()
     };
-    // A project joins the server of a project, without --model.
     let joins_project = Options {
         project: options.project.clone(),
         join: options.join.clone(),
@@ -193,22 +163,23 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         bench: true,
         ..Options::default()
     };
-    if options.project.is_some()
-        && ![&project, &joins_project, &hashes_project, &bench_project].contains(&&options)
-    {
-        return Err(PROJECT_GOES.into());
-    }
-    let joins = Options {
-        join: options.join.clone(),
-        cert_hash: options.cert_hash,
-        restored: options.restored.clone(),
-        model: options.model.clone(),
-        no_post: options.no_post,
-        trace: options.trace,
+    let marks_project = Options {
+        project: options.project.clone(),
+        marks: true,
         ..Options::default()
     };
-    if options.join.is_some() && options != joins && options != joins_project {
-        return Err("--join goes alone, or with --hashes, --model, --no-post or --trace".into());
+    let with_project = [
+        &project,
+        &joins_project,
+        &hashes_project,
+        &bench_project,
+        &marks_project,
+    ];
+    if options.project.is_some() && !with_project.contains(&&options) {
+        return Err(PROJECT_GOES.into());
+    }
+    if options.join.is_some() && options.project.is_none() {
+        return Err("--join needs a project folder".into());
     }
     if options.trace && options.join.is_none() {
         return Err("--trace needs --join".into());
@@ -230,46 +201,17 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.script.is_some() && options.frames.is_none() && options.hashes.is_none() {
         return Err("--script needs --frames or --hashes".into());
     }
-    if options.script.is_some() && options.hashes.is_some() && options.project.is_none() {
-        return Err("--hashes plays a --script only in a project folder".into());
+    if options.script.is_some() && options.project.is_none() {
+        return Err("--script plays in a project folder".into());
     }
     if options.hashes.is_some() && options.frames.is_some() {
         return Err("--hashes draws no --frames".into());
     }
-    if options.replay.is_some() && (options.hashes.is_some() || options.bodies.is_some()) {
-        return Err("--replay goes with arena, and not with --hashes or --bodies".into());
+    if options.replay.is_some() && options.project.is_none() {
+        return Err("--replay needs a project folder".into());
     }
-    let plays = [&options.frames, &options.hashes]
-        .iter()
-        .any(|o| o.is_some())
-        || [&options.script, &options.screenshot, &options.replay]
-            .iter()
-            .any(|o| o.is_some())
-        || options.bodies.is_some()
-        || options.model.is_some();
-    if (options.key.is_some() || options.reset_keys) && plays {
-        return Err("--key and --reset-keys change the keys, and play nothing".into());
-    }
-    if options.key.is_some() && options.reset_keys {
-        return Err("--key or --reset-keys, not both".into());
-    }
-    if options.model.is_some() && (options.hashes.is_some() || options.bodies.is_some()) {
-        return Err("--model goes with arena, and not with --hashes or --bodies".into());
-    }
-    let with_model = Options {
-        marks: true,
-        model: options.model.clone(),
-        ..Options::default()
-    };
-    if options.marks && options != with_model {
-        return Err("--marks goes alone or with --model".into());
-    }
-    let alone = Options {
-        controls: true,
-        ..Options::default()
-    };
-    if options.controls && options != alone {
-        return Err("--controls goes alone".into());
+    if options.marks && options.project.is_none() {
+        return Err("--marks needs a project folder".into());
     }
     let alone = Options {
         figure: options.figure,
@@ -277,9 +219,6 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     };
     if options.figure.is_some() && options != alone {
         return Err("--figure goes alone".into());
-    }
-    if options.bench && options != bench_project {
-        return Err("--bench goes alone with a project folder".into());
     }
     if options.bench && options.project.is_none() {
         return Err("--bench needs a project folder".into());
@@ -306,6 +245,10 @@ pub fn run(natives: Option<crate::Natives>) -> ExitCode {
             return ExitCode::from(USED_WRONG);
         }
     };
+    if options.project.is_none() && options.bodies.is_none() && options.figure.is_none() {
+        eprintln!("{NEEDS_PROJECT}");
+        return ExitCode::from(USED_WRONG);
+    }
     if let Err(e) = play(&options, natives) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
@@ -314,24 +257,6 @@ pub fn run(natives: Option<crate::Natives>) -> ExitCode {
 }
 
 fn play(options: &Options, natives: Option<crate::Natives>) -> Result {
-    if options.controls {
-        let documents = crate::menu::documents(&DOCUMENTS);
-        for line in crate::menu::Menu::kept(documents, follow::KEPT).lines() {
-            println!("{line}");
-        }
-        return Ok(());
-    }
-    if options.key.is_some() || options.reset_keys {
-        return change_keys(options);
-    }
-    if options.marks {
-        let characters = characters(options)?.ok_or("no characters")?;
-        let rows = marks::rows(&characters);
-        print!("{}", marks::table(&rows));
-        let over = rows.iter().filter(|r| !r.is_within_limit()).count();
-        println!("{over} of {} markers over their limit", rows.len());
-        return Ok(());
-    }
     if let Some(ticks) = options.figure {
         for hash in figure::digests(ticks) {
             println!("{hash:016x}");
@@ -347,16 +272,26 @@ fn play(options: &Options, natives: Option<crate::Natives>) -> Result {
     if let Some(folder) = &options.project {
         return play_project(folder, options, natives);
     }
+    let Some(bodies) = options.bodies else {
+        return Err(NEEDS_PROJECT.into());
+    };
     match (options.hashes, options.frames) {
-        (Some(ticks), _) => print_hashes(options.bodies, ticks),
-        (None, Some(frames)) => without_window(options, frames),
-        (None, None) => window::play(
-            options.bodies,
-            characters(options)?,
-            options.replay.clone().or_else(|| options.restored.clone()),
-            !options.no_post,
-            join(options)?,
-        ),
+        (Some(ticks), _) => print(hashes::pile(bodies, ticks)?),
+        (None, Some(frames)) => {
+            let gpu = pollster::block_on(Gpu::new())?;
+            let look = Look::plain();
+            let out = picture::Out {
+                look: &look,
+                screenshot: options.screenshot.as_deref(),
+                replay: None,
+                post: !options.no_post,
+                preset: options.preset.as_deref(),
+            };
+            let pile = scene::Pile { bodies };
+            let orbit = Orbit::new(bodies);
+            picture::play(&gpu, pile, orbit, &[], frames, out, vec![])
+        }
+        (None, None) => window::play_pile(bodies, !options.no_post),
     }
 }
 
@@ -373,10 +308,21 @@ fn beside() -> PathBuf {
 }
 
 /// Plays the project in `folder`, in a window or for `--frames` without one, or prints its
-/// `--hashes`, or measures it for `--bench`. With `natives`, its blocks' systems are native code,
-/// else their code is cooked to wasm.
+/// `--hashes`, or measures it for `--bench` or `--marks`. With `natives`, its blocks' systems are
+/// native code, else their code is cooked to wasm.
 fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives>) -> Result {
     use crate::project::PROJECT_SEED;
+    if options.marks {
+        let rows = marks::of_project(folder)?;
+        print!("{}", marks::table(&rows));
+        let over = rows.iter().filter(|r| !r.is_within_limit()).count();
+        let said = format!("{over} of {} markers over their limit", rows.len());
+        if over > 0 {
+            return Err(said.into());
+        }
+        println!("{said}");
+        return Ok(());
+    }
     let (show, screens, table) = match natives {
         Some(natives) => crate::project::open_native(folder, PROJECT_SEED, natives)?,
         None => crate::project::open(folder, PROJECT_SEED)?,
@@ -396,30 +342,26 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
     }
     let Some(frames) = options.frames else {
         let server = join_project(options)?;
-        let restored = options.restored.clone();
+        // Joined, V and the end write the hashes restored from the server, else a replay.
+        let written = options.restored.clone().or_else(|| options.replay.clone());
         let post = !options.no_post;
         return window::play_project(
             (show, controls),
             (screens, table),
             (look, post),
             server,
-            restored,
+            written,
         );
     };
     let gpu = pollster::block_on(Gpu::new())?;
     let out = picture::Out {
         look: &look,
         screenshot: options.screenshot.as_deref(),
-        replay: None,
+        replay: options.replay.as_deref(),
         post: !options.no_post,
         preset: options.preset.as_deref(),
     };
     picture::play(&gpu, show, controls, &presses, frames, out, screens)
-}
-
-/// The server of `--join`, once it took the hello.
-fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_arena::Input>>>> {
-    remote(options, false)
 }
 
 /// The server of a project's `--join`, once it took the hello. It asks for a seat, see
@@ -427,83 +369,16 @@ fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_a
 fn join_project(
     options: &Options,
 ) -> Result<Option<Box<dyn crate::join::Server<kepler_runtime::Input>>>> {
-    remote(options, true)
-}
-
-/// The server of `--join`, asking it for a seat if `seat`.
-fn remote<I: serde::Serialize>(
-    options: &Options,
-    seat: bool,
-) -> Result<Option<Box<dyn crate::join::Server<I>>>> {
     let (Some(url), Some(hash)) = (&options.join, options.cert_hash) else {
         return Ok(None);
     };
     let connection = kepler_wire::socket::connect(url, hash)
         .map_err(|e| format!("can't join the server at {url}: {e}"))?;
-    let remote = if seat {
-        crate::join::Remote::take_seat(connection)?
-    } else {
-        crate::join::Remote::join(connection)?
-    };
+    let remote = crate::join::Remote::take_seat(connection)?;
     if options.trace {
         return Ok(Some(Box::new(remote.traced(|line| eprintln!("{line}")))));
     }
     Ok(Some(Box::new(remote)))
-}
-
-/// From `--model`, or else the sample's own. A pile has none.
-fn characters(options: &Options) -> Result<Option<Characters>> {
-    if options.bodies.is_some() {
-        return Ok(None);
-    }
-    let Some(path) = &options.model else {
-        return Ok(Some(Characters::arena()));
-    };
-    Ok(Some(Characters::all(read_model(
-        path,
-        &crate::arena::states(),
-    )?)))
-}
-
-/// The model in `path`, with the marker file beside it if there is one, and the clips and roles
-/// of the project's `states`.
-fn read_model(path: &Path, states: &kepler_anim::States) -> Result<Character> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(MARKERS_SUFFIX);
-    let beside = PathBuf::from(beside);
-    let markers = match std::fs::read_to_string(&beside) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{}: {e}", beside.display()).into()),
-    };
-    let character = Character::new(&bytes, markers.as_deref(), states)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(character)
-}
-
-fn without_window(options: &Options, frames: u64) -> Result {
-    let presses = options.script.as_deref().map(script::read).transpose()?;
-    let presses = presses.unwrap_or_default();
-    let gpu = pollster::block_on(Gpu::new())?;
-    let look = crate::arena::look();
-    let mut out = picture::Out {
-        look: &look,
-        screenshot: options.screenshot.as_deref(),
-        replay: None,
-        post: !options.no_post,
-        preset: options.preset.as_deref(),
-    };
-    if let Some(bodies) = options.bodies {
-        let pile = scene::Pile { bodies };
-        let orbit = Orbit::new(bodies);
-        return picture::play(&gpu, pile, orbit, &presses, frames, out, vec![]);
-    }
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
-    let follow = Follow::new(&setup);
-    out.replay = options.replay.as_deref();
-    let show = ArenaShow::new(setup).with_characters(characters(options)?);
-    picture::play(&gpu, show, follow, &presses, frames, out, screens()?)
 }
 
 /// See [`bench`]. Each try measures every case once, so that a graphics card that speeds up or
@@ -542,26 +417,6 @@ fn measure(gpu: &Gpu, cases: &[bench::Case], mut drawn: bench::Bench) -> Result 
     }
 }
 
-fn change_keys(options: &Options) -> Result {
-    let setup = Setup::from_texts(&DOCUMENTS)?;
-    let mut remaps = follow::kept(&setup);
-    if let Some(change) = &options.key {
-        println!("{}", remap::change(&mut remaps, change)?);
-    } else {
-        remaps.reset()?;
-        println!("arena has the keys of its documents again");
-    }
-    Ok(())
-}
-
-/// Of a pile with `bodies`, or else of the sample that the web page checks (#948).
-fn print_hashes(bodies: Option<u16>, ticks: u64) -> Result {
-    print(match bodies {
-        Some(bodies) => hashes::pile(bodies, ticks)?,
-        None => crate::arena::hashes(ticks)?,
-    })
-}
-
 fn print(hashes: Vec<u64>) -> Result {
     for hash in hashes {
         println!("{hash:016x}");
@@ -593,11 +448,7 @@ mod tests {
         let options = parse(&with).unwrap().unwrap();
         assert_eq!(options.restored, Some("a.hashes".into()));
         assert!(options.no_post && options.trace);
-        for bad in [
-            &["--model", "a.glb"][..],
-            &["--frames", "9"],
-            &["--bodies", "3"],
-        ] {
+        for bad in [&["--marks"][..], &["--frames", "9"], &["--bodies", "3"]] {
             let said = parse(&[&joins[..], bad].concat()).unwrap_err();
             assert_eq!(said, PROJECT_GOES, "{bad:?}");
         }
@@ -606,33 +457,29 @@ mod tests {
     #[test]
     fn join_takes_a_url_and_the_hash_of_the_certificate() {
         let hash = "ab".repeat(32);
-        let options = parse(&["--join", "https://127.0.0.1:4433", "--cert-hash", &hash]);
-        let options = options.unwrap().unwrap();
+        let joins = [
+            "my-project",
+            "--join",
+            "https://127.0.0.1:4433",
+            "--cert-hash",
+            &hash,
+        ];
+        let options = parse(&joins).unwrap().unwrap();
         assert_eq!(options.join.as_deref(), Some("https://127.0.0.1:4433"));
         assert_eq!(options.cert_hash, Some([0xab; 32]));
-        let with = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--no-post"]);
+        let with = parse(&[&joins[..], &["--no-post"]].concat());
         assert!(with.unwrap().unwrap().no_post);
-        let traced = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--trace"]);
+        let traced = parse(&[&joins[..], &["--trace"]].concat());
         assert!(traced.unwrap().unwrap().trace);
         assert_eq!(parse(&["--trace"]).unwrap_err(), "--trace needs --join");
         // The client can't tell a refused input from one that ran, and the help says so.
         let help = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(help.contains("estimates, marked ~"), "{help}");
         assert!(help.contains("refused, such as one that came too late, counts as shown"));
-        let said = parse(&["--join", "https://127.0.0.1:4433"]).unwrap_err();
+        let said = parse(&["my-project", "--join", "https://127.0.0.1:4433"]).unwrap_err();
         assert_eq!(said, "--join and --cert-hash go together");
-        let said = parse(&[
-            "--join",
-            "https://x:1",
-            "--cert-hash",
-            &hash,
-            "--bodies",
-            "3",
-        ]);
-        assert_eq!(
-            said.unwrap_err(),
-            "--join goes alone, or with --hashes, --model, --no-post or --trace"
-        );
+        let said = parse(&joins[1..]).unwrap_err();
+        assert_eq!(said, "--join needs a project folder");
         let said = parse(&["--cert-hash", "12"]).unwrap_err();
         assert!(said.contains("isn't a SHA-256"), "{said}");
     }
@@ -641,7 +488,13 @@ mod tests {
     fn hashes_is_a_file_once_joined() {
         let hash = "ab".repeat(32);
         // Before --join as after it.
-        let joined = ["--hashes", "a.hashes", "--join", "https://x:1"];
+        let joined = [
+            "my-project",
+            "--hashes",
+            "a.hashes",
+            "--join",
+            "https://x:1",
+        ];
         let options = parse(&[&joined[..], &["--cert-hash", &hash]].concat());
         let options = options.unwrap().unwrap();
         assert_eq!(options.restored, Some(PathBuf::from("a.hashes")));
@@ -685,50 +538,9 @@ mod tests {
             cert_hash: Some([0; 32]),
             ..Options::default()
         };
-        let said = join(&options).err().unwrap().to_string();
-        assert!(
-            said.starts_with(&format!("can't join the server at {url}")),
-            "{said}"
-        );
         let said = join_project(&options).err().unwrap().to_string();
         assert!(said.starts_with(&format!("can't join the server at {url}")));
         assert!(join_project(&Options::default()).unwrap().is_none());
-        assert!(join(&Options::default()).unwrap().is_none());
-    }
-
-    /// `--model`, and so `cargo xtask anim --model`, reads the marker file beside the model.
-    #[test]
-    fn a_model_comes_with_the_marker_file_beside_it() {
-        let folder = std::env::temp_dir().join(format!("kepler-markers-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let model = folder.join("figure.glb");
-        std::fs::write(&model, kepler_anim::TEST_FIGURE).unwrap();
-        let states = kepler_anim::States::new("rest = \"a\"\n[[state]]\nname = \"a\"\n").unwrap();
-        let names = |c: &Character| {
-            let markers = &c.model.clips[0].markers;
-            markers.iter().map(|m| m.name.clone()).collect::<Vec<_>>()
-        };
-        let without = read_model(&model, &states).unwrap();
-        assert!(!names(&without).contains(&"head".to_owned()));
-        let beside = folder.join(format!("figure.glb{}", MARKERS_SUFFIX));
-        let text = r#"{ "markers": [{ "name": "head", "bone": "upper",
-            "constraint": { "kind": "look", "target": "foe", "axis": [0, 0, 1] },
-            "windows": [[0, 0.5]] }] }"#;
-        std::fs::write(&beside, text).unwrap();
-        let with = read_model(&model, &states).unwrap();
-        assert!(
-            names(&with).contains(&"head".to_owned()),
-            "{:?}",
-            names(&with)
-        );
-        std::fs::write(
-            &beside,
-            r#"{ "markers": [{ "name": "a", "bone": "Tail" }] }"#,
-        )
-        .unwrap();
-        let refused = read_model(&model, &states).unwrap_err().to_string();
-        assert!(refused.contains("no bone Tail"), "{refused}");
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -745,6 +557,7 @@ mod tests {
             "--no-post",
             "--preset",
             "low",
+            "my-project",
         ])
         .unwrap();
         let want = Options {
@@ -754,12 +567,8 @@ mod tests {
             screenshot: Some("a.png".into()),
             replay: Some("a.replay".into()),
             hashes: None,
-            key: None,
-            reset_keys: false,
-            model: None,
             figure: None,
             marks: false,
-            controls: false,
             no_post: true,
             preset: Some("low".into()),
             bench: false,
@@ -767,28 +576,20 @@ mod tests {
             cert_hash: None,
             restored: None,
             trace: false,
-            project: None,
+            project: Some("my-project".into()),
         };
         assert_eq!(good, Some(want));
-        assert!(parse(&["--controls"]).unwrap().unwrap().controls);
         let project = parse(&["my-project"]).unwrap().unwrap();
         assert_eq!(project.project, Some("my-project".into()));
         let shot = ["--frames", "9", "--screenshot", "a.png", "my-project"];
         let shot = parse(&shot).unwrap().unwrap();
         assert_eq!(shot.project, Some("my-project".into()));
         assert_eq!(shot.frames, Some(9));
-        let model = parse(&["--model", "hero.glb", "--frames", "9"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(model.model, Some("hero.glb".into()));
         assert_eq!(parse(&["--figure", "9"]).unwrap().unwrap().figure, Some(9));
-        let marks = parse(&["--marks", "--model", "a.glb"]).unwrap().unwrap();
-        assert!(marks.marks && marks.model.is_some());
-        let key = parse(&["--key", "Fire:Mouse.LeftButton:Key.F"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(key.key.as_deref(), Some("Fire:Mouse.LeftButton:Key.F"));
-        assert!(parse(&["--reset-keys"]).unwrap().unwrap().reset_keys);
+        let marks = parse(&["--marks", "my-project"]).unwrap().unwrap();
+        assert!(marks.marks && marks.project.is_some());
+        let pile = parse(&["--bodies", "5", "--frames", "9"]).unwrap().unwrap();
+        assert_eq!((pile.bodies, pile.frames), (Some(5), Some(9)));
         let bench = parse(&["--bench", "my-project"]).unwrap().unwrap();
         assert!(bench.bench && bench.project.is_some());
         let hashes = parse(&["my-project", "--hashes", "5", "--script", "a.json"]);
@@ -798,34 +599,46 @@ mod tests {
             &["--screenshot", "a.png"][..],
             &["--script", "a.json"],
             &["--frames", "0"],
-            &["--frames", "9", "--screenshot", "a", "--replay", "./a"],
+            &[
+                "my-project",
+                "--frames",
+                "9",
+                "--screenshot",
+                "a",
+                "--replay",
+                "./a",
+            ],
             &["--hashes", "9", "--frames", "9"],
             &["--bodies", "10001"],
             &["--bodies", "5", "--replay", "a.replay"],
+            &["--bodies", "5", "--frames", "9", "--script", "a.json"],
             &["--hashes", "5", "--replay", "a.replay"],
             &["--bodies", "-1"],
             &["a", "b"],
             &["my-project", "--bodies", "5"],
-            &["my-project", "--replay", "a.replay"],
+            &["my-project", "--replay", "a.replay", "--hashes", "5"],
             &["my-project", "--hashes", "5", "--frames", "9"],
             &["my-project", "--bench", "--hashes", "5"],
+            &["my-project", "--marks", "--frames", "9"],
             &["--hashes", "5", "--script", "a.json"],
             &["--bench"],
-            &["my-project", "--model", "a.glb"],
-            &["--key", "Fire:Mouse.LeftButton:Key.F", "--frames", "9"],
-            &["--reset-keys", "--bodies", "5"],
+            &["--marks"],
+            &["--model", "a.glb"],
+            &["--controls"],
+            &["--reset-keys"],
             &["--bench", "--frames", "9"],
-            &["--reset-keys", "--key", "Fire:Mouse.LeftButton:Key.F"],
-            &["--key"],
-            &["--model", "a.glb", "--bodies", "5"],
-            &["--model", "a.glb", "--hashes", "5"],
             &["--figure", "9", "--frames", "9"],
-            &["--figure", "9", "--model", "a.glb"],
-            &["--marks", "--frames", "9"],
-            &["--controls", "--reset-keys"],
-            &["--controls", "--frames", "9"],
+            &["--figure", "9", "my-project"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// Without a project, the player says in one sentence what it needs.
+    #[test]
+    fn without_a_project_the_player_says_what_it_needs() {
+        let said = play(&Options::default(), None).unwrap_err().to_string();
+        assert_eq!(said, NEEDS_PROJECT);
+        assert_eq!(said.matches(". ").count(), 0, "one sentence");
     }
 }

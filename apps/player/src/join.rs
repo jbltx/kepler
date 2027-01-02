@@ -2,7 +2,7 @@
 //! the SHA-256 of its certificate, over the WebTransport of `kepler-wire`. It shows the server's
 //! snapshots and sends the person's inputs, unless the server says that the person watches. While
 //! the person drives, the player runs the game ahead of the snapshots with the person's own inputs,
-//! up to the tick that an input sent now arrives in time for, so that the hero moves on the frame of
+//! up to the tick that an input sent now arrives in time for, so that the own character moves on the frame of
 //! the key. Each snapshot confirms that prediction, or the player restores it and runs its own
 //! inputs again (see [`Player`](crate::player::Player)).
 
@@ -685,13 +685,13 @@ pub(crate) mod tests {
         near(&shown(&player), &at_35, "the newest");
     }
 
-    /// The pile, with one ball as the own hero, which the camera follows.
-    struct Hero {
+    /// The pile, with one ball as the own one, which the camera follows.
+    struct Own {
         pile: Pile,
-        hero: kepler_ecs::Entity,
+        own: kepler_ecs::Entity,
     }
 
-    impl crate::show::Show for Hero {
+    impl crate::show::Show for Own {
         type Game = Scene;
 
         fn start(&mut self) -> Scene {
@@ -701,7 +701,7 @@ pub(crate) mod tests {
         fn see(&mut self, scene: &Scene) -> Vec<crate::show::Seen> {
             let mut seen = self.pile.see(scene);
             for seen in &mut seen {
-                seen.is_focus = seen.key.0 == self.hero;
+                seen.is_focus = seen.key.0 == self.own;
             }
             seen
         }
@@ -715,11 +715,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The hero flies on while the server's snapshots differ only in another ball, which the player
-    /// didn't predict. Each snapshot restores and runs again to the same hero, so the hero is shown
+    /// The own flies on while the server's snapshots differ only in another ball, which the player
+    /// didn't predict. Each snapshot restores and runs again to the same own, so the own ball is shown
     /// where it is predicted: its own flight on the frame's new ticks is no correction (#861).
     #[test]
-    fn a_correction_of_another_one_doesnt_hold_the_hero_back() {
+    fn a_correction_of_another_one_doesnt_hold_the_own_one_back() {
         use crate::show::Show;
         const FRAME: Duration = Duration::from_millis(16);
         let mut server = Scene::new(20);
@@ -732,14 +732,14 @@ pub(crate) mod tests {
             .unwrap();
         server.tick().unwrap();
         let places = Pile { bodies: 20 }.places(&server);
-        let hero = *places.keys().find(|e| !before.contains_key(e)).unwrap();
+        let own = *places.keys().find(|e| !before.contains_key(e)).unwrap();
         for _ in 1..30 {
             server.tick().unwrap();
         }
         let fake = Driven::default();
-        let show = Hero {
+        let show = Own {
             pile: Pile { bodies: 20 },
-            hero,
+            own,
         };
         let mut player = Player::owned(show, Some(Owner::Server(Box::new(fake.clone()))));
         fake.states
@@ -750,9 +750,9 @@ pub(crate) mod tests {
             player.advance(FRAME).unwrap();
         }
         assert_eq!(player.ticks(), 40);
-        let hero_at = |scene: &Scene| Pile { bodies: 20 }.places(scene)[&hero];
+        let own_at = |scene: &Scene| Pile { bodies: 20 }.places(scene)[&own];
         for round in 0..3_u64 {
-            // Another ball that only the server has, far from the hero.
+            // Another ball that only the server has, far from the own ball.
             server
                 .input(&Throw {
                     from: Vec3::new(30.0, 40.0, 30.0 + round as f32 * 5.0),
@@ -779,16 +779,19 @@ pub(crate) mod tests {
                 want.tick().unwrap();
             }
             let shown = player.picture().focus.unwrap();
-            let off = (shown - hero_at(&want)).length();
-            assert!(off < 1e-4, "round {round}: the hero is shown {off} behind");
+            let off = (shown - own_at(&want)).length();
+            assert!(
+                off < 1e-4,
+                "round {round}: the own ball is shown {off} behind"
+            );
         }
     }
 
     /// A snapshot comes that is newer than the player's prediction, as after a stalled frame. The
-    /// player runs nothing again, so the hero's place before and after belong to different ticks:
-    /// the flight between them is no correction, and the hero is shown where the server has it.
+    /// player runs nothing again, so the own ball's place before and after belong to different ticks:
+    /// the flight between them is no correction, and the own ball is shown where the server has it.
     #[test]
-    fn a_snapshot_ahead_of_the_prediction_doesnt_hold_the_hero_back() {
+    fn a_snapshot_ahead_of_the_prediction_doesnt_hold_the_own_one_back() {
         use crate::show::Show;
         const FRAME: Duration = Duration::from_millis(16);
         let mut server = Scene::new(20);
@@ -801,14 +804,14 @@ pub(crate) mod tests {
             .unwrap();
         server.tick().unwrap();
         let places = Pile { bodies: 20 }.places(&server);
-        let hero = *places.keys().find(|e| !before.contains_key(e)).unwrap();
+        let own = *places.keys().find(|e| !before.contains_key(e)).unwrap();
         for _ in 1..30 {
             server.tick().unwrap();
         }
         let fake = Driven::default();
-        let show = Hero {
+        let show = Own {
             pile: Pile { bodies: 20 },
-            hero,
+            own,
         };
         let mut player = Player::owned(show, Some(Owner::Server(Box::new(fake.clone()))));
         fake.states
@@ -828,10 +831,10 @@ pub(crate) mod tests {
             .push(server.world().save().unwrap());
         player.advance(FRAME).unwrap();
         assert_eq!(player.ticks(), 46);
-        let hero_at = Pile { bodies: 20 }.places(&server)[&hero];
+        let own_at = Pile { bodies: 20 }.places(&server)[&own];
         let shown = player.picture().focus.unwrap();
-        let off = (shown - hero_at).length();
-        assert!(off < 1e-4, "the hero is shown {off} behind");
+        let off = (shown - own_at).length();
+        assert!(off < 1e-4, "the own ball is shown {off} behind");
     }
 
     /// The server says WATCH with a snapshot on the same frame: the player shows that snapshot,
@@ -1395,15 +1398,14 @@ pub(crate) mod tests {
         assert!(host.players().count() == 2, "the watcher stayed");
     }
 
-    /// Four minutes of arena over 150 ms each way, as `kepler serve-game --lag 150`, with a
-    /// driver that walks and starts a new round once a minute, as Enter does after a victory or a
-    /// defeat. A restart makes a new world, but its tick goes on, so nothing that counts ticks
+    /// Four minutes of the test game over 150 ms each way, as `kepler serve-game --lag 150`, with a
+    /// driver that walks and starts a new round once a minute, as Enter does. A restart makes a new world, but its tick goes on, so nothing that counts ticks
     /// starts again: the delay from an input to the snapshot that shows it, after the third
     /// restart, is the one before the first (#855).
     #[test]
     fn the_delay_of_an_input_stays_the_same_after_three_restarts() {
-        use kepler_arena::{Arena, DOCUMENTS, Input, Setup};
-        use std::sync::Arc;
+        use kepler_replay::Header;
+        use kepler_testgame::{Input, SEED, Toy};
 
         let link = Impairments {
             delay: 150_000,
@@ -1411,12 +1413,20 @@ pub(crate) mod tests {
         };
         let network = Rc::new(RefCell::new(Network::symmetric(857, link)));
         let mut theirs = Sim(network.clone(), Side::A);
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let header = setup.header(7);
-        let mut host = Host::new(Arena::new(&setup, 7), header, Config::DEFAULT).unwrap();
-        let hero = |arena: &Arena| arena.actors().find(|a| a.is_player)?.position;
-        let spawn = hero(host.game()).unwrap();
-        let from_spawn = |arena: &Arena| (hero(arena).unwrap() - spawn).length();
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: SEED,
+        };
+        let mut host = Host::new(Toy::new(SEED), header, Config::DEFAULT).unwrap();
+        let walker = |toy: &Toy| toy.positions()[0];
+        let spawn = walker(host.game());
+        // In steps of the grid.
+        let from_spawn = |toy: &Toy| {
+            let [x, y] = walker(toy);
+            (x - spawn[0]).abs().max((y - spawn[1]).abs())
+        };
         let driver = host.connect();
         let mut remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
         // Each input: whether it restarts, when it was sent, the tick that runs it, and when the
@@ -1425,7 +1435,7 @@ pub(crate) mod tests {
         let mut sent: Vec<u64> = vec![];
         let mut at: Vec<u64> = vec![];
         let mut shown: Vec<u64> = vec![];
-        let (mut due, mut frame, mut way) = (0, 0_u64, 1.0);
+        let (mut due, mut frame, mut way) = (0, 0_u64, 1_i8);
         let mut moved = false;
         for t in (0..240 * SECOND).step_by(4000) {
             network.borrow_mut().advance_to(t);
@@ -1448,15 +1458,12 @@ pub(crate) mod tests {
                 let refused = host.tick(t).unwrap();
                 assert!(refused.is_empty(), "{refused:?}");
                 if restarts_now {
-                    assert!(moved, "the hero walked before the restart");
+                    assert!(moved, "the walker walked before the restart");
                     let off = from_spawn(host.game());
-                    assert!(
-                        off < 0.1,
-                        "a new round starts at the spawn, not {off} m off"
-                    );
+                    assert_eq!(off, 0, "a new round starts at the spawn");
                     moved = false;
                 }
-                moved |= from_spawn(host.game()) > 1.0;
+                moved |= from_spawn(host.game()) > 1;
                 if host.players().next().is_some() {
                     host.send(driver, &mut theirs).unwrap();
                 }
@@ -1479,7 +1486,7 @@ pub(crate) mod tests {
                         Input::Restart
                     } else {
                         way = -way;
-                        Input::Move([way, 1.0])
+                        Input::Move([way, 1])
                     };
                     remote.send_at(&[input], t);
                     if remote.client.pending() > 0 {
