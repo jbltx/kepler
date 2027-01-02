@@ -25,4 +25,5 @@ sdk/src/wasm.rs 18 wasm32 # The calls to the engine, and the allocator of a scri
 sdk/tests/addresses/mod.rs 11 review # A test's allocator that runs native scripts at other addresses, from a region it never gives back, and leaves the rest to `System`.
 sdk/tests/engine/src/wasm.rs 13 wasm32 # A test engine as a wasm module.
 sdk/tests/mischief/src/lib.rs 3 wasm32 # Scripts that misbehave on purpose, inside their own memory.
+sdk/tests/runtime/src/wasm.rs 11 wasm32 # The real runtime as a wasm module, for a test.
 xtask/src/machine.rs 1 review # Sets a variable before any thread starts.

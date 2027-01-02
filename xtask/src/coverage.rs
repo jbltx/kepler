@@ -27,6 +27,7 @@ use crate::{
     Result,
     baselines::{Better, Gate, Tolerance, Values},
     run::{command, output, show_command, target},
+    tools::wasi_sdk,
 };
 
 pub const GATE: Gate = Gate {
@@ -149,6 +150,8 @@ fn measure(hide_devices: bool) -> Result {
     let folder = target()?.join("llvm-cov-target");
     let profiles = Profiles::new(&folder, std::process::id())?;
     let this = std::env::current_exe().map_err(|e| e.to_string())?;
+    // A test builds the runtime, with its C++, for a browser.
+    let wasi_sdk = wasi_sdk()?;
     let crates = crates()?;
     let ours: Vec<&str> = crates
         .iter()
@@ -161,6 +164,7 @@ fn measure(hide_devices: bool) -> Result {
             .env("RUSTC_WRAPPER", &this)
             .env(WRAP, ours.join(","))
             .env(HOST, &host)
+            .env("WASI_SDK_PATH", &wasi_sdk)
             .env(
                 "LLVM_PROFILE_FILE",
                 profiles.folder.join("kepler-%p-%10m.profraw"),
