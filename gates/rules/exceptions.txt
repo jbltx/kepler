@@ -13,6 +13,5 @@ crates/author/hub/tests/playtest.rs sleep tick # A game that is slow, so that so
 crates/author/hub/tests/playtest.rs sleep tick # A game that hangs. The hub has to stop it.
 crates/author/hub/tests/playtest.rs sleep a_crash_and_an_endless_game_stop_only_themselves # Gives a call time to reach the hub.
 crates/author/hub/tests/playtest.rs sleep one_agent_can_not_fill_the_line # Gives six calls time to reach the hub.
-crates/author/hub/tests/playtest.rs sleep while_ada_submits # Gives a submit time to start its playtest.
 crates/author/hub/tests/playtest.rs sleep a_submit_takes_the_result_of_an_equal_playtest_that_ends_first # Looks at a counter again and again, for up to a minute.
 xtask/src/machine.rs sleep a_slot_is_free_again_when_its_gate_ends # Another test's program can hold a copy of the lock for a moment, and nothing tells when it's gone.
