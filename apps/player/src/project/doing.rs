@@ -9,13 +9,16 @@ use kepler_project::{Faces, Figure};
 use kepler_ugas::{AbilityId, AttributeId, TagId, View};
 use std::collections::BTreeMap;
 
-/// The sign of an animation state for an entity that moves faster than [`MOVING_SPEED`].
+/// The sign of an animation state for an entity that moves over the floor faster than
+/// [`MOVING_SPEED`]. A fall or a jump on the spot is no walk.
 const MOVING_SIGN: &str = "moving";
 /// In metres in a second. Slower is resting: a body on the floor never quite stops.
 const MOVING_SPEED: f32 = 0.1;
 
 /// What the picture remembers of an entity that a model draws.
 pub struct Puppet {
+    /// The index of the figure that draws it. Another model has other clips and other feet.
+    figure: usize,
     pub animator: Animator,
     /// Where its planted feet are held.
     pub ik: Ik,
@@ -65,14 +68,24 @@ impl Test {
 }
 
 impl Puppet {
-    /// At rest, and facing as an entity that is turned by `turned`.
-    pub fn new(character: &Character, turned: Quat, tick: u64) -> Self {
+    /// At rest in the model of the figure at the index `figure`, and facing as an entity that is
+    /// turned by `turned`.
+    pub fn new(figure: usize, character: &Character, turned: Quat, tick: u64) -> Self {
         let ahead = turned.rotate(Vec3::Z);
         Self {
+            figure,
             animator: Animator::new(character.clips.states().rest(), tick),
             ik: Ik::default(),
             facing: towards(ahead).unwrap_or(Quat::IDENTITY),
             tests: BTreeMap::new(),
+        }
+    }
+
+    /// Starts again if another figure draws the entity now, such as after it got a tag. It still
+    /// faces where it did.
+    pub fn draw_as(&mut self, figure: usize, character: &Character, tick: u64) {
+        if self.figure != figure {
+            *self = Self::new(figure, character, self.facing, tick);
         }
     }
 
@@ -108,11 +121,11 @@ impl Puppet {
         let is_down = fallen.is_some() && fallen == Some(pick(false));
         // Up from down it may stand somewhere else at once, which is no step.
         let got_up = !is_down && fallen == Some(self.animator.doing());
-        let mut doing = pick(velocity.length() > MOVING_SPEED && !got_up);
-
         let flat = Vec3::new(velocity.x, 0.0, velocity.z);
         let speed = flat.length();
-        if speed > MOVING_SPEED && !is_down && !got_up {
+        let is_moving = speed > MOVING_SPEED && !got_up;
+        let mut doing = pick(is_moving);
+        if is_moving && !is_down {
             self.facing = towards(flat).unwrap_or(self.facing);
         }
         // The walk or the run, from the speed, plays as fast as the character goes, so that its
@@ -218,7 +231,7 @@ mod tests {
             (0.9, "stroll", 1.8),
             (3.0, "dash", 1.5),
         ] {
-            let mut puppet = Puppet::new(&character, Quat::IDENTITY, 0);
+            let mut puppet = Puppet::new(0, &character, Quat::IDENTITY, 0);
             let at = Transform::default();
             for tick in 0..=6 {
                 puppet.step(&character, &figure, None, at, Vec3::X * speed, tick);
@@ -241,7 +254,7 @@ mod tests {
             rotation: turned,
             ..Transform::default()
         };
-        let mut puppet = Puppet::new(&character, turned, 0);
+        let mut puppet = Puppet::new(0, &character, turned, 0);
         let way = figure(Faces::Way);
         let mut step = |velocity, tick| {
             let rotation = puppet.step(&character, &way, None, at, velocity, tick);
@@ -258,11 +271,27 @@ mod tests {
         assert_eq!(body, turned);
     }
 
+    /// Who falls or jumps on the spot doesn't walk in the air.
+    #[test]
+    fn straight_up_or_down_is_no_walk() {
+        let (character, figure) = (character(), figure(Faces::Way));
+        let mut puppet = Puppet::new(0, &character, Quat::IDENTITY, 0);
+        let at = Transform::default();
+        for (tick, velocity, name) in [
+            (1, Vec3::Y * -9.0, "stand"),
+            (2, Vec3::new(0.05, 4.0, 0.0), "stand"),
+            (3, Vec3::new(0.5, -9.0, 0.0), "stroll"),
+        ] {
+            puppet.step(&character, &figure, None, at, velocity, tick);
+            assert_eq!(puppet.animator.doing(), named(&character, name), "{tick}");
+        }
+    }
+
     /// Up from down it may be elsewhere at once: that is no walk and turns nobody.
     #[test]
     fn getting_up_elsewhere_is_no_step() {
         let (character, figure) = (character(), figure(Faces::Way));
-        let mut puppet = Puppet::new(&character, Quat::IDENTITY, 0);
+        let mut puppet = Puppet::new(0, &character, Quat::IDENTITY, 0);
         puppet.animator = Animator::new(named(&character, "slump"), 0);
         let at = Transform::default();
         let jump = Vec3::X * 500.0;

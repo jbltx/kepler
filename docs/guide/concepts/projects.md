@@ -255,7 +255,7 @@ loops = true
 
 | `when` | Holds |
 |---|---|
-| `"moving"` | while the entity moves faster than 0.1 m/s. It is the one sign that the player gives: it never holds for another word |
+| `"moving"` | while the entity moves faster than 0.1 m/s over the floor. It is the one sign that the player gives: it never holds for another word |
 | `{ tags = [...] }` | while the entity has one of these tags, or one below it |
 | `{ runs = "..." }` | while the entity does this ability |
 | `{ loses = "...", seconds = ... }` | for so long after the entity lost some of this attribute |

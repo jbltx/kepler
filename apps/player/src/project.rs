@@ -258,7 +258,8 @@ impl ProjectShow {
         let tick = runtime.world().tick();
         let view = kepler_ugas::view(runtime.world(), entity);
         let puppet = (self.puppets.entry(entity))
-            .or_insert_with(|| Puppet::new(&character, at.rotation, tick));
+            .or_insert_with(|| Puppet::new(index, &character, at.rotation, tick));
+        puppet.draw_as(index, &character, tick);
         let rotation = puppet.step(&character, figure, view.as_ref(), at, velocity, tick);
         let [x, y, z] = figure.offset;
         let posed = Posed {
@@ -1799,6 +1800,46 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
         assert_eq!(names, ["go", "hurt", "warm", "go"], "{turns_of:?}");
         assert_eq!(turns_of[1].1, 6);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A tag can change the figure of an entity. The new model starts its own clip, and takes
+    /// neither the time nor the feet of the old one.
+    #[test]
+    fn another_figure_starts_afresh() {
+        let folder = acted("another", "", "");
+        let figures = "[[figure]]\ntag = \"State.Warm\"\nmodel = \"models/other.glb\"\nscale = 2\n\
+                       [[figure]]\ntag = \"Look.Plain\"\nmodel = \"models/thing.glb\"\n";
+        std::fs::write(folder.join("figures.toml"), figures).unwrap();
+        let field = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&field).unwrap();
+        let text = text
+            .replace(
+                "  - tag: State.Warm\n",
+                "  - tag: Look.Plain\n    allowMultiple: false\n  - tag: State.Warm\n",
+            )
+            .replace(
+                "name: Thing\nattributeSets:\n  - name: ThingSet\n",
+                "name: Thing\nattributeSets:\n  - name: ThingSet\nownedTags:\n  - Look.Plain\n",
+            );
+        std::fs::write(&field, text).unwrap();
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        let pushed = runtime.runtime().entity("thing-2").unwrap();
+        // The scale of its figure, and how far its clip is.
+        let mut seen = vec![];
+        for tick in 1..=70 {
+            runtime.tick().unwrap();
+            let all = show.see(&runtime);
+            let one = all.iter().find(|s| s.key.0 == pushed).unwrap();
+            let posed = one.figure.as_ref().unwrap();
+            let (model, clips) = (&posed.character.model, &posed.character.clips);
+            seen.push((posed.scale, posed.animator.time(model, clips, tick, 0.0).1));
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+        let change = seen.iter().position(|(scale, _)| *scale == 2.0).unwrap();
+        assert!(change > 1 && seen[change - 1].1 > 0.0, "{seen:?}");
+        assert_eq!(seen[change].1, 0.0);
+        assert!(seen[change + 1].1 > 0.0);
     }
 
     /// A state can come from an ability, while the entity does it.
