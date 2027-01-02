@@ -3,7 +3,7 @@
 //! and the project's camera rig moves by the same actions. Nothing here knows a game.
 
 use crate::{project::Played, rig::Rig, show::Controls};
-use kepler_input::{DeviceInput, Documents, Router, Store};
+use kepler_input::{DeviceInput, Documents, Look, Router, Store};
 use kepler_math::{Quat, Vec3};
 use kepler_project::Project;
 use kepler_render::View;
@@ -201,6 +201,25 @@ impl Controls<Played> for Drive {
         }
     }
 
+    /// Each action of the role that a key does, with its keys as its documents bind them.
+    fn help(&self) -> String {
+        let look = Look::for_platform(Some(PLATFORM));
+        let mut lines: Vec<String> = vec![];
+        for set in self.router.enabled() {
+            for row in self.controls.rows(set) {
+                let inputs = row.slots.iter().filter_map(|slot| slot.input.as_ref());
+                let keys: Vec<String> = inputs.map(|input| look.prompt(input).label).collect();
+                if !keys.is_empty() {
+                    let line = format!("{}: {}", row.action.display_name, keys.join(" / "));
+                    if !lines.contains(&line) {
+                        lines.push(line);
+                    }
+                }
+            }
+        }
+        lines.join(" · ")
+    }
+
     fn seat(&mut self, player: u32, role: &str) {
         self.take(player, Some(role));
     }
@@ -346,7 +365,9 @@ bindings:
             sent(&pressed[0]).values,
             BTreeMap::from([("Push".into(), 1.0)])
         );
+        assert_eq!(drive.help(), "Push: K");
         drive.seat(2, "helper");
+        assert_eq!(drive.help(), "", "no key does anything for the helper");
         assert!(drive.held().is_empty(), "the new seat holds no key");
         assert!(!drive.uses("Key.K"), "the helper has no set that binds K");
         assert!(drive.key("Key.K", true).is_empty());
@@ -455,6 +476,13 @@ bindings:
             player.advance(FRAME * 2).unwrap();
             assert_eq!((player.ticks(), player.hash().unwrap()), (tick + 1, hash));
         }
+        // The page shows what is for its own seat, and nobody's while it has none.
+        assert_eq!(player.show().viewer(), None);
+        pipe.borrow_mut().push(Heard::Text("seat 1 pilot".into()));
+        // One frame to hear it, and one to show it.
+        player.advance(FRAME).unwrap();
+        player.advance(FRAME).unwrap();
+        assert_eq!(player.show().viewer(), Some(1));
     }
 
     /// A server of a project, played by the test: it gives the person the seat that the test

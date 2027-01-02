@@ -1,17 +1,21 @@
-// Builds the player for a browser.
+// Builds the player for a browser. The page plays any project, from the files beside it.
 //
-//     node apps/player/web/run.mjs           builds it and serves it on localhost
-//     node apps/player/web/run.mjs --lan     builds it and serves it to the local network too, over
+//     node apps/player/web/run.mjs serve <project>
+//                                            builds it, cooks the project, and serves both on
+//                                            localhost. Without a project, only `?bodies=300` plays
+//     node apps/player/web/run.mjs serve <project> --lan
+//                                            serves them to the local network too, over
 //                                            HTTPS with a self-signed certificate: a browser only
 //                                            gives WebTransport to a secure page, so another
 //                                            device can join `kepler serve-game --lan` from it
 //     node apps/player/web/run.mjs build     only builds it, into target/player-web
-//     node apps/player/web/run.mjs check     compares its state with the native player, plays its
-//                                            replay natively, and a native replay as wasm, and
-//                                            compares a skinned model and where a speech bubble
-//                                            is, without a GPU. And fails if the gzipped page is
-//                                            over its budget
-//     node apps/player/web/run.mjs bench     measures a frame of arena with each post effect in
+//     node apps/player/web/run.mjs check <project> <script>
+//                                            plays the keys of a script in the project, and a pile
+//                                            of bodies, and compares the state after each tick with
+//                                            the native player's, and a skinned model, without a
+//                                            GPU. And fails if the gzipped page is over its budget
+//     node apps/player/web/run.mjs bench <project>
+//                                            measures a frame of the project with each post effect in
 //                                            headless Chrome, and fails if one is over its budget.
 //                                            CHROME names the browser, if it isn't in its usual place
 import { spawn, spawnSync } from "node:child_process";
@@ -25,10 +29,9 @@ import { constants, gzipSync } from "node:zlib";
 
 const PORT = 8114;
 const TICKS = 600;
-// The gzipped page, in bytes: 10.47 MB at the end of December 2026, built for size. Most of it is
-// arena's models and sounds. The whole font of the screens would break it, see
+// The gzipped page, in bytes, without a project: 2.61 MB in January 2027, built for size. The whole font of the screens would break it, see
 // `crates/present/ui/fonts/subset.py`. A bigger page needs a reason, and a new budget.
-const PAGE_BUDGET = 10_700_000;
+const PAGE_BUDGET = 2_700_000;
 const BODIES = 300;
 // The profile of the root `Cargo.toml` for a browser: smaller than `release`.
 const PROFILE = "web";
@@ -42,6 +45,8 @@ const TYPES = {
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
 const out = join(target, "player-web");
+// The list of the project's files, and the files. Not in `out`, which is the page of any project.
+const content = join(target, "player-web-project");
 const cache = join(homedir(), ".cache/kepler");
 
 const fail = (why) => {
@@ -82,18 +87,45 @@ const build = () => {
     });
     const module = join(target, triple, PROFILE, "kepler-player.wasm");
     run(wasmBindgen(), [module, "--target", "web", "--no-typescript", "--remove-name-section", "--out-dir", out]);
-    for (const page of ["index.html", "check.js"]) copyFileSync(join(root, "apps/player/web", page), join(out, page));
+    copyFileSync(join(root, "apps/player/web/index.html"), join(out, "index.html"));
+    connectScripts();
     // Or an older Node reads the generated file as CommonJS. A browser doesn't need this.
     writeFileSync(join(out, "package.json"), '{ "type": "module" }\n');
 };
 
-// `bodies` is undefined for arena.
-const compare = (hashes, name, bodies) => {
-    const args = ["run", "--release", "--locked", "-p", "kepler-player", "--", "--hashes", TICKS];
-    if (bodies !== undefined) args.push("--bodies", bodies);
+// The player imports the functions that run the blocks' code from a module named `kepler_script`.
+// A browser finds modules by their path only, so this writes one that gives them and names it in the
+// JavaScript of wasm-bindgen.
+const connectScripts = () => {
+    copyFileSync(join(root, "crates/sim/script/src/web.mjs"), join(out, "kepler-script-engine.js"));
+    const player = join(out, "kepler-player.js");
+    const text = readFileSync(player, "utf8");
+    const module = new WebAssembly.Module(readFileSync(join(out, "kepler-player_bg.wasm")));
+    const names = WebAssembly.Module.imports(module).filter((i) => i.module === "kepler_script").map((i) => i.name);
+    const bound = text.replaceAll('from "kepler_script"', 'from "./kepler-script.js"');
+    if (names.length === 0 || bound === text) fail("the player imports no `kepler_script`, so no block would run");
+    writeFileSync(player, bound);
+    writeFileSync(join(out, "kepler-script.js"), [
+        'import { keplerScripts } from "./kepler-script-engine.js";',
+        "const scripts = keplerScripts();",
+        "export const connect = (exports) => scripts.connect(exports);",
+        `export const { ${names.join(", ")} } = scripts.imports;`,
+        "",
+    ].join("\n"));
+};
+
+// Cooks the blocks of `project`, and writes the files that the page plays.
+const cook = (project) => {
+    const args = ["run", "--release", "--locked", "-p", "kepler", "--", "build", resolve(project), "--web", "--out", content];
+    run("cargo", args);
+};
+
+// What `args` say that the native player shows, and the hashes that the page gives.
+const compare = (name, args, hashes) => {
+    args = ["run", "--release", "--locked", "-p", "kepler-player", "--", ...args];
     const options = { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" };
     const want = run("cargo", args.map(String), options).trim().split("\n");
-    const got = Array.from(hashes(bodies, TICKS), (hash) => hash.toString(16).padStart(16, "0"));
+    const got = Array.from(hashes, (hash) => hash.toString(16).padStart(16, "0"));
     if (want.length !== TICKS || got.length !== TICKS) {
         fail(`${name}: ${want.length} native ticks, ${got.length} as wasm`);
     }
@@ -102,73 +134,29 @@ const compare = (hashes, name, bodies) => {
     console.log(`${name}: ${TICKS} ticks as wasm are equal to native, ${got.at(-1)} at the end`);
 };
 
-// The skinned test model in each of its clips: the same bits natively and as wasm.
-const compareFigure = (figure) => {
-    const args = ["run", "--release", "--locked", "-p", "kepler-player", "--", "--figure", TICKS];
-    const options = { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" };
-    const want = run("cargo", args.map(String), options).trim().split("\n");
-    const got = Array.from(figure(TICKS), (hash) => hash.toString(16).padStart(16, "0"));
-    if (want.length !== TICKS || got.length !== TICKS) {
-        fail(`the skinned model: ${want.length} native ticks, ${got.length} as wasm`);
-    }
-    const tick = want.findIndex((hash, i) => hash !== got[i]);
-    if (tick >= 0) fail(`the skinned model, tick ${tick + 1}: ${want[tick]} natively, but ${got[tick]} as wasm`);
-    console.log(`the skinned model: ${TICKS} ticks as wasm are equal to native, ${got.at(-1)} at the end`);
-};
-
-// Where goblin-1's speech bubble is while it walks and talks: over the goblin, within a pixel, and
-// where the native player puts it, within half a pixel.
-const compareBubble = (bubble) => {
-    const NUMBERS = 8;
-    const args = ["run", "--release", "--locked", "-p", "kepler-player", "--", "--bubble", TICKS];
-    const options = { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" };
-    const want = run("cargo", args.map(String), options).trim().split("\n").map((line) => line.split(" ").map(Number));
-    const got = Array.from(bubble(TICKS));
-    if (want.length !== TICKS || got.length !== TICKS * NUMBERS) {
-        fail(`the bubble: ${want.length} native ticks, ${got.length / NUMBERS} as wasm`);
-    }
-    let worst = 0;
-    for (let tick = 0; tick < TICKS; tick++) {
-        const [x, y, left, , right, bottom, opacity, clamped] = got.slice(tick * NUMBERS, (tick + 1) * NUMBERS);
-        if (Number.isNaN(left) || opacity !== 1 || clamped !== 0) fail(`the bubble as wasm, tick ${tick + 1}: not over its goblin`);
-        worst = Math.max(worst, Math.abs((left + right) / 2 - x), Math.abs(bottom - y));
-        const off = want[tick].findIndex((n, i) => Math.abs(n - got[tick * NUMBERS + i]) > 0.5);
-        if (off >= 0) fail(`the bubble, tick ${tick + 1}: ${want[tick]} natively, but ${got.slice(tick * NUMBERS, (tick + 1) * NUMBERS)} as wasm`);
-    }
-    if (worst > 1) fail(`the bubble as wasm is ${worst} pixels from its goblin`);
-    console.log(`the bubble: ${TICKS} ticks as wasm are where native puts it, ${worst.toFixed(3)} pixels from its goblin at most`);
-};
-
 // What a browser downloads, gzipped as a server would send it.
 const weigh = () => {
-    const files = ["index.html", "kepler-player.js", "kepler-player_bg.wasm"];
+    const files = ["index.html", "kepler-player.js", "kepler-script.js", "kepler-script-engine.js", "kepler-player_bg.wasm"];
     const level = { level: constants.Z_BEST_COMPRESSION };
     const bytes = files.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name)), level).length, 0);
     if (bytes > PAGE_BUDGET) fail(`the gzipped page is ${bytes} bytes, over its budget of ${PAGE_BUDGET}`);
     console.log(`the gzipped page: ${bytes} bytes, ${PAGE_BUDGET - bytes} under its budget`);
 };
 
-const check = async () => {
+const check = async (project, script) => {
     weigh();
-    const { initSync, hashes, replay, check, figure, bubble } = await import(pathToFileURL(join(out, "kepler-player.js")));
-    initSync({ module: readFileSync(join(out, "kepler-player_bg.wasm")) });
-    compare(hashes, "arena");
-    compare(hashes, `a pile of ${BODIES}`, BODIES);
-    compareFigure(figure);
-    compareBubble(bubble);
-    const file = join(out, "arena.replay");
-    writeFileSync(file, replay(TICKS));
-    // Natively: the game's own example, as the CLI plays projects only.
-    const native = (...args) => ["run", "--release", "--locked", "-p", "kepler-arena", "--example", "replays", "--", ...args];
-    run("cargo", native("check", file));
-    // And the other way: a replay that the native program recorded.
-    const recorded = join(out, "native.replay");
-    const script = join(root, "games/arena/legacy/playtests/walk-into-lava.json");
-    const options = { stdio: ["ignore", "ignore", "inherit"] };
-    run("cargo", native("record", script, recorded), options);
-    const said = check(readFileSync(recorded));
-    if (!said.startsWith("the run is the same")) fail(`native.replay as wasm: ${said}`);
-    console.log(`native.replay as wasm: ${said}`);    await checkServer();
+    const player = await import(pathToFileURL(join(out, "kepler-player.js")));
+    const { connect } = await import(pathToFileURL(join(out, "kepler-script.js")));
+    connect(player.initSync({ module: readFileSync(join(out, "kepler-player_bg.wasm")) }));
+    const files = new player.ProjectFiles();
+    for (const name of JSON.parse(readFileSync(join(content, "project.json"), "utf8"))) {
+        files.add(name, readFileSync(join(content, "project", name)));
+    }
+    const keys = readFileSync(script, "utf8");
+    compare(project, [resolve(project), "--hashes", TICKS, "--script", resolve(script)], await player.hashes(files, keys, TICKS));
+    compare(`a pile of ${BODIES}`, ["--hashes", TICKS, "--bodies", BODIES], player.pileHashes(BODIES, TICKS));
+    compare("the skinned model", ["--figure", TICKS], player.figure(TICKS));
+    await checkServer();
 };
 
 // A frame takes a few milliseconds, and a measurement under a minute.
@@ -248,11 +236,19 @@ const lanAddresses = (interfaces = networkInterfaces()) =>
         .filter((address) => address && (address.family === "IPv4" || address.family === 4) && !address.internal)
         .map((address) => address.address);
 
-// Answers what `build` wrote that a browser loads, and 404 for the rest, such as the replays of
-// `check`: a file without a type would make `writeHead` throw and stop the server. `measured` gets
+// The project's list and files, by their address. Only these, so no address leads to another file.
+const projectFiles = () => {
+    const list = join(content, "project.json");
+    if (!playing) return new Map();
+    const names = JSON.parse(readFileSync(list, "utf8"));
+    return new Map([["project.json", list], ...names.map((name) => [`project/${name}`, join(content, "project", name)])]);
+};
+
+// Answers what `build` and `cook` wrote that a browser loads, and 404 for the rest. `measured` gets
 // what the page of `?bench` sends. With `lan`, it speaks HTTPS.
 const server = (measured, lan = false) => {
     const files = readdirSync(out).filter((name) => Object.hasOwn(TYPES, extname(name)));
+    const ofProject = projectFiles();
     const handle = (request, response) => {
         if (measured && request.method === "POST" && request.url === "/bench") {
             let text = "";
@@ -263,11 +259,20 @@ const server = (measured, lan = false) => {
             });
             return;
         }
-        const name = new URL(request.url, "http://localhost").pathname.slice(1) || "index.html";
-        if (!files.includes(name)) return response.writeHead(404).end();
+        let name;
+        try {
+            name = decodeURIComponent(new URL(request.url, "http://localhost").pathname.slice(1)) || "index.html";
+        } catch {
+            return response.writeHead(400).end();
+        }
+        const path = ofProject.get(name) ?? (files.includes(name) ? join(out, name) : undefined);
+        if (!path) return response.writeHead(404).end();
+        // The project's files are for the page to read, never for the browser to run.
+        const type = name.startsWith("project/") ? "application/octet-stream" : TYPES[extname(name)];
         // Or the browser keeps the old build.
-        response.writeHead(200, { "Content-Type": TYPES[extname(name)], "Cache-Control": "no-store" });
-        response.end(readFileSync(join(out, name)));
+        const headers = { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+        response.writeHead(200, headers);
+        response.end(readFileSync(path));
     };
     return lan ? createSecureServer(certificate(), handle) : createServer(handle);
 };
@@ -287,14 +292,22 @@ const serve = (measured, ready, lan = false) => {
     http.listen(PORT, lan ? "0.0.0.0" : "127.0.0.1", ready ?? said);
 };
 
-// After `check` has left its replays in the folder: the server sends the page, and 404 for a
-// replay, and still answers after that.
+// The server sends the page and the project, and 404 for what is beside them, and still answers
+// after that.
 const checkServer = async () => {
     const http = server();
     await new Promise((listening) => http.listen(0, "127.0.0.1", listening));
     const base = `http://127.0.0.1:${http.address().port}`;
     try {
-        for (const [name, want] of [["arena.replay", 404], ["native.replay", 404], ["index.html", 200]]) {
+        const asked = [
+            ["project.json", 200],
+            ["project/project.toml", 200],
+            ["project/Cargo.toml", 404],
+            ["project/%2e%2e%2fproject.json", 404],
+            ["%", 400],
+            ["index.html", 200],
+        ];
+        for (const [name, want] of asked) {
             const got = (await fetch(`${base}/${name}`)).status;
             if (got !== want) fail(`the server answers ${got} for ${name}, not ${want}`);
         }
@@ -303,15 +316,21 @@ const checkServer = async () => {
     } finally {
         http.close();
     }
-    console.log("the server: the page, and 404 for a replay");
+    console.log("the server: the page and the project, and 404 for the rest");
 };
 
 const args = process.argv.slice(2);
 const lan = args.includes("--lan");
-const [command = "serve", ...rest] = args.filter((arg) => arg !== "--lan");
-const known = ["serve", "build", "check", "bench"].includes(command);
-if (!known || rest.length > 0 || (lan && command !== "serve")) fail("usage: run.mjs [build | check | bench | --lan]");
+const [command = "serve", project, ...rest] = args.filter((arg) => arg !== "--lan");
+const playing = project !== undefined;
+// How many more words each takes, at least and at most.
+const words = { serve: [0, 1], build: [0, 0], check: [2, 2], bench: [1, 1] }[command];
+const count = rest.length + Number(playing);
+if (!words || count < words[0] || count > words[1] || (lan && command !== "serve")) {
+    fail("usage: run.mjs [serve [<project>] [--lan] | build | check <project> <script> | bench <project>]");
+}
 build();
-if (command === "check") await check();
+if (playing) cook(project);
+if (command === "check") await check(project, rest[0]);
 if (command === "serve") serve(undefined, undefined, lan);
 if (command === "bench") bench();

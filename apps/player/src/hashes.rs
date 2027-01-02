@@ -17,7 +17,6 @@ pub fn pile(bodies: u16, ticks: u64) -> Result<Vec<u64>> {
 }
 
 /// Of a game that `controls` plays, with the keys of `presses`, in the order of their ticks.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn pressed<S: Show>(
     show: S,
     controls: impl Controls<S::Game>,
@@ -32,20 +31,6 @@ pub fn pressed<S: Show>(
         Some(now.map(|press| (press.key.as_str(), press.down)).collect())
     });
     Ok(played?.0)
-}
-
-/// The web page plays the sample until it loads a project (#948).
-#[cfg(target_arch = "wasm32")]
-pub use crate::arena::{check, replay};
-
-/// Of the sample, or of a pile with this many bodies, as the web page asks until it loads a
-/// project (#948).
-#[cfg(target_arch = "wasm32")]
-pub fn hashes(bodies: Option<u16>, ticks: u64) -> Result<Vec<u64>> {
-    match bodies {
-        Some(bodies) => pile(bodies, ticks),
-        None => crate::arena::hashes(ticks),
-    }
 }
 
 /// The first line of a file of the hashes that a client restored from a server. `kepler replay

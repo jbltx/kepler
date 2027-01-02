@@ -136,6 +136,7 @@ impl Seen {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn sign(entity: Entity, part: u16, thing: Thing) -> Self {
         Self {
             is_sign: true,
@@ -182,6 +183,13 @@ pub trait Controls<G: Game> {
     /// it, a key held through Enter does nothing until it is pressed again.
     fn held(&self) -> Vec<G::Input> {
         vec![]
+    }
+
+    /// What the keys do now, in a line for the person, such as `Turn: Q / E`. Empty if no key
+    /// does anything.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // Only the page has room for it.
+    fn help(&self) -> String {
+        String::new()
     }
 
     /// The server gave the person this player's number and this role. The keys send for them

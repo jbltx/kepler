@@ -66,27 +66,17 @@ cargo run --release -p kepler-player -- --replay native.replay
 
 Walk left into the new lava with A, and cast at a goblin with a left click. Close the window: that writes `native.replay`.
 
-In a browser, with WebGPU:
-
-```bash
-node apps/player/web/run.mjs
-```
-
-Open http://localhost:8114 and play there too.
+The web page plays projects only now ([#948](https://github.com/jbltx/kepler/issues/948)), so this part of the demo is native.
 
 ## 5. Compare the hashes
 
-Drop `native.replay` on the browser page. It plays the run again as wasm and shows `the run is the same: ... state hash <hash> at the end`. Natively:
+Play the run again:
 
 ```bash
 cargo run --release -p kepler -- replay check native.replay
 ```
 
-It shows the same line with the same hash.
-
-The other way: press V in the browser. That saves `arena.replay`. Check it natively with `kepler replay check`, and drop it on the page. Both show the same hash.
-
-`node apps/player/web/run.mjs check` does both ways without a GPU, on the built-in run.
+It shows `the run is the same: ... state hash <hash> at the end`.
 
 ## Start again
 

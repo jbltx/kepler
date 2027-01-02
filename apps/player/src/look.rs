@@ -20,8 +20,6 @@ pub struct Look {
 impl Look {
     /// The engine's plain defaults: no post effects and no presets.
     #[must_use]
-    // A page plays only the sample, which has a look of its own.
-    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     pub fn plain() -> Self {
         Self {
             stages: Stages::built_in(),
@@ -32,6 +30,7 @@ impl Look {
     /// From the files of a render folder, by their paths in it: `post.toml`, `presets.toml` and
     /// the stages in `stages/`. A file that isn't there is left out.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_files(files: &[(&str, &str)]) -> Self {
         let file = |name: &str| files.iter().find(|(path, _)| *path == name).map(|f| f.1);
         let stages = files
@@ -62,7 +61,6 @@ impl Look {
     ///
     /// # Errors
     /// As [`read`](Self::read).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_in(
         files: &dyn kepler_content::Files,
         folder: &std::path::Path,

@@ -2,8 +2,7 @@
 //! knows a pose, so no model can change a state hash.
 
 use kepler_anim::{
-    Animator, Clips, Doing, Ik, Image, Map, Matrix, Mode, Model, Path, Pose, Skinned, States,
-    TEST_FIGURE,
+    Animator, Clips, Doing, Ik, Image, Map, Matrix, Mode, Model, Pose, Skinned, States, TEST_FIGURE,
 };
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Figure, Filter, Sampling, Samplings, Skin, Texture, Topology, Wrap};
@@ -133,6 +132,7 @@ impl Character {
     }
 
     /// Metres for each unit of the model: as tall as `shape`, or a part of that.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn scale(&self, shape: &kepler_physics::Shape) -> f32 {
         let &kepler_physics::Shape::Capsule { half, radius } = shape else {
             unreachable!("everybody in arena is a capsule");
@@ -194,6 +194,7 @@ impl Character {
     ///
     /// # Errors
     /// If the engine can't read `glb` or `markers`, or `glb` has no clip for these bones.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_clip(
         self,
         name: &str,
@@ -246,8 +247,9 @@ impl Character {
         self.model.hold_in_place(clip, HIPS);
         let nodes = &self.model.nodes;
         let channels = self.model.clips[clip].channels.iter_mut();
-        let hips = channels
-            .filter(|c| c.path == Path::Translation && nodes[c.node].name.as_deref() == Some(HIPS));
+        let hips = channels.filter(|c| {
+            c.path == kepler_anim::Path::Translation && nodes[c.node].name.as_deref() == Some(HIPS)
+        });
         for channel in hips {
             // Each key now holds the first one's X and Z, and tangents hold zero.
             for v in &mut channel.values {
@@ -286,131 +288,142 @@ const SEAM: f32 = 0.15;
 /// The root bone of a humanoid skeleton, as Unity names it.
 pub const HIPS: &str = "Hips";
 
-// `MARKERS`, which `build.rs` writes. A marker file is beside the model file that it marks:
-// `hero.glb` has `hero.glb.markers.json`.
-include!(concat!(env!("OUT_DIR"), "/markers.rs"));
+#[cfg(not(target_arch = "wasm32"))]
+pub use sample::Characters;
 
-/// The text of the marker file beside `file`, a model of `games/arena/models`.
-fn markers(file: &str) -> Option<&'static str> {
-    MARKERS
-        .iter()
-        .find(|(f, _)| *f == file)
-        .map(|(_, text)| *text)
-}
+/// The models of the sample's characters, in the native program only (#1014).
+#[cfg(not(target_arch = "wasm32"))]
+mod sample {
+    use super::Character;
+    use std::sync::Arc;
 
-/// A file of `games/arena/models`, by its name, in the program, as a browser has no folder to read.
-macro_rules! model {
-    ($name:literal) => {
-        (
-            $name,
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../games/arena/models/",
-                $name
-            )) as &[u8],
-        )
-    };
-}
+    // `MARKERS`, which `build.rs` writes. A marker file is beside the model file that it marks:
+    // `hero.glb` has `hero.glb.markers.json`.
+    include!(concat!(env!("OUT_DIR"), "/markers.rs"));
 
-/// The name of a model file and its bytes.
-type File = (&'static str, &'static [u8]);
-
-/// A model, and for each other clip its name, its file, and whether it stays in place.
-type Files = (File, [(&'static str, File, bool); 5]);
-
-/// Arena's hero and goblin: a model with its idle clip, then a file for each other clip, by the
-/// name that its `states.toml` knows, and whether it stays in place. They were made with Unity
-/// AI: the `.unityai.json` beside each file says how. The clip files have a fix for Z up baked in.
-const HERO: Files = (
-    model!("hero-idle.glb"),
-    [
-        ("walk", model!("hero-casual-walk-inplace-yup.glb"), false),
-        ("run", model!("hero-run-inplace-yup.glb"), false),
-        ("cast", model!("hero-charged-spell-cast-yup.glb"), false),
-        // It steps back about a metre.
-        ("hit", model!("hero-hit-reaction-yup.glb"), true),
-        ("down", model!("hero-knock-down-yup.glb"), false),
-    ],
-);
-const GOBLIN: Files = (
-    model!("goblin-idle.glb"),
-    [
-        (
-            "walk",
-            model!("goblin-slow-orc-walk-inplace-yup.glb"),
-            false,
-        ),
-        ("run", model!("goblin-run-inplace-yup.glb"), false),
-        ("claw", model!("goblin-punch-combo-yup.glb"), false),
-        ("hit", model!("goblin-hit-reaction-yup.glb"), true),
-        ("down", model!("goblin-dead-yup.glb"), false),
-    ],
-);
-/// The goblin model is as tall as the hero's, and the goblin smaller.
-const GOBLIN_SIZE: f32 = 0.6;
-
-/// The models of the sample's characters.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Characters {
-    pub hero: Arc<Character>,
-    pub goblin: Arc<Character>,
-}
-
-impl Characters {
-    /// The same model for everybody.
-    pub fn all(character: Character) -> Self {
-        let character = Arc::new(character);
-        Self {
-            hero: character.clone(),
-            goblin: character,
-        }
+    /// The text of the marker file beside `file`, a model of `games/arena/models`.
+    pub(super) fn markers(file: &str) -> Option<&'static str> {
+        MARKERS
+            .iter()
+            .find(|(f, _)| *f == file)
+            .map(|(_, text)| *text)
     }
 
-    /// The model of a player or of somebody else.
-    pub fn of(&self, actor: &kepler_arena::Actor) -> &Arc<Character> {
-        if actor.is_player {
-            &self.hero
-        } else {
-            &self.goblin
-        }
+    /// A file of `games/arena/models`, by its name, in the program, as a browser has no folder to read.
+    macro_rules! model {
+        ($name:literal) => {
+            (
+                $name,
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../games/arena/models/",
+                    $name
+                )) as &[u8],
+            )
+        };
     }
 
-    /// The model of the tests, a box of two bones.
-    pub fn test() -> Self {
-        let character = Character::new(TEST_FIGURE, None, &crate::arena::states());
-        Self::all(character.expect("the test model loads"))
+    /// The name of a model file and its bytes.
+    type File = (&'static str, &'static [u8]);
+
+    /// A model, and for each other clip its name, its file, and whether it stays in place.
+    type Files = (File, [(&'static str, File, bool); 5]);
+
+    /// Arena's hero and goblin: a model with its idle clip, then a file for each other clip, by the
+    /// name that its `states.toml` knows, and whether it stays in place. They were made with Unity
+    /// AI: the `.unityai.json` beside each file says how. The clip files have a fix for Z up baked in.
+    pub(super) const HERO: Files = (
+        model!("hero-idle.glb"),
+        [
+            ("walk", model!("hero-casual-walk-inplace-yup.glb"), false),
+            ("run", model!("hero-run-inplace-yup.glb"), false),
+            ("cast", model!("hero-charged-spell-cast-yup.glb"), false),
+            // It steps back about a metre.
+            ("hit", model!("hero-hit-reaction-yup.glb"), true),
+            ("down", model!("hero-knock-down-yup.glb"), false),
+        ],
+    );
+    pub(super) const GOBLIN: Files = (
+        model!("goblin-idle.glb"),
+        [
+            (
+                "walk",
+                model!("goblin-slow-orc-walk-inplace-yup.glb"),
+                false,
+            ),
+            ("run", model!("goblin-run-inplace-yup.glb"), false),
+            ("claw", model!("goblin-punch-combo-yup.glb"), false),
+            ("hit", model!("goblin-hit-reaction-yup.glb"), true),
+            ("down", model!("goblin-dead-yup.glb"), false),
+        ],
+    );
+    /// The goblin model is as tall as the hero's, and the goblin smaller.
+    const GOBLIN_SIZE: f32 = 0.6;
+
+    /// The models of the sample's characters.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Characters {
+        pub hero: Arc<Character>,
+        pub goblin: Arc<Character>,
     }
 
-    /// Arena's own hero and goblin, with their clips and the marker files beside them.
-    pub fn arena() -> Self {
-        Self::arena_with(markers)
-    }
-
-    /// Arena's hero and goblin, with `markers` giving the text of the marker file beside a model
-    /// file, by its name.
-    fn arena_with<'a>(markers: impl Fn(&str) -> Option<&'a str>) -> Self {
-        let states = crate::arena::states();
-        let load = |((file, glb), clips): Files| {
-            let mut character = Character::new(glb, markers(file), &states)?;
-            // Its one clip is the idle one, named `Armature|Idle|baselayer`. The clips that
-            // follow find it by its name.
-            let idle = character.model.clips.first_mut().ok_or("no idle clip")?;
-            idle.name = "idle".into();
-            for (name, (file, glb), in_place) in clips {
-                character = character
-                    .with_clip(name, glb, markers(file), in_place)
-                    .map_err(|e| format!("{name}: {e}"))?;
+    impl Characters {
+        /// The same model for everybody.
+        pub fn all(character: Character) -> Self {
+            let character = Arc::new(character);
+            Self {
+                hero: character.clone(),
+                goblin: character,
             }
-            Ok::<_, String>(character)
-        };
-        let hero = load(HERO).expect("arena's hero loads");
-        let goblin = Character {
-            size: GOBLIN_SIZE,
-            ..load(GOBLIN).expect("arena's goblin loads")
-        };
-        Self {
-            hero: Arc::new(hero),
-            goblin: Arc::new(goblin),
+        }
+
+        /// The model of a player or of somebody else.
+        pub fn of(&self, actor: &kepler_arena::Actor) -> &Arc<Character> {
+            if actor.is_player {
+                &self.hero
+            } else {
+                &self.goblin
+            }
+        }
+
+        /// The model of the tests, a box of two bones.
+        #[cfg(test)]
+        pub fn test() -> Self {
+            let character = Character::new(kepler_anim::TEST_FIGURE, None, &crate::arena::states());
+            Self::all(character.expect("the test model loads"))
+        }
+
+        /// Arena's own hero and goblin, with their clips and the marker files beside them.
+        pub fn arena() -> Self {
+            Self::arena_with(markers)
+        }
+
+        /// Arena's hero and goblin, with `markers` giving the text of the marker file beside a model
+        /// file, by its name.
+        pub(super) fn arena_with<'a>(markers: impl Fn(&str) -> Option<&'a str>) -> Self {
+            let states = crate::arena::states();
+            let load = |((file, glb), clips): Files| {
+                let mut character = Character::new(glb, markers(file), &states)?;
+                // Its one clip is the idle one, named `Armature|Idle|baselayer`. The clips that
+                // follow find it by its name.
+                let idle = character.model.clips.first_mut().ok_or("no idle clip")?;
+                idle.name = "idle".into();
+                for (name, (file, glb), in_place) in clips {
+                    character = character
+                        .with_clip(name, glb, markers(file), in_place)
+                        .map_err(|e| format!("{name}: {e}"))?;
+                }
+                Ok::<_, String>(character)
+            };
+            let hero = load(HERO).expect("arena's hero loads");
+            let goblin = Character {
+                size: GOBLIN_SIZE,
+                ..load(GOBLIN).expect("arena's goblin loads")
+            };
+            Self {
+                hero: Arc::new(hero),
+                goblin: Arc::new(goblin),
+            }
         }
     }
 }
@@ -576,9 +589,16 @@ const TURNS: [&str; 5] = ["idle", "walk", "cast", "hit", "down"];
 /// A hash of the skinned test model at each of these ticks, while it does each of [`TURNS`] in turn.
 /// Native and wasm builds must give the same.
 pub fn digests(ticks: u64) -> Vec<u64> {
-    let character = Characters::test().hero;
+    let mut states = "rest = \"idle\"\n".to_owned();
+    for name in TURNS {
+        let loops = name == "idle" || name == "walk";
+        states += &format!("[[state]]\nname = {name:?}\nclips = [{name:?}]\nloops = {loops}\n");
+    }
+    let states = States::new(&states).expect("the states read");
+    let character = Character::new(TEST_FIGURE, None, &states).expect("the test model loads");
+    let character = Arc::new(character);
     let states = character.clips.states();
-    let turns = TURNS.map(|name| states.get(name).expect("the states.toml has it"));
+    let turns = TURNS.map(|name| states.get(name).expect("each has a state"));
     let mut animator = Animator::new(states.rest(), 0);
     (1..=ticks)
         .map(|tick| {
@@ -613,6 +633,7 @@ pub fn digests(ticks: u64) -> Vec<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::sample::*;
     use super::*;
     use crate::arena::named;
     use std::collections::BTreeSet;

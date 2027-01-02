@@ -381,9 +381,6 @@ fn play(options: &Options, natives: Option<crate::Natives>) -> Result {
     }
 }
 
-/// The seed of a project in the player. A replay of the window isn't kept yet, so any seed does.
-const PROJECT_SEED: u64 = 7;
-
 /// The folder of the project that a native build plays, beside its program: `kepler build` copies
 /// the project's data there.
 pub const BESIDE: &str = "project";
@@ -400,6 +397,7 @@ fn beside() -> PathBuf {
 /// `--hashes`, or measures it for `--bench`. With `natives`, its blocks' systems are native code,
 /// else their code is cooked to wasm.
 fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives>) -> Result {
+    use crate::project::PROJECT_SEED;
     let (show, screens, table) = match natives {
         Some(natives) => crate::project::open_native(folder, PROJECT_SEED, natives)?,
         None => crate::project::open(folder, PROJECT_SEED)?,

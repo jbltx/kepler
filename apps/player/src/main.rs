@@ -2,19 +2,15 @@
 //! web page, see `web.rs`. The native program is the library's, see `lib.rs`.
 
 #[cfg(target_arch = "wasm32")]
-mod arena;
-#[cfg(target_arch = "wasm32")]
 mod bench;
-#[cfg(target_arch = "wasm32")]
-mod bubbles;
 #[cfg(target_arch = "wasm32")]
 mod calm;
 #[cfg(target_arch = "wasm32")]
 mod clock;
 #[cfg(target_arch = "wasm32")]
-mod figure;
+mod drive;
 #[cfg(target_arch = "wasm32")]
-mod follow;
+mod figure;
 #[cfg(target_arch = "wasm32")]
 mod hashes;
 #[cfg(target_arch = "wasm32")]
@@ -32,9 +28,15 @@ mod orbit;
 #[cfg(target_arch = "wasm32")]
 mod player;
 #[cfg(target_arch = "wasm32")]
-mod remap;
+mod presented;
+#[cfg(target_arch = "wasm32")]
+mod project;
+#[cfg(target_arch = "wasm32")]
+mod rig;
 #[cfg(target_arch = "wasm32")]
 mod scene;
+#[cfg(target_arch = "wasm32")]
+mod script;
 #[cfg(target_arch = "wasm32")]
 mod settings;
 #[cfg(target_arch = "wasm32")]

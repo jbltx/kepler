@@ -1,11 +1,6 @@
-#[cfg(not(target_arch = "wasm32"))]
-use crate::file;
 use crate::{
     Result,
-    arena::{ArenaShow, look as sample_look, screens},
     calm::Calm,
-    figure::Characters,
-    follow::{self, Follow},
     hud::Hud,
     keys,
     orbit::Orbit,
@@ -14,6 +9,14 @@ use crate::{
     settings::{PLATFORM, Settings},
     show::{Controls, Show},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{
+    arena::{ArenaShow, look as sample_look, screens},
+    figure::Characters,
+    file,
+    follow::{self, Follow},
+};
+#[cfg(not(target_arch = "wasm32"))]
 use kepler_arena::{DOCUMENTS, Input, Setup};
 use kepler_audio::{Audio, Cue, Kind, Sounds, space::Listener};
 use kepler_render::{Gpu, Renderer, Screen};
@@ -36,7 +39,8 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
-/// A file of `games/arena/sounds`, in the program, as a browser has no folder to read.
+/// A file of `games/arena/sounds`, in the program.
+#[cfg(not(target_arch = "wasm32"))]
 macro_rules! sound {
     ($name:literal) => {
         (
@@ -62,6 +66,7 @@ const HIDDEN: Duration = Duration::from_millis(100);
 
 /// The real sound files, by the names in arena's `sounds.toml`. A sound without one plays a
 /// placeholder made in code. They were made with Unity AI: the `.unityai.json` beside each says how.
+#[cfg(not(target_arch = "wasm32"))]
 const SOUND_FILES: &kepler_audio::Files = &[
     sound!("fireball-impact.wav"),
     sound!("goblin-claw.wav"),
@@ -125,23 +130,50 @@ pub fn play_project(
     )
 }
 
-/// Plays in a canvas. It returns at once, and the browser calls us from then on. With an `owner`,
-/// it shows the run of arena that a host or a server owns. Without post effects if `post` is false.
+/// Plays a project in a canvas, with its screens. It returns at once, and the browser calls us from
+/// then on. With an `owner`, it shows the run that a host or a server owns, and the keys send for
+/// the seat that the owner gives.
 #[cfg(target_arch = "wasm32")]
-pub fn play(
-    bodies: Option<u16>,
-    characters: Option<Characters>,
+pub fn play_project(
+    (show, controls): (crate::project::ProjectShow, crate::drive::Drive),
+    (screens, table): (Vec<Shown>, crate::presented::Table),
+    (look, post): (crate::look::Look, bool),
     canvas: web_sys::HtmlCanvasElement,
-    owner: Option<Owner<Input>>,
-    post: bool,
+    owner: Option<Owner<kepler_runtime::Input>>,
 ) -> Result {
-    let attributes = Window::default_attributes()
-        .with_canvas(Some(canvas))
-        // Or no key of the browser works, such as the one that loads the page again.
-        .with_prevent_default(false);
-    start(bodies, characters, None, attributes, owner, post)
+    let settings = Settings::kept(look, &show.project().name, PLATFORM)?.with_menu(&screens);
+    open(
+        Player::owned(show, owner),
+        controls,
+        None,
+        (on_canvas(canvas), post),
+        (screens, (table.sounds, table.files)),
+        settings,
+    )
 }
 
+/// Plays a pile with this many bodies in a canvas, as [`play_project`] does a project.
+#[cfg(target_arch = "wasm32")]
+pub fn play_pile(bodies: u16, canvas: web_sys::HtmlCanvasElement, post: bool) -> Result {
+    open(
+        Player::new(Pile { bodies }),
+        Orbit::new(bodies),
+        None,
+        (on_canvas(canvas), post),
+        (vec![], (Sounds::default(), &[])),
+        Settings::new(crate::look::Look::plain(), PLATFORM)?,
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn on_canvas(canvas: web_sys::HtmlCanvasElement) -> WindowAttributes {
+    Window::default_attributes()
+        .with_canvas(Some(canvas))
+        // Or no key of the browser works, such as the one that loads the page again.
+        .with_prevent_default(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn start(
     bodies: Option<u16>,
     characters: Option<Characters>,
@@ -179,6 +211,7 @@ fn start(
 }
 
 /// The sound table of the sample that is built in, and its files in the program.
+#[cfg(not(target_arch = "wasm32"))]
 fn built_in_sounds() -> Table {
     (crate::arena::sounds(), SOUND_FILES)
 }
@@ -206,7 +239,10 @@ where
     app.post = post;
     app.settings = Some(settings);
     #[cfg(target_arch = "wasm32")]
-    events.spawn_app(app);
+    {
+        crate::web::help(&app.controls.help());
+        events.spawn_app(app);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         events.run_app(&mut app)?;
@@ -254,6 +290,8 @@ pub fn seat<S: Show>(
     if seat != *seated {
         if let Some((number, role)) = &seat {
             controls.seat(*number, role);
+            #[cfg(target_arch = "wasm32")]
+            crate::web::help(&controls.help());
         }
         *seated = seat;
     }

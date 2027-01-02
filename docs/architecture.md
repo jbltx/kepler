@@ -58,7 +58,7 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 **Dependencies.** `cargo xtask licenses` refuses a dependency whose license isn't in `gates/rules/deny.toml`, and one that doesn't come from crates.io. If a PR changes the versions in `Cargo.lock`, it also looks up the new ones in the [list of known security problems](https://rustsec.org). A problem that somebody reports today in an old dependency fails only the nightly run, not every PR.
 
-**The web page.** The part `checks` lints the code that only a browser runs, builds the page of the player, and plays arena on both sides: as wasm in Node and natively. The states and replays must be the same.
+**The web page.** The part `checks` lints the code that only a browser runs, builds the page of the player, and plays a project on both sides: as wasm in Node and natively. The states must be the same. `apps/player/web/browser.mjs` plays a project in a real browser: alone, live and joined. It needs a GPU or a Vulkan driver, so no gate runs it yet.
 
 **Benchmarks.** `cargo xtask benches` builds the programs in `crates/sim/*/benches` as `cargo bench` does. Callgrind counts the instructions of each `bench_*` function, one call, without the setup around it. A count stays the same from run to run, also on a busy machine, which a time doesn't. Valgrind is a pinned version that xtask builds once, as Ubuntu's can't read some AVX instructions of Jolt. It runs on Linux only: elsewhere the gate passes and says so, except in CI. A new benchmark is a function `bench_<name>`, `#[inline(never)]`, that `main` calls once.
 

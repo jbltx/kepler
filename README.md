@@ -22,13 +22,13 @@ A pile of boxes, balls and capsules falls on a floor. `--help` lists the options
 cargo run --release -p kepler-player
 ```
 
-The same in a browser with WebGPU, such as Chrome or Safari 26. This builds the page and serves it on <http://localhost:8114>. It needs [Node](https://nodejs.org) 18 or newer, and installs `wasm-bindgen` into `~/.cache/kepler` on first use.
+A project plays in a browser with WebGPU, such as Chrome or Safari 26. This builds the page, cooks the project and serves both on <http://localhost:8114>. It needs [Node](https://nodejs.org) 18 or newer, and installs `wasm-bindgen` into `~/.cache/kepler` on first use.
 
 ```bash
-cargo xtask tools && node apps/player/web/run.mjs
+cargo xtask tools && node apps/player/web/run.mjs serve games/playground
 ```
 
-`node apps/player/web/run.mjs check` compares the state of both after each tick, without a graphics card.
+With `?bodies=300` the page plays the pile. `cargo xtask tools && node apps/player/web/run.mjs check games/playground games/playground/tests/keys.json` compares the state of the page and the window after each tick, without a graphics card.
 
 ## Read next
 

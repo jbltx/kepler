@@ -375,8 +375,10 @@ fn create(path: &Path, text: &[u8]) -> Result<(), String> {
         ErrorKind::AlreadyExists => format!("{} is already there", path.display()),
         _ => e.to_string(),
     })?;
-    file.write_all(text).map_err(|e| {
-        drop(file);
+    let written = file.write_all(text);
+    // Closed before it goes away, as some systems want it.
+    let _ = { file };
+    written.map_err(|e| {
         // From here on it is ours, and only a part of it is there.
         let _ = fs::remove_file(path);
         e.to_string()

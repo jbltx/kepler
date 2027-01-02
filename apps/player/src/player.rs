@@ -233,6 +233,10 @@ impl<S: Show> Player<S> {
                 self.load(&bytes, start.start, start.hash)?;
             }
         }
+        let live = self.live.as_mut().expect("a host");
+        // As with a server: the outcome and the camera are those of the seat.
+        let (viewer, role) = live.seat.clone().unzip();
+        self.show.seat(viewer, role.as_deref());
         let due = self.clock.advance(elapsed);
         let live = self.live.as_mut().expect("a host");
         for _ in 0..live.ticks(due) {
@@ -669,6 +673,7 @@ impl<S: Show> Player<S> {
     }
 
     /// The game as the last tick left it, to read.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn game(&self) -> &S::Game {
         &self.game
     }
@@ -1203,20 +1208,15 @@ mod tests {
             assert!((x + Vec3::X).length() < 1e-3, "{x:?}");
         }
     }
-    /// A page that joins a server tells everybody its keys, also those who watch. Enter starts a
-    /// round only for the driver, so the page must not promise it to a watcher.
+
+    /// A page that joins a server shows its own keys to everybody, also to those who watch. Enter
+    /// starts nothing there, so the page must not promise it.
     #[test]
-    fn the_page_that_joins_says_only_the_driver_starts_a_new_round() {
+    fn the_page_that_joins_promises_no_new_start() {
         let page = include_str!("../web/index.html");
-        let join = page
-            .split("keys.textContent = join !== null")
-            .nth(1)
-            .and_then(|rest| rest.split(": live").next())
-            .expect("the keys of a page that joins");
-        assert!(!join.contains("Enter new round ·"), "{join}");
-        assert!(
-            join.contains("only the driver's Enter starts a new round"),
-            "{join}"
-        );
+        let (_, own) = page.split_once("const own = ").expect("the page's keys");
+        let (owned, alone) = own.split_once(": (text").expect("those without an owner");
+        assert!(!owned.contains("Enter"), "{owned}");
+        assert!(alone.contains("Enter start again"), "{alone}");
     }
 }

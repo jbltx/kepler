@@ -19,8 +19,12 @@ pub fn lints() -> Result {
     with_wasi_sdk("cargo", &args.split_whitespace().collect::<Vec<_>>())
 }
 
-/// Builds the page. Then it plays arena and a pile of bodies as wasm, and compares them with the
-/// native player. A replay from each side has to play on the other one.
+/// The project that the page plays here, and the keys that play it.
+const PROJECT: &str = "games/playground";
+const KEYS: &str = "games/playground/tests/keys.json";
+
+/// Builds the page. Then it plays a project and a pile of bodies as wasm, and compares them with the
+/// native player.
 pub fn check() -> Result {
-    with_wasi_sdk("node", &["apps/player/web/run.mjs", "check"])
+    with_wasi_sdk("node", &["apps/player/web/run.mjs", "check", PROJECT, KEYS])
 }

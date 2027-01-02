@@ -1,10 +1,13 @@
 //! Keys to press without a window, in the format of UGAS's playtests, such as those in a
 //! project's `playtests` folder. What they `observe` and `expect` is for tests and is left out here.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::Result;
 use kepler_ugas::Time;
 use serde::{Deserialize, de::IgnoredAny};
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 
 #[derive(Deserialize)]
 struct Script {
@@ -66,14 +69,19 @@ impl Clock {
     }
 }
 
-/// In the order of their ticks.
+/// The presses of the script at `path`, in the order of their ticks.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read(path: &Path) -> Result<Vec<Press>> {
     let text = std::fs::read_to_string(path);
     let text = text.map_err(|e| format!("can't read {}: {e}", path.display()))?;
     Ok(parse(&text).map_err(|e| format!("{}: {e}", path.display()))?)
 }
 
-pub(crate) fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
+/// The presses of the script `text`, in the order of their ticks.
+///
+/// # Errors
+/// What is wrong with the script.
+pub fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
     let script: Script = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let (mut clock, mut tick, mut presses) = (Clock::default(), 0, vec![]);
     for step in script.steps {

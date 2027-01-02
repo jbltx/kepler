@@ -34,7 +34,7 @@ fn main() {
         })
         .collect();
     let list = format!(
-        "/// The model file and the text of each marker file beside it.\nconst MARKERS: &[(&str, &str)] = &[\n{lines}];\n"
+        "/// The model file and the text of each marker file beside it.\npub(super) const MARKERS: &[(&str, &str)] = &[\n{lines}];\n"
     );
     fs::write(Path::new(&out).join("markers.rs"), list).expect("the list");
 }

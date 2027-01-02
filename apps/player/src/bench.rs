@@ -33,15 +33,6 @@ pub struct Case {
     pub budget: Option<f64>,
 }
 
-/// The cases of the sample that the web page measures until it loads a project (#948).
-///
-/// # Errors
-/// See [`cases_of`].
-#[cfg(target_arch = "wasm32")]
-pub fn cases() -> Result<Vec<Case>> {
-    cases_of(&crate::arena::look())
-}
-
 /// The scene, and each stage of the game's `post.toml` alone and all of them, if it has any.
 ///
 /// # Errors
@@ -86,16 +77,6 @@ pub struct Bench {
 }
 
 impl Bench {
-    /// The sample that the web page measures until it loads a project (#948).
-    ///
-    /// # Errors
-    /// If it doesn't play.
-    #[cfg(target_arch = "wasm32")]
-    pub fn new(gpu: &Gpu) -> Result<Self> {
-        let (show, follow) = crate::arena::benched()?;
-        Self::played(gpu, show, follow)
-    }
-
     /// `show` after two seconds, seen by `controls` as they follow it.
     ///
     /// # Errors

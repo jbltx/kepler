@@ -1,6 +1,6 @@
 [package]
 name = "kepler-player"
-description = "Plays arena in a window or in a browser"
+description = "Plays a project in a window or in a browser"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,23 +13,27 @@ workspace = true
 [dependencies]
 kepler-anim = { workspace = true }
 kepler-client = { workspace = true }
-kepler-arena = { workspace = true }
 kepler-audio = { workspace = true }
 kepler-content = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-input = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
+kepler-project = { workspace = true }
 kepler-render = { workspace = true }
 kepler-replay = { workspace = true }
+kepler-runtime = { path = "../../crates/sim/runtime" }
+kepler-script = { workspace = true, features = ["wasm"] }
 kepler-ugas = { workspace = true }
 kepler-ui = { workspace = true }
 kepler-wire = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true, features = ["display"] }
 web-time = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
 kepler-render = { workspace = true, features = ["noop"] }
@@ -38,18 +42,15 @@ kepler-server = { workspace = true }
 kepler-runtime-test-drift = { path = "../../crates/sim/runtime/tests/project/blocks/drift/systems/drift" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# A project is a folder on disk, and `kepler-blocks` under it reads and writes files.
+# The sample that plays without a project folder (#1014).
+kepler-arena = { workspace = true }
+# A browser can't cook: the page gets the modules.
 kepler-cook = { workspace = true }
 # The systems of the blocks that `kepler build` links into the player of a project.
 kepler-sdk = { workspace = true }
-kepler-project = { workspace = true }
-kepler-runtime = { path = "../../crates/sim/runtime" }
-kepler-script = { workspace = true, features = ["wasm"] }
 lexopt = { workspace = true }
 png = { workspace = true }
 pollster = { workspace = true }
-toml = { workspace = true, features = ["display"] }
-xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }

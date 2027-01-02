@@ -13,7 +13,7 @@ kepler play path/to/project --hub --out target/live.replay --page target/player-
 
 It prints `<project> runs live on http://127.0.0.1:8114/?live`. It listens on 127.0.0.1 only. `--bind 0.0.0.0` lets other machines in. From another computer you can also tunnel the port with `ssh -L 8114:127.0.0.1:8114 <the machine>`. The hub writes into the project's `.kepler/local`.
 
-The web player in `apps/player/web` can't load a project yet ([#948](https://github.com/jbltx/kepler/issues/948)). Until then, only sessions play a live run.
+`node apps/player/web/run.mjs build` builds the page. The host gives it the files that the project names, and no others.
 
 **A page** asks for a seat with `take person`, as a player of `kepler serve-game` does. It gets the first role that takes people and has a free seat, or watches. A page that goes lets go of its actions and gives back its seat.
 

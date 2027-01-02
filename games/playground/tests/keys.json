@@ -1,0 +1,15 @@
+{
+  "steps": [
+    { "set": { "Key.W": 1 } },
+    { "advance": 1.5 },
+    { "set": { "Key.Q": 1 } },
+    { "advance": 0.5 },
+    { "set": { "Key.Q": 0, "Key.D": 1 } },
+    { "advance": 1.5 },
+    { "set": { "Key.W": 0, "Key.D": 0, "Key.S": 1 } },
+    { "advance": 1.0 },
+    { "set": { "Key.S": 0, "Key.A": 1 } },
+    { "advance": 1.0 },
+    { "set": { "Key.A": 0 } }
+  ]
+}

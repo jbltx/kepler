@@ -28,15 +28,21 @@ Arena is the sample game: a hero, goblins, a fireball and lava.
 cargo run --release -p kepler-player
 ```
 
-`--help` lists its options and keys. To play in a browser with WebGPU, such as a current Chrome or Safari 26, build the page and serve it on <http://localhost:8114>. It needs [Node](https://nodejs.org) 18 or newer.
+`--help` lists its options and keys.
+
+## Play a project in a browser
+
+The web page plays any project folder. It needs a browser with WebGPU, such as a current Chrome or Safari 26. This builds the page, cooks the project, and serves both on <http://localhost:8114>. It needs [Node](https://nodejs.org) 18 or newer.
 
 ```bash
-cargo xtask tools && node apps/player/web/run.mjs
+cargo xtask tools && node apps/player/web/run.mjs serve games/playground
 ```
 
 :::note
-`node apps/player/web/run.mjs check` plays the same run natively and in wasm, and compares the state after each tick. It needs no graphics card.
+`node apps/player/web/run.mjs check <project> <script>` plays the keys of a script natively and in wasm, and compares the state after each tick. It needs no graphics card.
 :::
+
+To put a project on your own web server, put the page of `node apps/player/web/run.mjs build`, in `target/player-web`, and what `kepler build <project> --web` writes into one folder. The build holds only the files that the project names, never a hidden one.
 
 ## Play a script
 
