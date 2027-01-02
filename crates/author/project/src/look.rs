@@ -16,12 +16,46 @@ pub struct Figure {
     pub draws: Drawn,
     /// A file among `presentation.models`, relative to the project.
     pub model: PathBuf,
+    /// A file with the markers of the first clip of `model`, such as where its feet are planted.
+    /// Also among `presentation.models`. Without one, the model's own clip says it.
+    pub markers: Option<PathBuf>,
     /// How much bigger the model is drawn than it is written. More than 0.
     pub scale: f32,
+    /// From the middle of the body to the origin of the model, in metres, turned as the model is.
+    /// Most characters have their origin between their feet, half a body below the middle.
+    pub offset: [f32; 3],
+    pub turns: Faces,
+    /// Clips from other files, for the same bones.
+    pub extra: Vec<Extra>,
     /// For an animation state of `presentation.states`, the names of its clip in this model,
     /// the first one that the model has first. A state that isn't here uses the clips of
     /// `states.toml`.
     pub clips: BTreeMap<String, Vec<String>>,
+}
+
+/// Where a [`Figure`] faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Faces {
+    /// As the body is turned: a ball rolls.
+    #[default]
+    Body,
+    /// Upright, and along the way it goes: a character walks.
+    Way,
+}
+
+/// The first clip of another file, which a [`Figure`] plays as one of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extra {
+    /// The name that the states know it by.
+    pub clip: String,
+    /// The file, as [`Figure::model`].
+    pub model: PathBuf,
+    /// Keeps the hips where the clip starts them, for a clip that steps away: the game says where
+    /// a character is.
+    pub in_place: bool,
+    /// The markers of this clip, as [`Figure::markers`].
+    pub markers: Option<PathBuf>,
 }
 
 /// Which entities a [`Figure`] draws.
@@ -160,10 +194,27 @@ struct FigureEntry {
     controller: Option<String>,
     tag: Option<String>,
     model: String,
+    markers: Option<String>,
     #[serde(default = "one")]
     scale: f32,
     #[serde(default)]
+    offset: [f32; 3],
+    #[serde(default)]
+    turns: Faces,
+    #[serde(default)]
+    extra: Vec<ExtraEntry>,
+    #[serde(default)]
     clips: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtraEntry {
+    clip: String,
+    model: String,
+    #[serde(default)]
+    in_place: bool,
+    markers: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -206,16 +257,18 @@ fn one() -> f32 {
     1.0
 }
 
-/// Only the names of the states: `kepler-anim` reads and checks the rest of the file.
+/// Only the names that the documents and the figure map share with the states: `kepler-anim`
+/// reads and checks the rest of the file.
 #[derive(Deserialize)]
 struct StatesFile {
     #[serde(default)]
-    state: Vec<StateName>,
+    state: Vec<StateEntry>,
 }
 
 #[derive(Deserialize)]
-struct StateName {
+struct StateEntry {
     name: String,
+    when: Option<toml::Value>,
 }
 
 /// The files of the look, read but not yet checked against the documents.
@@ -225,13 +278,16 @@ pub(crate) struct Read<'a> {
     cameras: Vec<(String, CamerasFile)>,
     /// The states of the joined states, if there are any and a figure map can name them.
     states: Option<BTreeSet<String>>,
+    /// Each file of states, to check what it asks of an entity.
+    whens: Vec<(String, StatesFile)>,
     models: Vec<PathBuf>,
     files: &'a dyn Files,
     folder: PathBuf,
 }
 
 /// Reads the figure map and the camera rigs that `presentation` names, and those in the folders of
-/// `blocks`. Each one is a path that was found. `states` is the text of the joined states.
+/// `blocks`. Each one is a path that was found. `states` is the text of the joined states, and
+/// `state_files` the files that they come from.
 #[allow(clippy::too_many_arguments)] // Each is one file or list that the look reads.
 pub(crate) fn read<'a>(
     files: &'a dyn Files,
@@ -239,6 +295,7 @@ pub(crate) fn read<'a>(
     figures: Option<&Path>,
     cameras: Option<&Path>,
     states: Option<&str>,
+    state_files: &[PathBuf],
     models: &[PathBuf],
     blocks: &[PathBuf],
     problems: &mut Vec<Problem>,
@@ -259,11 +316,19 @@ pub(crate) fn read<'a>(
     let states = states.filter(|_| !all_figures.is_empty());
     let states = states.and_then(|text| toml::from_str::<StatesFile>(text).ok());
     let states = states.map(|file| file.state.into_iter().map(|s| s.name).collect());
+    // The join told what is wrong with a file that doesn't read.
+    let whens = state_files.iter().filter_map(|path| {
+        let shown = paths::shown(path);
+        let file = read_toml(files, folder, &shown).ok()?;
+        Some((shown, file))
+    });
+    let whens = whens.collect();
     let (figures, cameras) = (all_figures, all_cameras);
     Read {
         figures,
         cameras,
         states,
+        whens,
         models: models.to_vec(),
         files,
         folder: folder.to_path_buf(),
@@ -292,6 +357,7 @@ pub(crate) struct Names<'a> {
     pub instances: &'a BTreeSet<&'a str>,
     pub controllers: &'a BTreeSet<&'a str>,
     pub tags: &'a BTreeSet<&'a str>,
+    pub attributes: &'a BTreeSet<&'a str>,
     pub actions: &'a BTreeSet<&'a str>,
 }
 
@@ -301,6 +367,9 @@ pub(crate) fn check(
     names: &Names<'_>,
     problems: &mut Vec<Problem>,
 ) -> (Vec<Figure>, Vec<Camera>) {
+    for (file, states) in &read.whens {
+        check_whens(file, states, names, problems);
+    }
     // What each file draws or names, so that another one can't as well.
     let mut drawn = BTreeMap::new();
     let mut figures = vec![];
@@ -325,6 +394,75 @@ fn again(what: String, here: &str, other: &str, same: &str) -> String {
     } else {
         format!("{what} is also in {other}: rename one of them")
     }
+}
+
+/// The tags and the attributes that the states ask for must be there, as a state with a typo would
+/// never play.
+fn check_whens(file: &str, states: &StatesFile, names: &Names<'_>, problems: &mut Vec<Problem>) {
+    let mut add = |field: String, message: String| {
+        problems.push(Problem {
+            file: file.into(),
+            field,
+            message,
+        });
+    };
+    for (i, state) in states.state.iter().enumerate() {
+        let Some(when) = state.when.as_ref().and_then(toml::Value::as_table) else {
+            continue;
+        };
+        let tags = when.get("tags").and_then(toml::Value::as_array);
+        for (j, tag) in tags.into_iter().flatten().enumerate() {
+            if let Some(tag) = tag.as_str().filter(|tag| !names.tags.contains(tag)) {
+                let field = format!("state[{i}].when.tags[{j}]");
+                add(field, format!("no tag is named {tag}"));
+            }
+        }
+        let loses = when.get("loses").and_then(toml::Value::as_str);
+        if let Some(name) = loses.filter(|name| !names.attributes.contains(name)) {
+            let field = format!("state[{i}].when.loses");
+            add(field, format!("no attribute is named {name}"));
+        }
+    }
+}
+
+/// The path of a file that a figure names, if it is there: one of `presentation.models`, or of its
+/// block's own folder, and then relative to that.
+fn figure_file(
+    path: &str,
+    field: &str,
+    block: Option<&Path>,
+    read: &Read<'_>,
+    add: &mut impl FnMut(String, String),
+) -> Option<PathBuf> {
+    let file = match block {
+        Some(block) if paths::is_plain(path) => block.join(path),
+        Some(_) => {
+            let rule = "must be a path inside the block's folder, relative, with / and without \
+                        . or ..";
+            add(field.into(), format!("{path:?} {rule}"));
+            return None;
+        }
+        None => PathBuf::from(path),
+    };
+    let mut local = crate::Problems::default();
+    let there = paths::file(
+        read.files,
+        &read.folder,
+        &paths::shown(&file),
+        field,
+        &mut local,
+    );
+    for problem in local.0 {
+        add(problem.field, problem.message);
+    }
+    let is_listed = block.is_some() || read.models.iter().any(|m| file.starts_with(m));
+    if there.is_some() && !is_listed {
+        add(
+            field.into(),
+            format!("{path} isn't one of presentation.models"),
+        );
+    }
+    there.map(|_| file)
 }
 
 fn check_figures<'n>(
@@ -387,37 +525,33 @@ fn check_figures<'n>(
                 continue;
             }
         };
-        // A block's model is one of its own files, in its folder.
-        let model = match block {
-            Some(block) if paths::is_plain(&entry.model) => block.join(&entry.model),
-            Some(_) => {
-                let rule = "must be a path inside the block's folder, relative, with / and \
-                            without . or ..";
-                add(
-                    format!("{field}.model"),
-                    format!("{:?} {rule}", entry.model),
-                );
-                continue;
-            }
-            None => PathBuf::from(&entry.model),
+        let mut file_of = |path: &str, field: String| {
+            figure_file(path, &field, block, read, &mut add).unwrap_or_default()
         };
-        let mut local = crate::Problems::default();
-        let there = paths::file(
-            read.files,
-            &read.folder,
-            &paths::shown(&model),
-            &format!("{field}.model"),
-            &mut local,
-        );
-        for problem in local.0 {
-            add(problem.field, problem.message);
+        let model = file_of(&entry.model, format!("{field}.model"));
+        let markers =
+            (entry.markers.as_ref()).map(|markers| file_of(markers, format!("{field}.markers")));
+        let mut extra: Vec<Extra> = vec![];
+        for (j, one) in entry.extra.iter().enumerate() {
+            let field = format!("{field}.extra[{j}]");
+            extra.push(Extra {
+                clip: one.clip.clone(),
+                model: file_of(&one.model, format!("{field}.model")),
+                in_place: one.in_place,
+                markers: (one.markers.as_ref())
+                    .map(|markers| file_of(markers, format!("{field}.markers"))),
+            });
         }
-        let is_listed = block.is_some() || read.models.iter().any(|m| model.starts_with(m));
-        if there.is_some() && !is_listed {
-            add(
-                format!("{field}.model"),
-                format!("{} isn't one of presentation.models", entry.model),
-            );
+        for (j, one) in entry.extra.iter().enumerate() {
+            let field = format!("{field}.extra[{j}].clip");
+            if one.clip.trim().is_empty() {
+                add(field, "is empty".into());
+            } else if (entry.extra[..j].iter()).any(|o| o.clip.eq_ignore_ascii_case(&one.clip)) {
+                add(field, format!("another extra clip is named {}", one.clip));
+            }
+        }
+        if entry.offset.iter().any(|v| !v.is_finite()) {
+            add(format!("{field}.offset"), "must hold finite numbers".into());
         }
         if !(entry.scale.is_finite() && entry.scale > 0.0) {
             add(
@@ -442,7 +576,11 @@ fn check_figures<'n>(
         found.push(Figure {
             draws,
             model,
+            markers,
             scale: entry.scale,
+            offset: entry.offset,
+            turns: entry.turns,
+            extra,
             clips: entry.clips.clone(),
         });
     }

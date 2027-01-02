@@ -1,8 +1,8 @@
 //! The neutral example project loads, and each broken copy of it is refused with its file and field.
 
 use kepler_project::{
-    Axis, Body, Control, Drawn, Figure, MAX_BODIES, Motion, Problem, Project, Role, Shape, Step,
-    SystemRef, Turns, figure_of, load,
+    Axis, Body, Control, Drawn, Extra, Faces, Figure, MAX_BODIES, Motion, Problem, Project, Role,
+    Shape, Step, SystemRef, Turns, figure_of, load,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// A copy of the example, changed by `change`, in a folder of its own.
-fn broken(name: &str, change: impl FnOnce(&Path)) -> Vec<Problem> {
+fn changed(name: &str, change: impl FnOnce(&Path)) -> Result<Project, Vec<Problem>> {
     let root = std::env::temp_dir().join(format!("kepler-project-{}-{name}", std::process::id()));
     if root.exists() {
         fs::remove_dir_all(&root).unwrap();
@@ -34,7 +34,12 @@ fn broken(name: &str, change: impl FnOnce(&Path)) -> Vec<Problem> {
     change(&root);
     let result = load(&root);
     fs::remove_dir_all(&root).unwrap();
-    match result {
+    result
+}
+
+/// What is wrong with a [`changed`] copy.
+fn broken(name: &str, change: impl FnOnce(&Path)) -> Vec<Problem> {
+    match changed(name, change) {
         Ok(_) => panic!("{name}: the broken project was loaded"),
         Err(problems) => problems,
     }
@@ -219,6 +224,137 @@ fn refused_in(name: &str, file: &str, old: &str, new: &str) -> Vec<String> {
     shown(&broken(name, |root| edit_file(root, file, old, new)))
 }
 
+/// A figure can take clips and markers from other files, stand off its body and face its way.
+#[test]
+fn a_figure_can_take_clips_from_other_files() {
+    let project = changed("figure-extra", |root| {
+        fs::write(root.join("models/push.glb"), "push").unwrap();
+        fs::write(root.join("models/push.json"), "{}").unwrap();
+        let path = root.join("figures.toml");
+        let text = fs::read_to_string(&path).unwrap().replace(
+            "scale = 0.5\n",
+            "scale = 0.5\nmarkers = \"models/push.json\"\noffset = [0, -0.5, 0]\nturns = \"way\"\n\
+             [[figure.extra]]\nclip = \"push\"\nmodel = \"models/push.glb\"\n\
+             in_place = true\nmarkers = \"models/push.json\"\n\
+             [[figure.extra]]\nclip = \"pull\"\nmodel = \"models/push.glb\"\n",
+        );
+        fs::write(path, text).unwrap();
+    });
+    let project = project.unwrap_or_else(|p| panic!("{p:#?}"));
+    let figure = &project.figures[0];
+    assert_eq!(
+        figure.markers.as_deref(),
+        Some(Path::new("models/push.json"))
+    );
+    assert_eq!(figure.offset, [0.0, -0.5, 0.0]);
+    assert_eq!(figure.turns, Faces::Way);
+    let push = Extra {
+        clip: "push".into(),
+        model: "models/push.glb".into(),
+        in_place: true,
+        markers: Some("models/push.json".into()),
+    };
+    let pull = Extra {
+        clip: "pull".into(),
+        in_place: false,
+        markers: None,
+        ..push.clone()
+    };
+    assert_eq!(figure.extra, [push, pull]);
+}
+
+#[test]
+fn a_figure_without_the_new_fields_is_as_before() {
+    let project = load(&example()).unwrap();
+    let figure = &project.figures[0];
+    assert_eq!(
+        (&figure.markers, figure.offset, figure.turns),
+        (&None, [0.0; 3], Faces::Body)
+    );
+    assert!(figure.extra.is_empty());
+}
+
+/// What is wrong with an extra clip names the figure and the clip's place.
+#[test]
+fn an_extra_clip_names_real_files() {
+    let with = |name, more: &str| {
+        refused_in(
+            name,
+            "figures.toml",
+            "scale = 0.5\n",
+            &format!("scale = 0.5\n{more}"),
+        )
+    };
+    let clip = "[[figure.extra]]\nclip = \"push\"\nmodel = \"models/mover.gltf\"\n";
+    assert_eq!(
+        with("extra-file", &clip.replace("mover.gltf", "push.glb")),
+        ["figures.toml: figure[0].extra[0].model: models/push.glb isn't there"]
+    );
+    assert_eq!(
+        with(
+            "extra-outside",
+            &clip.replace("models/mover.gltf", "sounds.toml")
+        ),
+        ["figures.toml: figure[0].extra[0].model: sounds.toml isn't one of presentation.models"]
+    );
+    assert_eq!(
+        with(
+            "extra-markers",
+            &format!("{clip}markers = \"models/push.json\"\n")
+        ),
+        ["figures.toml: figure[0].extra[0].markers: models/push.json isn't there"]
+    );
+    assert_eq!(
+        with("extra-own-markers", "markers = \"models/push.json\"\n"),
+        ["figures.toml: figure[0].markers: models/push.json isn't there"]
+    );
+    assert_eq!(
+        with(
+            "extra-twice",
+            &format!("{clip}{}", clip.replace("push", "Push"))
+        ),
+        ["figures.toml: figure[0].extra[1].clip: another extra clip is named Push"]
+    );
+    assert_eq!(
+        with("extra-empty", &clip.replace("push", " ")),
+        ["figures.toml: figure[0].extra[0].clip: is empty"]
+    );
+    assert_eq!(
+        with("extra-offset", "offset = [0, nan, 0]\n"),
+        ["figures.toml: figure[0].offset: must hold finite numbers"]
+    );
+}
+
+/// A state asks only for tags and attributes that the documents have.
+#[test]
+fn a_state_asks_for_real_tags_and_attributes() {
+    let when = |name, when: &str| {
+        refused_in(
+            name,
+            "states.toml",
+            "\"moving\"\nclips",
+            &format!("{when}\nclips"),
+        )
+    };
+    assert_eq!(
+        when("when-tag", "{ tags = [\"State.Flying\"] }"),
+        ["states.toml: state[0].when.tags[0]: no tag is named State.Flying"]
+    );
+    assert_eq!(
+        when("when-attribute", "{ loses = \"Fuel\", seconds = 1 }"),
+        ["states.toml: state[0].when.loses: no attribute is named Fuel"]
+    );
+    let loaded = changed("when-known", |root| {
+        edit_file(
+            root,
+            "states.toml",
+            "\"moving\"\nclips",
+            "{ loses = \"Speed\", seconds = 1 }\nclips",
+        );
+    });
+    assert!(loaded.is_ok(), "{loaded:?}");
+}
+
 #[test]
 fn a_figure_names_a_real_entity_model_and_state() {
     let figure = |name, old, new| refused_in(name, "figures.toml", old, new);
@@ -276,7 +412,8 @@ fn a_figure_names_a_real_entity_model_and_state() {
         figure("figure-field", "scale = 0.5", "size = 0.5"),
         [
             "figures.toml: figure[0].size: line 6: unknown field `size`, expected one of \
-          `instance`, `controller`, `tag`, `model`, `scale`, `clips`"
+          `instance`, `controller`, `tag`, `model`, `markers`, `scale`, `offset`, `turns`, \
+          `extra`, `clips`"
         ]
     );
     let twice = "[[figure]]\ncontroller = \"Mover\"\nmodel = \"models/mover.gltf\"\n";

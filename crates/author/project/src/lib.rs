@@ -11,7 +11,7 @@ mod look;
 mod paths;
 mod tables;
 
-pub use look::{Axis, Camera, Control, Drawn, Figure, Turns, figure_of};
+pub use look::{Axis, Camera, Control, Drawn, Extra, Faces, Figure, Turns, figure_of};
 
 use file::{BodyEntry, File, MotionName, ShapeName, StartEntry, Taker};
 use kepler_content::{Disk, Files, Game, Kind};
@@ -323,16 +323,17 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
                 &mut problems.0,
             ));
         }
-        tables::join(files, folder, &sources, list, named, file, &mut problems.0)
+        let text = tables::join(files, folder, &sources, list, named, file, &mut problems.0);
+        (text, sources)
     };
-    let sound_table = joined(
+    let (sound_table, _) = joined(
         &presentation.sounds,
         "sounds.toml",
         "sound",
         tables::sound_name,
         Some("file"),
     );
-    let state_table = joined(
+    let (state_table, state_files) = joined(
         &presentation.states,
         "states.toml",
         "state",
@@ -345,6 +346,7 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
         presentation.figures.as_deref(),
         presentation.cameras.as_deref(),
         state_table.as_deref(),
+        &state_files,
         &presentation.models,
         &folders,
         &mut problems.0,
@@ -801,11 +803,18 @@ fn seen(look: look::Read<'_>, game: &Game, problems: &mut Problems) -> (Vec<Figu
         .flatten()
         .filter_map(|t| t.as_map()?.get("tag")?.as_text())
         .collect();
+    let attributes = (game.documents.iter())
+        .filter(|d| d.kind == Kind::AttributeSet)
+        .filter_map(|d| d.value.as_map()?.get("attributes")?.as_list())
+        .flatten()
+        .filter_map(|a| a.as_map()?.get("name")?.as_text())
+        .collect();
     let names = look::Names {
         entities: &entities,
         instances: &instances,
         controllers: &controllers,
         tags: &tags,
+        attributes: &attributes,
         actions: &named(game, Kind::InputAction),
     };
     look::check(look, &names, &mut problems.0)

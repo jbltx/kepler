@@ -209,6 +209,18 @@ fn a_block_table_names_only_files_in_its_folder() {
              path inside the block's folder, relative, with / and without . or .."
         ]
     );
+    let extra = "model = \"models/pushed.gltf\"\n[[figure.extra]]\nclip = \"push\"\n\
+                 model = \"models/push.glb\"\n";
+    assert_eq!(
+        with("figures.toml", "model = \"models/pushed.gltf\"\n", extra),
+        ["blocks/motion/figures.toml: figure[0].extra[0].model: \
+             blocks/motion/models/push.glb isn't there"]
+    );
+    let when = "clips = [\"push\"]\nwhen = { tags = [\"State.Pushed\"] }";
+    assert_eq!(
+        with("states.toml", "clips = [\"push\"]", when),
+        ["blocks/motion/states.toml: state[0].when.tags[0]: no tag is named State.Pushed"]
+    );
     assert_eq!(
         with("sounds.toml", "sounds/start.wav", "../start.wav"),
         [
