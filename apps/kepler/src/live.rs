@@ -13,7 +13,8 @@
 //! replay all have it. At the end the journal is a replay that plays without host, page or session.
 //!
 //! **Who gets in.** The page and its WebSocket are on one port, on 127.0.0.1 unless `--bind` says
-//! otherwise. A request must name this host, so that a web page under another name can't reach it
+//! otherwise. Beside the page it serves the files of the project that the page needs to play it, and
+//! no others, see `web.rs`. A request must name this host, so that a web page under another name can't reach it
 //! through the browser. A WebSocket must come from a page of this host: browsers send its `Origin`.
 
 use std::{
@@ -57,6 +58,7 @@ use crate::{
     player,
     project::{self, Folder, Run},
     serve::project::{SEAT, TAKE, WATCH},
+    web,
 };
 
 /// Every live run starts the same.
@@ -435,7 +437,7 @@ fn open(options: &Options) -> Result<Opened, Failure> {
             .map_or_else(|| PathBuf::from("target"), PathBuf::from)
             .join("player-web"),
     };
-    let files = Files::read(&page)?;
+    let files = Files::read(&page)?.with_project(&web::files(project, &folder)?);
     let live = Arc::new(Mutex::new(Live::new(&folder)?));
 
     let limits = Limits {
@@ -562,11 +564,14 @@ fn stop_on_signal(stop: &Arc<AtomicBool>) -> io::Result<()> {
     Ok(())
 }
 
-/// The files of the built page, by name. Read again for each request, so a new build needs no new
-/// host.
+/// The files of the built page, by name, and those of the project.
 struct Files {
     folder: PathBuf,
+    /// Read again for each request, so a new build of the page needs no new host.
     names: Vec<String>,
+    /// The project's list and files, by their paths on the host. In memory, as the host read them:
+    /// the page plays what the host plays, also when somebody edits the project meanwhile.
+    project: BTreeMap<String, Vec<u8>>,
 }
 
 impl Files {
@@ -594,13 +599,60 @@ impl Files {
         Ok(Self {
             folder: folder.into(),
             names,
+            project: BTreeMap::new(),
         })
     }
 
-    fn get(&self, name: &str) -> Option<Vec<u8>> {
-        let name = self.names.iter().find(|known| *known == name)?;
-        fs::read(self.folder.join(name)).ok()
+    /// With the files that the page plays.
+    fn with_project(mut self, files: &BTreeMap<String, Vec<u8>>) -> Self {
+        self.project = files
+            .iter()
+            .map(|(name, bytes)| (format!("{}/{name}", web::FILES), bytes.clone()))
+            .collect();
+        self.project
+            .insert(web::LIST.into(), web::list(files).into_bytes());
+        self
     }
+
+    /// The file `name` of a request, with its type. Only a known name has one, so no name leads
+    /// out of the two folders.
+    fn get(&self, name: &str) -> Option<(Vec<u8>, &'static str)> {
+        if let Some(name) = decoded(name)
+            && let Some(bytes) = self.project.get(&name)
+        {
+            // Never a type that a browser runs: these are for the page to read.
+            let kind = if name == web::LIST {
+                "application/json"
+            } else {
+                BYTES
+            };
+            return Some((bytes.clone(), kind));
+        }
+        let name = self.names.iter().find(|known| *known == name)?;
+        let bytes = fs::read(self.folder.join(name)).ok()?;
+        Some((bytes, content_type(name).unwrap_or(BYTES)))
+    }
+}
+
+/// The type of a file that is only bytes.
+const BYTES: &str = "application/octet-stream";
+
+/// A path of a request with its `%` escapes read.
+fn decoded(path: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let [first, after @ ..] = rest {
+        rest = after;
+        if *first != b'%' {
+            bytes.push(*first);
+            continue;
+        }
+        let (digits, after) = after.split_at_checked(2)?;
+        let digit = |at: usize| char::from(digits[at]).to_digit(16);
+        bytes.push(u8::try_from(digit(0)? * 16 + digit(1)?).ok()?);
+        rest = after;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn content_type(name: &str) -> Option<&'static str> {
@@ -778,14 +830,13 @@ fn visit(mut stream: TcpStream, door: &Door) -> io::Result<()> {
     }
     let name = head.file().trim_start_matches('/');
     let name = if name.is_empty() { "index.html" } else { name };
-    let Some(bytes) = door.files.get(name) else {
+    let Some((bytes, kind)) = door.files.get(name) else {
         return answer(&mut stream, "404 Not Found");
     };
-    let kind = content_type(name).unwrap_or("application/octet-stream");
     // Or the browser keeps the old build.
     let text = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
-         Connection: close\r\n\r\n",
+         X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     stream.write_all(text.as_bytes())?;
@@ -985,6 +1036,7 @@ mod tests {
             files: Files {
                 folder: PathBuf::new(),
                 names: vec![],
+                project: BTreeMap::new(),
             },
             live: Arc::new(Mutex::new(Live::new(&still()).unwrap())),
             open: AtomicUsize::new(0),
@@ -1051,7 +1103,9 @@ mod tests {
         let door = Arc::new(Door {
             address: listener.local_addr().unwrap(),
             is_open: false,
-            files: Files::read(&folder.0).unwrap(),
+            files: Files::read(&folder.0)
+                .unwrap()
+                .with_project(&BTreeMap::from([("ui/a b.html".into(), b"<p>".to_vec())])),
             live: Arc::new(Mutex::new(Live::new(&still()).unwrap())),
             open: AtomicUsize::new(0),
         });
@@ -1157,6 +1211,33 @@ mod tests {
                 .to_owned()
         };
         assert!(get(format!("GET /notes.txt HTTP/1.1\r\n{host}\r\n")).contains("404"));
+        // The project's files, and nothing beside them.
+        let list = ask(
+            address,
+            &format!("GET /project.json HTTP/1.1\r\n{host}\r\n"),
+        );
+        assert!(list.ends_with(r#"["ui/a b.html"]"#), "{list}");
+        let file = ask(
+            address,
+            &format!("GET /project/ui/a%20b.html HTTP/1.1\r\n{host}\r\n"),
+        );
+        assert!(file.contains("200 OK") && file.ends_with("<p>"), "{file}");
+        assert!(
+            file.contains("Content-Type: application/octet-stream"),
+            "{file}"
+        );
+        for bad in [
+            "project/ui",
+            "project/../notes.txt",
+            "project/%2e%2e/notes.txt",
+            "project/ui/a%2",
+            "project//ui/a%20b.html",
+        ] {
+            assert!(
+                get(format!("GET /{bad} HTTP/1.1\r\n{host}\r\n")).contains("404"),
+                "{bad}"
+            );
+        }
         assert!(get(format!("POST / HTTP/1.1\r\n{host}\r\n")).contains("405"));
         assert!(get("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n".into()).contains("421"));
         assert!(get(format!("GET /live HTTP/1.1\r\n{host}\r\n")).contains("403"));
@@ -1302,6 +1383,13 @@ mod tests {
         let host = format!("Host: 127.0.0.1:{}\r\n", address.port());
         let page = ask(address, &format!("GET / HTTP/1.1\r\n{host}\r\n"));
         assert!(page.ends_with("<p>page</p>"), "{page}");
+        // The page gets the project, without what the folder holds besides it.
+        let list = ask(
+            address,
+            &format!("GET /project.json HTTP/1.1\r\n{host}\r\n"),
+        );
+        assert!(list.contains(r#""project.toml""#), "{list}");
+        assert!(!list.contains("hub.json"), "{list}");
         assert!(!opened.stop.load(SeqCst));
         drop(opened);
 

@@ -10,8 +10,9 @@ use std::process::{Command, ExitCode};
 use lexopt::{Arg, Parser};
 
 use crate::play::{DONE, FAILED, Failure, exit, wrong};
+use crate::web;
 
-const USAGE: &str = "usage: kepler build <project folder> [--out <folder>] [--no-compile]
+const USAGE: &str = "usage: kepler build <project folder> [--out <folder>] [--no-compile | --web]
 
   Makes a native player for the project: a crate that links the engine's player and the script
   crate of each block with systems, with a copy of the project's data. The player plays the
@@ -21,6 +22,10 @@ const USAGE: &str = "usage: kepler build <project folder> [--out <folder>] [--no
   --out <folder>   where the crate and the player go, by default build/<project name>
   --no-compile     cooks the blocks, writes the crate and copies the data, but doesn't
                    compile the player
+  --web            writes what the web player needs instead: the files that the project names, its
+                   blocks cooked to wasm, and their list, project.json. By default to
+                   build/<project name>-web. `node apps/player/web/run.mjs serve <project folder>`
+                   does it and serves them next to the page
 
 Exit codes:
   0  built
@@ -49,6 +54,7 @@ struct Options {
     project: Option<PathBuf>,
     out: Option<PathBuf>,
     no_compile: bool,
+    web: bool,
     /// The cargo to run, else `$CARGO` or `cargo`. Tests set it; no flag does.
     cargo: Option<PathBuf>,
     /// How to cook, else in the folder of `kepler play`. Tests set it; no flag does.
@@ -77,12 +83,16 @@ fn parse(args: &mut Parser) -> Result<Options, Failure> {
             }
             Arg::Long("out") => options.out = Some(args.value()?.into()),
             Arg::Long("no-compile") => options.no_compile = true,
+            Arg::Long("web") => options.web = true,
             Arg::Value(value) if options.project.is_none() => options.project = Some(value.into()),
             other => return Err(other.unexpected().into()),
         }
     }
     if !options.help && options.project.is_none() {
         return Err(wrong("name the folder of the project"));
+    }
+    if options.web && options.no_compile {
+        return Err(wrong("--web or --no-compile, not both"));
     }
     Ok(options)
 }
@@ -98,6 +108,10 @@ fn build(options: Options) -> Result<u8, Failure> {
         failed(format!("{}: {}", folder.display(), lines.join("\n")))
     })?;
     let name = crate_name(&project.name);
+    if options.web {
+        let out = (options.out).unwrap_or_else(|| Path::new("build").join(format!("{name}-web")));
+        return build_web(&folder, &out);
+    }
     let out = options
         .out
         .unwrap_or_else(|| Path::new("build").join(&name));
@@ -133,6 +147,27 @@ fn build(options: Options) -> Result<u8, Failure> {
     list(&out, &made).map_err(failed)?;
     copied.map_err(failed)?;
     println!("built {}", out.join(file).display());
+    Ok(DONE)
+}
+
+/// Writes the files of the project in `folder` for a web page to `out`, see [`web`].
+fn build_web(folder: &Path, out: &Path) -> Result<u8, Failure> {
+    let failed = |why: String| Failure(FAILED, why);
+    let out = resolved(out).map_err(failed)?;
+    let files = web::files(folder, &crate::games::Start::read(folder)?)?;
+    let earlier = earlier_build(folder, &out).map_err(failed)?;
+    remove_build(&out, &earlier).map_err(failed)?;
+    std::fs::create_dir_all(&out).map_err(|e| failed(format!("{}: {e}", out.display())))?;
+    let mut made = vec![];
+    let written =
+        write_file(&out, web::LIST, web::list(&files).as_bytes(), &mut made).and_then(|()| {
+            files.iter().try_for_each(|(name, bytes)| {
+                write_file(&out, &format!("{}/{name}", web::FILES), bytes, &mut made)
+            })
+        });
+    list(&out, &made).map_err(failed)?;
+    written.map_err(failed)?;
+    println!("wrote {}", out.display());
     Ok(DONE)
 }
 
@@ -1530,6 +1565,33 @@ mod tests {
         assert!(!data.join("out").exists());
         loaded(&data);
         std::fs::remove_dir_all(project.parent().unwrap()).unwrap();
+    }
+
+    /// Twice, as a rebuild replaces what it made. The hidden and the unnamed files stay home.
+    #[test]
+    fn a_web_build_writes_the_list_and_its_files() {
+        let scratch = std::env::temp_dir().join(format!("kepler-build-web-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
+        for _ in 0..2 {
+            let options = Options {
+                project: Some(project.clone()),
+                out: Some(scratch.join("out")),
+                web: true,
+                ..Options::default()
+            };
+            assert_eq!(build(options).ok(), Some(DONE));
+        }
+        let text = std::fs::read_to_string(scratch.join("out/project.json")).unwrap();
+        let listed: Vec<String> = serde_json::from_str(&text).unwrap();
+        assert!(listed.contains(&"project.toml".to_owned()), "{text}");
+        for file in &listed {
+            let made = std::fs::read(scratch.join("out/project").join(file)).unwrap();
+            assert_eq!(made, std::fs::read(project.join(file)).unwrap(), "{file}");
+        }
+        std::fs::remove_dir_all(&scratch).unwrap();
+        let mut both = Parser::from_iter(["build", "p", "--web", "--no-compile"]);
+        assert!(parse(&mut both).is_err());
     }
 
     #[test]

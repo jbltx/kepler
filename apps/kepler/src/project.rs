@@ -234,6 +234,11 @@ impl Folder {
         &self.project
     }
 
+    /// The wasm module of the systems of `block`, if it has any.
+    pub fn module(&self, block: &str) -> Option<&[u8]> {
+        self.code.get(block).map(|(bytes, _)| bytes.as_slice())
+    }
+
     /// The same code with the project as it is with other documents, such as those that a hub has
     /// now.
     pub fn with_project(&self, project: Project) -> Self {

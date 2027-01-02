@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# Finds the files that a model names, for the web page.
+kepler-anim = { workspace = true }
 kepler-audit = { workspace = true }
 kepler-blocks = { workspace = true }
 kepler-content = { workspace = true }
