@@ -638,3 +638,79 @@ fn a_copy_under_another_name_is_refused() {
         "{why}"
     );
 }
+
+/// What `kepler block add` says about a project.toml with this in place of that.
+fn refused(that: &str, this: &str) -> String {
+    let mut game = project();
+    assert!(PROJECT.contains(that), "{that}");
+    game.insert("project.toml".into(), PROJECT.replace(that, this));
+    let plan = add(
+        &block(acid()),
+        &Game::new(game),
+        &origin(),
+        &Targets::default(),
+    );
+    plan.unwrap_err().to_string()
+}
+
+/// And what an update says about it, once the block is there.
+fn not_updated(that: &str, this: &str) -> String {
+    let mut game = added();
+    let text = game["project.toml"].clone();
+    assert!(text.contains(that), "{that} in {text}");
+    game.insert("project.toml".into(), text.replace(that, this));
+    let Err(NotUpdated::Refused(why)) = updated(game, &[("block.toml", Side::Theirs)]) else {
+        panic!("not refused");
+    };
+    why.to_string()
+}
+
+#[test]
+fn a_project_toml_of_another_form_is_refused_and_says_where() {
+    let why = refused("tick = [\"walk/Walk\"]", "tick = \"walk/Walk\"");
+    assert!(why.contains("`tick` has to be a list"), "{why}");
+    let why = refused(
+        "documents = [\n    \"entities\", # the cave itself\n]",
+        "documents = \"entities\"",
+    );
+    assert!(why.contains("`documents` has to be a list"), "{why}");
+
+    let tick = "tick = [\"walk/Walk\", \"acid/Heat\"]";
+    let why = not_updated(tick, "tick = \"walk/Walk\"");
+    assert!(why.contains("`tick` has to be a list"), "{why}");
+    let folders =
+        "documents = [\n    \"entities\", # the cave itself\n    \"blocks/acid/entities\",\n]";
+    let why = not_updated(folders, "documents = \"entities\"");
+    assert!(why.contains("`documents` has to be a list"), "{why}");
+}
+
+/// The project took the crate out of its entry, and the new version has another one.
+#[test]
+fn a_code_that_the_project_took_out_is_a_clash_with_another_crate() {
+    let mut game = added();
+    let code = "code = \"blocks/acid/systems/heat/Cargo.toml\"\n";
+    let text = game["project.toml"].replace(code, "");
+    game.insert("project.toml".into(), text);
+    let Err(NotUpdated::Conflicts(all)) = update_to(moved(), &game) else {
+        panic!("no clash");
+    };
+    assert_eq!(all[0].file, "project.toml");
+    assert_eq!(all[0].mine.as_deref(), Some("no code\n"));
+}
+
+#[test]
+fn a_copy_with_no_manifest_or_a_broken_one_is_refused() {
+    let update = |game: Files| match updated(game, &[("block.toml", Side::Mine)]) {
+        Err(NotUpdated::Refused(why)) => why.to_string(),
+        _ => panic!("not refused"),
+    };
+    let mut game = added();
+    game.remove("blocks/acid/block.toml");
+    let why = update(game);
+    assert!(why.contains("with this update it isn't there"), "{why}");
+    let mut game = added();
+    game.insert("blocks/acid/block.toml".into(), "name = \"acid\"\n".into());
+    let why = update(game);
+    assert!(why.contains("blocks/acid/block.toml"), "{why}");
+    assert!(why.contains("with this update"), "{why}");
+}
