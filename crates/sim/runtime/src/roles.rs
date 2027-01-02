@@ -128,11 +128,27 @@ impl Seats {
         Some(&self.roles[index].name)
     }
 
+    /// What `player` plays as, `None` if they watch, left or never joined: their role, or `""`
+    /// in a project without roles, where everybody who joined plays. No role has an empty name.
+    /// What a server, a host and peers tell a player about their seat.
+    #[must_use]
+    pub fn plays(&self, player: u32) -> Option<&str> {
+        if !self.roles.is_empty() {
+            return self.role(player);
+        }
+        let joined = usize::try_from(player).is_ok_and(|player| player < self.players.len());
+        (joined && player < MAX_PLAYERS && !self.left.contains(&player)).then_some("")
+    }
+
     /// Whether `player` may send `input`: only for themselves, and only actions of their role.
+    /// Any action in a project without roles.
     #[must_use]
     pub fn allows(&self, player: u32, input: &Actions) -> bool {
         if input.player != player {
             return false;
+        }
+        if self.roles.is_empty() {
+            return self.plays(player).is_some();
         }
         let role = usize::try_from(player)
             .ok()

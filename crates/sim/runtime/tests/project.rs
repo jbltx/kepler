@@ -274,6 +274,34 @@ fn roles_refuse_an_action_a_player_may_not_send() {
     assert!(!rules.allows(Player(5), &push(5, "Pull", 1.0)));
 }
 
+/// As the runtime takes their pads, see `pads_of_a_project_without_roles_all_count`.
+#[test]
+fn everybody_plays_in_a_project_without_roles() {
+    let mut project = loaded();
+    let mut seats = Seats::new(&project);
+    seats.join(Taker::Person);
+    assert_eq!((seats.plays(0), seats.plays(1)), (Some("pilot"), None));
+    project.roles.clear();
+    let mut seats = Seats::new(&project);
+    assert_eq!(seats.plays(0), None, "nobody joined");
+    assert!(!seats.allows(0, &push(0, "Push", 1.0)));
+    for player in 0..17 {
+        assert_eq!(seats.join(Taker::Person), (player, None));
+    }
+    assert_eq!((seats.plays(0), seats.plays(15)), (Some(""), Some("")));
+    assert!(seats.allows(15, &push(15, "Pull", 1.0)));
+    assert!(
+        !seats.allows(15, &push(0, "Pull", 1.0)),
+        "only for themselves"
+    );
+    // The runtime takes no input of a 17th.
+    assert_eq!(seats.plays(16), None);
+    assert!(!seats.allows(16, &push(16, "Pull", 1.0)));
+    seats.leave(3);
+    assert_eq!(seats.plays(3), None);
+    assert!(!seats.allows(3, &push(3, "Pull", 1.0)));
+}
+
 #[test]
 fn a_player_who_leaves_gives_back_the_seat_and_the_number() {
     let (project, _) = native();

@@ -37,7 +37,8 @@ use crate::{
 
 /// What a player sends reliably to take a seat, followed by `person` or `agent`.
 pub const TAKE: &str = "take ";
-/// What the server answers, followed by the player's number and its role: `seat 0 pilot`.
+/// What the server answers, followed by the player's number and its role: `seat 0 pilot`. The
+/// role is empty in a project without roles, where everybody plays: see [`Seats::plays`].
 pub const SEAT: &str = "seat ";
 /// What the server answers when no role takes the player.
 pub const WATCH: &str = "watch";
@@ -85,20 +86,19 @@ impl Seating {
         let mut players = self.players.borrow_mut();
         if let Some(number) = players.get(&player) {
             let answer = seats
-                .role(*number)
+                .plays(*number)
                 .map(|role| format!("{SEAT}{number} {role}"));
             return (answer, None);
         }
-        let (number, role) = seats.join(taker);
-        let role = role.map(str::to_owned);
+        let (number, _) = seats.join(taker);
         players.insert(player, number);
-        let Some(role) = role else {
+        let Some(role) = seats.plays(number) else {
             return (None, None);
         };
         self.left.borrow_mut().remove(&number);
         let given = Input::Seat(Given {
             seat: number,
-            role: Some(role.clone()),
+            role: seats.role(number).map(str::to_owned),
         });
         (Some(format!("{SEAT}{number} {role}")), Some(given))
     }
@@ -109,17 +109,17 @@ impl Seating {
             return;
         };
         let mut seats = self.seats.borrow_mut();
-        if seats.role(number).is_some() {
+        if seats.plays(number).is_some() {
             self.left.borrow_mut().insert(number);
         }
         seats.leave(number);
     }
 
-    /// The runtime's players that have a role.
+    /// The runtime's players that play.
     fn playing(&self) -> Vec<u32> {
         let (players, seats) = (self.players.borrow(), self.seats.borrow());
         let numbers = players.values().copied();
-        numbers.filter(|n| seats.role(*n).is_some()).collect()
+        numbers.filter(|n| seats.plays(*n).is_some()).collect()
     }
 }
 
@@ -485,6 +485,33 @@ mod tests {
     fn hums(folder: &Folder, run: &Run) -> serde_json::Value {
         let controlled = crate::project::controlled(folder.project(), "pilot", run.world());
         controlled[0]["attributes"]["Hums"].clone()
+    }
+
+    /// Without roles in the project, the server gives everybody a seat with an empty role, takes all
+    /// their actions, holds them, and frees the number of one who leaves.
+    #[test]
+    fn everybody_plays_a_project_without_roles() {
+        let mut project = still_project();
+        project.roles.clear();
+        let seating = Seating::new(Seats::new(&project));
+        let given = Input::Seat(Given {
+            seat: 0,
+            role: None,
+        });
+        let answer = Some("seat 0 ".to_owned());
+        let first = seating.take(Player(4), b"take person");
+        assert_eq!(first, (answer.clone(), Some(given)));
+        assert_eq!(seating.take(Player(4), b"take person"), (answer, None));
+        let (second, _) = seating.take(Player(6), b"take agent");
+        assert_eq!(second.as_deref(), Some("seat 1 "));
+        assert!(seating.allows(Player(6), &push(1)));
+        assert!(!seating.allows(Player(6), &push(0)));
+        assert_eq!(seating.playing(), [0, 1]);
+        let actions = crate::project::role_actions(&project, "");
+        assert_eq!(actions, BTreeSet::from(["Push".to_owned()]));
+        seating.leave(Player(4));
+        assert!(!seating.allows(Player(4), &push(0)));
+        assert_eq!(seating.left.take(), BTreeSet::from([0]));
     }
 
     /// The role of `seated` controls an entity that no `playerIndex` names. A seat reaches the run

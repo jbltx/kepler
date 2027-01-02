@@ -217,10 +217,11 @@ impl Live {
         player.copied().ok_or_else(unknown)
     }
 
-    /// The first role that takes a person. `None` for one who watches.
+    /// The first role that takes a person, `""` in a project without roles. `None` for one who
+    /// watches.
     fn take_seat(&mut self) -> Option<(u32, String)> {
-        let (player, role) = self.seats.join(Taker::Person);
-        let Some(role) = role.map(str::to_owned) else {
+        let (player, _) = self.seats.join(Taker::Person);
+        let Some(role) = self.seats.plays(player).map(str::to_owned) else {
             self.seats.leave(player);
             return None;
         };
@@ -230,7 +231,8 @@ impl Live {
 
     /// The player has this role in the world from the next tick on.
     fn give(&mut self, player: u32, role: &str) {
-        self.given.insert(player, (0, Some(role.to_owned())));
+        let role = Some(role.to_owned()).filter(|role| !role.is_empty());
+        self.given.insert(player, (0, role));
     }
 
     /// Nobody is at the keys any more: the next tick lets go of them, in the journal too. The role
@@ -1574,6 +1576,24 @@ mod tests {
         for (game, role) in [(&game(), "nobody"), (&other, "helper")] {
             assert_eq!(live.drive(game, role).unwrap_err().code, Code::NotFound);
         }
+    }
+
+    /// Without roles in the project, everybody plays, until the runtime takes no more.
+    #[test]
+    fn everybody_plays_a_project_without_roles() {
+        let mut live = Live::new(&still()).unwrap();
+        live.project.roles.clear();
+        live.seats = Seats::new(&live.project);
+        for player in 0..16 {
+            assert_eq!(live.take_seat(), Some((player, String::new())));
+        }
+        assert_eq!(live.take_seat(), None);
+        live.send(1, push(1, 1.0)).unwrap();
+        let inputs = live.inputs(0);
+        assert!(inputs.contains(&Input::Seat(Seat {
+            seat: 1,
+            role: None
+        })));
     }
 
     #[test]

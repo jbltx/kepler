@@ -60,17 +60,19 @@ impl Drive {
             target: Vec3::ZERO,
             turned: Quat::IDENTITY,
         };
-        let first = project.roles.first().map(|role| role.name.clone());
-        drive.take(0, first.as_deref());
+        let first = project.roles.first().map_or("", |role| &role.name);
+        drive.take(0, Some(first));
         drive
     }
 
-    /// The keys send the actions of `role` for `player` from now on, or none without a role. The
+    /// The keys send the actions of `role` for `player` from now on, or none without a role. In a
+    /// project without roles, whoever has a seat sends all actions, whatever `role` says. The
     /// router starts again with the role's sets, so no key stays held. The role's camera shows, or
     /// the first without one.
     fn take(&mut self, player: u32, role: Option<&str>) {
         self.player = player;
         self.router = Router::new();
+        let may_send_all = role.is_some() && self.roles.is_empty();
         let role = role.and_then(|name| self.roles.iter().find(|r| r.name == name));
         let role = role.cloned();
         self.look_through(role.as_ref().and_then(|role| role.camera.as_deref()));
@@ -82,6 +84,11 @@ impl Drive {
                 actions.extend(of_set.unwrap_or_default());
             }
             actions.extend(role.actions.iter().cloned());
+        } else if may_send_all {
+            for set in self.controls.action_sets() {
+                self.router.enable(&set.name);
+                actions.extend(set.actions.iter().cloned());
+            }
         }
         let mut once = vec![];
         actions.retain(|a| {

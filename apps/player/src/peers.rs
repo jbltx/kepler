@@ -85,14 +85,12 @@ pub struct Confirmed<'a, I> {
 
 /// The roles of `players` players, by their numbers: each takes the first role that has a seat and
 /// takes people, as if they had joined a server in that order. All peers give out the same.
-fn seats(project: &Project, players: u32) -> Vec<Seat> {
+fn seats(project: &Project, players: u32) -> Seats {
     let mut seats = Seats::new(project);
-    let mut next = || {
-        let (seat, role) = seats.join(Taker::Person);
-        let role = role.map(str::to_owned);
-        Seat { seat, role }
-    };
-    (0..players).map(|_| next()).collect()
+    for _ in 0..players {
+        seats.join(Taker::Person);
+    }
+    seats
 }
 
 /// Of what peers say to each other. Another number means another way to say it.
@@ -174,8 +172,9 @@ pub struct Shared<T> {
     relay: Peer<T>,
     session: Session<Played>,
     hello: Hello,
-    /// Of each player, whether their hello came. One's own counts as come.
-    here: Vec<bool>,
+    /// Of each number that a player can have, whether a hello came from it. One's own counts as
+    /// come. Also of those past our count, who may count more players than we do.
+    here: [bool; MAX_PLAYERS as usize],
     me: u32,
     seat: Option<String>,
     /// What the person holds.
@@ -209,9 +208,12 @@ impl<T: Closes> Shared<T> {
         }
         let count = usize::try_from(players)?;
         let seats = seats(show.project(), players);
-        let seat = seats.iter().find(|seat| seat.seat == me);
-        let seat = seat.and_then(|seat| seat.role.clone());
-        let given: Vec<Input> = seats.into_iter().map(Input::Seat).collect();
+        let seat = seats.plays(me).map(str::to_owned);
+        let given = (0..players).map(|seat| {
+            let role = seats.role(seat).map(str::to_owned);
+            Input::Seat(Seat { seat, role })
+        });
+        let given: Vec<Input> = given.collect();
         let mut game = show.start();
         for input in &given {
             game.input(input)?;
@@ -224,7 +226,8 @@ impl<T: Closes> Shared<T> {
             players,
             start: hash,
         };
-        let session = Session::new(game, Config::new(count, usize::try_from(me)?))?;
+        let config = Config::new(count, usize::try_from(me)?);
+        let session = Session::new(game, config)?;
         // Only snapshots wait for what the connection hasn't written, and peers send none.
         let mut relay = Peer::join(connection, room, me, |_| 0)?;
         relay.send_to(ALL, Channel::Ordered, serde_json::to_vec(&hello)?)?;
@@ -232,7 +235,7 @@ impl<T: Closes> Shared<T> {
             relay,
             session,
             hello,
-            here: (0..players).map(|player| player == me).collect(),
+            here: std::array::from_fn(|player| player == config.me),
             me,
             seat,
             pad: Pad::new(),
@@ -263,7 +266,12 @@ impl<T: Closes> Shared<T> {
 
     /// Whether every peer said that it plays the same.
     fn is_complete(&self) -> bool {
-        self.here.iter().all(|here| *here)
+        self.players().iter().all(|here| *here)
+    }
+
+    /// Of each player, whether their hello came.
+    fn players(&self) -> &[bool] {
+        &self.here[..self.last.len()]
     }
 
     /// Takes a message of the peer with the id `from` in the room.
@@ -272,12 +280,14 @@ impl<T: Closes> Shared<T> {
             .ok()
             .filter(|&p| from != self.me && p < self.here.len())
         else {
-            // Somebody else in the room, who plays no part.
+            // Somebody else in the room. No project has a player of that number, so whatever they
+            // say costs nothing.
             return;
         };
+        let plays = player < self.players().len();
         if received.channel == Channel::Datagram {
             // One who started earlier sends inputs already. They come again until we have them.
-            if self.is_complete() {
+            if plays && self.is_complete() {
                 let mut way = Way {
                     relay: &mut self.relay,
                     to: from,
@@ -287,6 +297,7 @@ impl<T: Closes> Shared<T> {
             }
             return;
         }
+        let has_started = self.is_complete();
         if std::mem::replace(&mut self.here[player], true) {
             // Only the first hello counts.
             return;
@@ -299,6 +310,10 @@ impl<T: Closes> Shared<T> {
         let theirs = Some(&received.bytes)
             .filter(|bytes| bytes.len() <= MOST_HELLO)
             .and_then(|bytes| serde_json::from_slice::<Hello>(bytes).ok());
+        if !plays && (has_started || theirs.is_none()) {
+            // Not one of ours. Our hello told them, and those who play go on.
+            return;
+        }
         let why = match theirs {
             Some(theirs) => self.hello.differs(&theirs),
             None => Some("runs another version of Kepler".into()),
@@ -368,11 +383,9 @@ impl<T: Closes> Peers<Played> for Shared<T> {
     }
 
     fn receive(&mut self) {
+        // Also once the run is over: who comes later still hears from us why we can't play, and
+        // after a desync the others learn of it from our hashes.
         self.news.clear();
-        // After a desync, the others still learn of it from our hashes.
-        if self.over.is_some() && self.session.desync().is_none() {
-            return;
-        }
         // Asked first: what came before the close still counts.
         let is_closed = self.relay.get_ref().is_closed();
         for _ in 0..MOST_MESSAGES {
@@ -426,7 +439,7 @@ impl<T: Closes> Peers<Played> for Shared<T> {
         if !self.is_complete() || (self.over.is_some() && self.session.desync().is_none()) {
             return;
         }
-        for (player, to) in (0..self.here.len()).zip(0..) {
+        for (player, to) in (0..self.players().len()).zip(0..) {
             if to == self.me {
                 continue;
             }
@@ -448,7 +461,7 @@ impl<T: Closes> Peers<Played> for Shared<T> {
         if self.relay.status() == Status::Joining {
             return Some("the relay".into());
         }
-        let missing: Vec<String> = (self.here.iter().enumerate())
+        let missing: Vec<String> = (self.players().iter().enumerate())
             .filter(|(_, here)| !**here)
             .map(|(player, _)| player.to_string())
             .collect();
@@ -906,6 +919,145 @@ pub(crate) mod tests {
             said,
             format!("plays `[2J{}`, and this one plays `ours`", "x".repeat(37))
         );
+    }
+
+    /// A player past our count says hello too: both say that the counts differ, whoever came first.
+    /// Strangers and what they say cost a fixed amount, and can't end a run that started.
+    #[test]
+    fn players_who_count_differently_both_say_so() {
+        let why = |player: &Player<ProjectShow>| player.peers().unwrap().over();
+        for is_first in [true, false] {
+            let mut net = Net::new(Impairments::NONE);
+            let (mut two, mut three) = if is_first {
+                let (two, _) = net.player(0, 2);
+                net.tick();
+                (two, net.player(2, 3).0)
+            } else {
+                let (three, _) = net.player(2, 3);
+                net.tick();
+                (net.player(0, 2).0, three)
+            };
+            for _ in 0..5 {
+                net.tick();
+                frame(&mut two);
+                frame(&mut three);
+            }
+            let said = why(&two).unwrap();
+            assert_eq!(said, "player 2 counts 3 players, and this one counts 2");
+            let said = why(&three).unwrap();
+            assert_eq!(said, "player 0 counts 2 players, and this one counts 3");
+            // One who comes after that learns it too.
+            let (mut late, _) = net.player(1, 3);
+            for _ in 0..5 {
+                net.tick();
+                frame(&mut two);
+                frame(&mut late);
+            }
+            assert!(why(&late).unwrap().contains("counts 2 players"));
+        }
+
+        let mut net = Net::new(Impairments::NONE);
+        let ((mut a, _), (mut b, _)) = (net.player(0, 2), net.player(1, 2));
+        let hello = serde_json::to_vec(&neutral_hello()).unwrap();
+        // One beyond our count who says the same as we do, and ones that say nothing of use.
+        // Their own hellos go out before the others come.
+        for _ in 0..3 {
+            net.tick();
+            frame(&mut a);
+            frame(&mut b);
+        }
+        let mut same = net.rogue(5);
+        same.send_to(ALL, Channel::Ordered, b"?".to_vec()).unwrap();
+        for id in 16..26 {
+            let mut stranger = net.rogue(id);
+            stranger
+                .send_to(ALL, Channel::Ordered, hello.clone())
+                .unwrap();
+            net.tick();
+            frame(&mut a);
+            frame(&mut b);
+            assert_eq!(stranger.receive_from(), None, "no answer");
+        }
+        let (mut three, _) = net.player(2, 3);
+        for _ in 0..30 {
+            net.tick();
+            for player in [&mut a, &mut b, &mut three] {
+                frame(player);
+            }
+        }
+        assert!(why(&three).unwrap().contains("counts 2 players"));
+        assert_eq!((why(&a), why(&b)), (None, None), "they go on");
+        assert!(confirmed(&a) > 25);
+        // Each of the two answered once.
+        for _ in 0..3 {
+            same.send_to(ALL, Channel::Ordered, hello.clone()).unwrap();
+            net.tick();
+            frame(&mut a);
+            frame(&mut b);
+        }
+        net.tick();
+        let from: Vec<PeerId> = std::iter::from_fn(|| same.receive_from())
+            .map(|(from, _)| from)
+            .collect();
+        for player in [0, 1] {
+            assert_eq!(
+                from.iter().filter(|id| **id == player).count(),
+                1,
+                "{from:?}"
+            );
+        }
+    }
+
+    /// Everybody plays a project without roles, and the keys send all its actions: alone, as a
+    /// peer, and joined to a server or a host, which give a seat with an empty role.
+    #[test]
+    fn a_project_without_roles_is_played_by_all() {
+        use crate::drive::tests::{project, show};
+        let mut project = project(false);
+        project.roles.clear();
+        let mut net = Net::new(Impairments::NONE);
+        let mut player = |me| {
+            let mut show = show(project.clone());
+            let mut drive = Drive::new(show.project());
+            let shared = Shared::new(&mut show, net.connect(), ROOM, (me, 2)).unwrap();
+            let player = Player::owned(show, Some(Owner::Peers(Box::new(shared))));
+            crate::window::seat(&player, &mut drive, &mut None);
+            (player, drive)
+        };
+        let (mut a, mut b) = (player(0), player(1));
+        for (me, (player, drive)) in (0..).zip([&mut a, &mut b]) {
+            assert!(!player.watches());
+            assert_eq!(player.seat(), Some((me, String::new())));
+            player.input(drive.key("Key.K", true));
+        }
+        for _ in 0..30 {
+            net.tick();
+            frame(&mut a.0);
+            frame(&mut b.0);
+        }
+        // One by itself and one from each player, at each tick but the first two.
+        let offset = |player: &Player<ProjectShow>| {
+            player.game().runtime().values("drift.offset").unwrap()[0]
+        };
+        let ticks = a.0.ticks() as f64;
+        assert!(ticks > 20.0);
+        assert_eq!(offset(&a.0), 3.0 * ticks - 4.0);
+        assert_eq!(offset(&b.0), 3.0 * b.0.ticks() as f64 - 4.0);
+
+        let mut alone = Player::new(show(project.clone()));
+        let mut drive = Drive::new(&project);
+        alone.input(drive.key("Key.K", true));
+        for _ in 0..10 {
+            alone.step().unwrap();
+        }
+        assert_eq!(offset(&alone), 20.0);
+        let seat = crate::join::seat_of(b"seat 1 ");
+        assert_eq!(seat, Some((1, String::new())));
+        // Who watches sends nothing, also without roles.
+        drive.watch();
+        assert!(drive.key("Key.K", true).iter().all(|input| {
+            !matches!(input, Input::Actions(actions) if actions.values.contains_key("Push"))
+        }));
     }
 
     /// The hello that a peer of the neutral project for two players expects.

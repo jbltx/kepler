@@ -471,8 +471,15 @@ fn texts(value: &kepler_content::Value, key: &str, found: &mut BTreeSet<String>)
     }
 }
 
-/// The actions that `role` may send: those of its sets and its own.
+/// The actions that `role` may send: those of its sets and its own. All in a project without
+/// roles, as the runtime takes them.
 pub fn role_actions(project: &Project, role: &str) -> BTreeSet<String> {
+    if project.roles.is_empty() {
+        let documents = project.game.documents.iter();
+        let actions = documents.filter(|d| d.kind == Kind::InputAction);
+        let names = actions.filter_map(kepler_content::Document::name);
+        return names.map(str::to_owned).collect();
+    }
     let Some(role) = project.roles.iter().find(|r| r.name == role) else {
         return BTreeSet::new();
     };

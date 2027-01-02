@@ -176,7 +176,7 @@ A role says who may send which actions, and which entities they control. Nothing
 | `controls` | Placement instances of a scene, or controllers for every entity that has one |
 | `camera` | The name of the [camera](#camera-rigs) that a seat of the role looks through. The first camera if left out |
 
-The order of the file is the order of the roles: a join gives a newcomer the first one that still has a seat and takes them. Someone with no role watches. A role with no actions only watches too, such as `watcher` above.
+The order of the file is the order of the roles: a join gives a newcomer the first one that still has a seat and takes them. Someone with no role watches. A role with no actions only watches too, such as `watcher` above. In a project without roles there is no such rule: everybody plays and may send every action, alone, on a server, in a run that a host shares and peer to peer.
 
 Peer to peer, with no server, each peer applies the same rule to the pads it gets: an action that the player's role may not send makes the pad count as empty, and so does any pad of a player without a role. The seats are state of the world, so every peer gives the same seats before the first tick, and a rollback keeps them. The player gives them in the order of the players' numbers, as a server does to people who join. [Netcode](../areas/netcode.md) says how to run a project that way.
 
