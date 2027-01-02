@@ -1,0 +1,28 @@
+# What the hits block needs of UGAS. The shapes are components of the units, and what a hit does is
+# the game's: see KB.md.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: HitGuard
+    description: The unit guards. A hit gives it the guarded effect of the move, not the other one
+    allowMultiple: false
+---
+# Give this set to the controller of each unit that carries shapes. A move sets both, with an
+# effect of the game that overrides them while the move runs.
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: HitsAttributeSet
+attributes:
+  - name: HitSet
+    defaultBaseValue: 0.0
+    category: Statistic
+    metadata:
+      displayName: Hit set
+      description: Which of the unit's shapes touch while its move is active, and which effects they apply. 0 for none
+  - name: HitPush
+    defaultBaseValue: 0.0
+    category: Statistic
+    metadata:
+      displayName: Push
+      description: How fast a hit pushes the one it hits ahead of the unit, in metres per second. Below 0 it pulls
+metadata:
+  displayName: Hits

@@ -1,0 +1,16 @@
+name = "hits"
+version = "1.0.0"
+about = "Shapes that a move carries: each other unit they touch while the move is active takes an effect of the game once, and a push."
+license = "MIT"
+adds = [
+    "entities/hits.yaml",
+    "systems/hits/Cargo.toml",
+    "systems/hits/src/lib.rs",
+    "systems/hits/src/hits.rs",
+]
+
+[[system]]
+name = "Hits"
+crate = "hits"
+reads = { components = ["hits_spheres", "hits_boxes", "hits_target"] }
+writes = { components = ["hits_done"] }
