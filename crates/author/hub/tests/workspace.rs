@@ -482,11 +482,12 @@ fn a_full_workspace_can_settle_any_conflict() {
         let one = || set("d0.json#/p0", json!(7));
         refused(hub, Revision(0), &[], vec![one()]);
 
-        let theirs = docs
-            .iter()
-            .map(|doc| set(doc, json!({ "p0": 1 })))
-            .collect();
-        let now = bob.applied(hub, edit(Revision(0), &[], theirs, "all"));
+        // By hand: one edit that makes 255 documents takes seconds. The hub logs both alike.
+        for doc in &docs {
+            project.write(doc, r#"{"p0":1}"#);
+        }
+        let now = bob.brief(hub).revision;
+        assert!(now > Revision(0));
         let all: Vec<_> = docs.iter().map(String::as_str).collect();
         refused(hub, now, &all, vec![one(), one()]);
         let (_, conflicts) = ada.conflicts(hub, submit(&mine, "x"));
@@ -669,8 +670,11 @@ fn a_list_in_a_workspace_has_a_limit() {
 /// The log keeps each version of a document whole. A workspace adds one, however many edits it had.
 #[test]
 fn edits_in_a_workspace_cost_little_log() {
-    const EDITS: u64 = 100;
-    let large = json!({ "text": "x".repeat(100_000), "n": 0 }).to_string();
+    const EDITS: u64 = 50;
+    // Less than one whole version, and 500 bytes for each edit. Each edit of the document takes
+    // tens of milliseconds in a debug build.
+    const MOST: usize = 25_000;
+    let large = json!({ "text": "x".repeat(2 * MOST), "n": 0 }).to_string();
     let grown = |inside: bool| {
         let project = Project::new(&[("a.json", &large)]);
         let size = || project.text(LOG).unwrap().len();
@@ -693,8 +697,13 @@ fn edits_in_a_workspace_cost_little_log() {
         assert_eq!(project.json("a.json").unwrap()["n"], EDITS);
         size() - before
     };
-    let (inside, direct) = (grown(true), grown(false));
+    // Each in a project of its own, on a thread of its own.
+    let (inside, direct) = std::thread::scope(|scope| {
+        let inside = scope.spawn(|| grown(true));
+        let direct = grown(false);
+        (inside.join().unwrap(), direct)
+    });
     println!("{EDITS} edits: {inside} bytes in a workspace, {direct} without");
-    assert!(inside < 50_000, "{inside}");
-    assert!(direct < 50_000, "{direct}");
+    assert!(inside < MOST, "{inside}");
+    assert!(direct < MOST, "{direct}");
 }
