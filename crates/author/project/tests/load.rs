@@ -117,6 +117,7 @@ fn the_example_loads() {
             sets: vec!["Moving".into()],
             actions: vec![],
             controls: vec!["mover-1".into()],
+            camera: None,
         }
     );
     assert!(!project.roles[1].people && project.roles[1].agents);
@@ -512,6 +513,42 @@ fn a_figure_names_a_real_entity_model_and_state() {
     assert_eq!(shown(&tagged), ["project.toml: name: is empty"]);
 }
 
+/// A role may name its camera, and a camera may follow the entity of the seat.
+#[test]
+fn a_role_names_its_camera_which_may_follow_the_seat() {
+    let project = changed("role-camera", |root| {
+        edit(
+            root,
+            "controls = [\"mover-1\"]",
+            "controls = [\"mover-1\"]\ncamera = \"mine\"",
+        );
+        let path = root.join("cameras.toml");
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("\n[[camera]]\nname = \"mine\"\nfollow = \"own\"\nturns = \"heading\"\n");
+        fs::write(path, text).unwrap();
+    });
+    let project = project.unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(project.roles[0].camera.as_deref(), Some("mine"));
+    assert_eq!(project.roles[1].camera, None, "the first camera");
+    assert!(project.cameras[1].follows_own());
+    assert!(!project.cameras[0].follows_own());
+}
+
+#[test]
+fn a_role_names_a_camera_of_the_project() {
+    assert_eq!(
+        refused(
+            "role-camera-unknown",
+            "controls = [\"mover-1\"]",
+            "controls = [\"mover-1\"]\ncamera = \"behind\""
+        ),
+        [
+            "project.toml: roles[0].camera: no camera is named behind: name one of \
+             presentation.cameras or of a block's cameras.toml, or leave it out for the first"
+        ]
+    );
+}
+
 #[test]
 fn a_camera_names_a_real_target_and_actions() {
     let camera = |name, old, new| refused_in(name, "cameras.toml", old, new);
@@ -525,7 +562,10 @@ fn a_camera_names_a_real_target_and_actions() {
             "follow = \"mover-1\"",
             "follow = \"mover-2\""
         ),
-        ["cameras.toml: camera[0].follow: no placement instance or controller is named mover-2"]
+        [
+            "cameras.toml: camera[0].follow: no placement instance or controller is named mover-2: \
+             name one, or \"own\" for the entity of the seat"
+        ]
     );
     assert_eq!(
         camera("camera-axis", "axis = \"yaw\"", "axis = \"spin\""),

@@ -110,12 +110,16 @@ pub fn figure_of<'a>(
         .or_else(|| by(&|d| matches!(d, Drawn::Tag(n) if tags.contains(&n.as_str()))))
 }
 
+/// What `follow` says for a camera that goes along with the entity of the seat that watches it,
+/// as `own/...` in a screen is that entity.
+pub const OWN: &str = "own";
+
 /// A camera, and the input actions that move it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Camera {
     pub name: String,
-    /// A placement instance or a controller that the camera goes along with. `None` for a
-    /// camera that stays where it is put.
+    /// A placement instance or a controller that the camera goes along with, or [`OWN`] for the
+    /// entity of the seat. `None` for a camera that stays where it is put.
     pub follow: Option<String>,
     /// Where it is at the start: from the origin without `follow`, else from what it follows,
     /// turned as that is.
@@ -128,6 +132,14 @@ pub struct Camera {
     pub zoom: f32,
     /// At most one for each [`Axis`].
     pub controls: Vec<Control>,
+}
+
+impl Camera {
+    /// Whether it goes along with the entity of the seat that watches it, and not a named one.
+    #[must_use]
+    pub fn follows_own(&self) -> bool {
+        self.follow.as_deref() == Some(OWN)
+    }
 }
 
 /// How much of the turn of what a camera follows the camera takes.
@@ -758,11 +770,15 @@ fn check_cameras<'n>(
             seen.insert(entry.name.as_str(), file.to_owned());
         }
         if let Some(follow) = &entry.follow
+            && follow != OWN
             && !names.entities.contains(follow.as_str())
         {
             add(
                 format!("{field}.follow"),
-                format!("no placement instance or controller is named {follow}"),
+                format!(
+                    "no placement instance or controller is named {follow}: name one, or \
+                     {OWN:?} for the entity of the seat"
+                ),
             );
         }
         if entry.follow.is_none() && entry.turns != Turns::All {

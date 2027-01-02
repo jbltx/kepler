@@ -11,7 +11,9 @@ mod look;
 mod paths;
 mod tables;
 
-pub use look::{Axis, Camera, Control, Drawn, Extra, Faces, Figure, Mark, Shows, Turns, figure_of};
+pub use look::{
+    Axis, Camera, Control, Drawn, Extra, Faces, Figure, Mark, OWN, Shows, Turns, figure_of,
+};
 
 use file::{BodyEntry, File, MotionName, ShapeName, StartEntry, Taker};
 use kepler_content::{Disk, Files, Game, Kind};
@@ -186,6 +188,9 @@ pub struct Role {
     pub actions: Vec<String>,
     /// Instance names of placements, or names of controllers for every entity that has one.
     pub controls: Vec<String>,
+    /// The name of the camera that a seat of the role looks through. `None` for the project's
+    /// first.
+    pub camera: Option<String>,
 }
 
 /// Something wrong with a project, in one file.
@@ -372,6 +377,7 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
     let bodies = bodies(&file.bodies, &game, &mut problems);
     let starts = starts(file.starts, &game, &mut problems);
     let (figures, marks, cameras) = seen(look, &game, &mut problems);
+    role_cameras(&roles, &cameras, &mut problems);
     if !problems.0.is_empty() {
         return Err(problems.0);
     }
@@ -895,9 +901,27 @@ fn roles(file: &File, game: &Game, problems: &mut Problems) -> Vec<Role> {
             sets: entry.sets.clone(),
             actions: entry.actions.clone(),
             controls: entry.controls.clone(),
+            camera: entry.camera.clone(),
         });
     }
     roles
+}
+
+/// Checks that the camera each role names is one of the project's.
+fn role_cameras(roles: &[Role], cameras: &[Camera], problems: &mut Problems) {
+    for (i, role) in roles.iter().enumerate() {
+        if let Some(camera) = &role.camera
+            && !cameras.iter().any(|c| c.name == *camera)
+        {
+            problems.add(
+                format!("roles[{i}].camera"),
+                format!(
+                    "no camera is named {camera}: name one of presentation.cameras or of a \
+                     block's cameras.toml, or leave it out for the first"
+                ),
+            );
+        }
+    }
 }
 
 /// A name of a block, a system or a role: letters, digits, `-` and `_`, as in a path or a command.

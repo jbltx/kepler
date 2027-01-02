@@ -197,6 +197,7 @@ fn by_role() -> Project {
             sets: vec![],
             actions: vec!["Zap".into()],
             controls: vec!["mine".into()],
+            camera: None,
         },
         Role {
             name: "watcher".into(),
@@ -206,6 +207,7 @@ fn by_role() -> Project {
             sets: vec![],
             actions: vec![],
             controls: vec![],
+            camera: None,
         },
     ];
     project

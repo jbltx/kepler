@@ -101,6 +101,7 @@ pub(crate) struct RoleEntry {
     pub actions: Vec<String>,
     #[serde(default)]
     pub controls: Vec<String>,
+    pub camera: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
