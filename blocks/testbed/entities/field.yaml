@@ -25,6 +25,7 @@ kind: Controller
 name: Fighter
 attributeSets:
   - name: RoundsAttributeSet
+  - name: RoundsMatchAttributeSet
   - name: ThingSet
 ---
 kind: Controller

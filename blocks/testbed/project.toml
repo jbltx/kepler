@@ -25,6 +25,7 @@ tick = [
     "reach/Reach",
     "walk/Walk",
     "rounds/Rounds",
+    "rounds/Match",
     "hits/Hits",
     "moves/Moves",
 ]
@@ -69,7 +70,7 @@ systems = ["Reach"]
 name = "rounds"
 path = "blocks/rounds"
 code = "blocks/rounds/systems/rounds/Cargo.toml"
-systems = ["Rounds"]
+systems = ["Rounds", "Match"]
 
 [[blocks]]
 name = "walk"

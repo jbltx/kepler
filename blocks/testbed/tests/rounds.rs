@@ -262,6 +262,146 @@ fn a_restart_starts_the_next_round_as_the_first_one_started() {
     assert_eq!(outcome(&runtime), Some(vec![]));
 }
 
+/// A round that team 1 wins: both foes fall.
+fn foes_fall(runtime: &mut Runtime) {
+    fell(runtime, "foe-1");
+    fell(runtime, "foe-2");
+    ticks(runtime, 1);
+}
+
+/// Restarts, and lets go of the key again.
+fn next_round(runtime: &mut Runtime) {
+    restart(runtime);
+    ticks(runtime, 1);
+    let values = BTreeMap::new();
+    runtime.input(&Actions { player: 0, values }).unwrap();
+}
+
+#[test]
+fn without_a_match_or_a_pause_the_block_counts_nothing_and_waits() {
+    let mut runtime = native("rounds-no-match");
+    teams(&mut runtime);
+    foes_fall(&mut runtime);
+    ticks(&mut runtime, 600);
+    assert_eq!(outcome(&runtime), Some(vec![1.0, 1.0]));
+    next_round(&mut runtime);
+    for name in ["rounds_score", "rounds_next"] {
+        assert_eq!(runtime.values(name), Some(vec![]), "{name}");
+    }
+    for who in ["hero", "foe-1", "foe-2"] {
+        assert_eq!(component(&runtime, "rounds_match_result", who), None);
+        assert_eq!(attribute(&runtime, who, "RoundsWon"), 0.0);
+        assert_eq!(attribute(&runtime, who, "RoundsLost"), 0.0);
+    }
+}
+
+#[test]
+fn a_match_counts_the_won_rounds_and_ends_once_a_team_has_enough() {
+    let mut runtime = native("rounds-match");
+    teams(&mut runtime);
+    // On any entity: the game says it once.
+    set(&mut runtime, "rounds_match", "foe-2", &[2.0]);
+    foes_fall(&mut runtime);
+    assert_eq!(
+        runtime.values("rounds_score"),
+        Some(vec![1.0, 1.0, 2.0, 0.0])
+    );
+    assert_eq!(attribute(&runtime, "hero", "RoundsWon"), 1.0);
+    assert_eq!(attribute(&runtime, "foe-1", "RoundsLost"), 1.0);
+    assert_eq!(tags(&runtime, "hero", "Match.Won"), 0);
+    next_round(&mut runtime);
+    fell(&mut runtime, "hero");
+    ticks(&mut runtime, 1);
+    assert_eq!(
+        runtime.values("rounds_score"),
+        Some(vec![1.0, 1.0, 2.0, 1.0])
+    );
+    assert_eq!(attribute(&runtime, "hero", "RoundsLost"), 1.0);
+    assert_eq!(attribute(&runtime, "foe-2", "RoundsWon"), 1.0);
+    next_round(&mut runtime);
+    assert_eq!(runtime.values("rounds_clock"), Some(vec![3.0, 0.0]));
+    foes_fall(&mut runtime);
+    assert_eq!(
+        runtime.values("rounds_score"),
+        Some(vec![1.0, 2.0, 2.0, 1.0])
+    );
+    assert_eq!(tags(&runtime, "hero", "Match.Won"), 1);
+    assert_eq!(tags(&runtime, "hero", "Match.Lost"), 0);
+    for foe in ["foe-1", "foe-2"] {
+        assert_eq!(tags(&runtime, foe, "Match.Lost"), 1, "{foe}");
+        assert_eq!(attribute(&runtime, foe, "RoundsLost"), 2.0, "{foe}");
+    }
+    assert!(component(&runtime, "rounds_match_result", "hero").unwrap()[0] > 0.0);
+
+    // The next match starts from zero, at round 1.
+    next_round(&mut runtime);
+    assert_eq!(runtime.values("rounds_score"), Some(vec![]));
+    assert_eq!(runtime.values("rounds_clock"), Some(vec![1.0, 0.0]));
+    for who in ["hero", "foe-1", "foe-2"] {
+        assert_eq!(tags(&runtime, who, "Match.Won"), 0, "{who}");
+        assert_eq!(tags(&runtime, who, "Match.Lost"), 0, "{who}");
+        assert_eq!(attribute(&runtime, who, "RoundsWon"), 0.0, "{who}");
+        assert_eq!(attribute(&runtime, who, "RoundsLost"), 0.0, "{who}");
+        assert_eq!(component(&runtime, "rounds_match_result", who), None);
+    }
+    foes_fall(&mut runtime);
+    assert_eq!(
+        runtime.values("rounds_score"),
+        Some(vec![1.0, 1.0, 2.0, 0.0])
+    );
+    assert_eq!(tags(&runtime, "hero", "Match.Won"), 0);
+}
+
+#[test]
+fn a_draw_is_a_lost_round_for_every_team() {
+    let mut runtime = native("rounds-match-draw");
+    teams(&mut runtime);
+    // Less than one won round is one.
+    set(&mut runtime, "rounds_match", "hero", &[0.0]);
+    for who in ["hero", "foe-1", "foe-2"] {
+        fell(&mut runtime, who);
+    }
+    ticks(&mut runtime, 1);
+    assert_eq!(outcome(&runtime), Some(vec![0.0]));
+    assert_eq!(
+        runtime.values("rounds_score"),
+        Some(vec![1.0, 0.0, 2.0, 0.0])
+    );
+    for who in ["hero", "foe-1", "foe-2"] {
+        assert_eq!(attribute(&runtime, who, "RoundsLost"), 1.0, "{who}");
+        assert_eq!(tags(&runtime, who, "Match.Lost"), 0, "{who}");
+    }
+    next_round(&mut runtime);
+    foes_fall(&mut runtime);
+    assert_eq!(tags(&runtime, "hero", "Match.Won"), 1);
+}
+
+#[test]
+fn after_a_pause_the_next_round_starts_by_itself() {
+    let mut runtime = native("rounds-pause");
+    teams(&mut runtime);
+    set(&mut runtime, "rounds_pause", "hero", &[30.0]);
+    ticks(&mut runtime, 4);
+    foes_fall(&mut runtime);
+    assert_eq!(runtime.values("rounds_next"), Some(vec![35.0]));
+    ticks(&mut runtime, 29);
+    assert_eq!(outcome(&runtime), Some(vec![1.0, 1.0]));
+    ticks(&mut runtime, 1);
+    assert_eq!(outcome(&runtime), Some(vec![]));
+    assert_eq!(runtime.values("rounds_clock"), Some(vec![2.0, 0.0]));
+    assert_eq!(runtime.values("rounds_next"), Some(vec![]));
+    assert_eq!(tags(&runtime, "foe-1", "State.Dead"), 0);
+
+    // A restart before the end of the pause starts the round all the same, and a pause of less
+    // than one tick is one.
+    set(&mut runtime, "rounds_pause", "hero", &[-5.0]);
+    foes_fall(&mut runtime);
+    assert_eq!(runtime.values("rounds_next"), Some(vec![2.0]));
+    next_round(&mut runtime);
+    assert_eq!(runtime.values("rounds_clock"), Some(vec![3.0, 0.0]));
+    assert_eq!(runtime.values("rounds_next"), Some(vec![]));
+}
+
 /// The cue events of the last tick.
 fn cues(runtime: &Runtime) -> Vec<Event> {
     let events = runtime.world().resource::<Events>();
@@ -382,12 +522,14 @@ fn a_round_end_is_told_once_across_a_snapshot_and_ticks_run_again() {
 /// The block's crate cooked to wasm gives the bits of the native one.
 #[test]
 fn wasm_and_native_agree() {
-    let wasm = cooked("rounds", &["Rounds"], "rounds-agree-cook");
+    let wasm = cooked("rounds", &["Match", "Rounds"], "rounds-agree-cook");
     let play = |mut runtime: Runtime| {
         teams(&mut runtime);
         set(&mut runtime, "rounds_lives", "hero", &[2.0]);
         set(&mut runtime, "rounds_spawn", "hero", &HOME);
         set(&mut runtime, "rounds_cue", "hero", &[1.0]);
+        set(&mut runtime, "rounds_match", "hero", &[2.0]);
+        set(&mut runtime, "rounds_pause", "hero", &[30.0]);
         (0..600)
             .map(|tick| {
                 match tick {
@@ -395,6 +537,8 @@ fn wasm_and_native_agree() {
                     300 => fell(&mut runtime, "foe-1"),
                     310 => fell(&mut runtime, "foe-2"),
                     400 => restart(&mut runtime),
+                    450 => fell(&mut runtime, "foe-1"),
+                    460 => fell(&mut runtime, "foe-2"),
                     _ => {}
                 }
                 runtime.tick().unwrap();
