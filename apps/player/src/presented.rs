@@ -2,11 +2,11 @@
 //! animation states, and its sound table with its files. Nothing here knows a game (decision 0012):
 //! each comes from the files that `presentation` names, joined with the tables of its blocks.
 
-use crate::figure::Character;
+use crate::figure::{Character, HIPS};
 use kepler_anim::{Model, States};
 use kepler_audio::Sounds;
 use kepler_content::Files;
-use kepler_project::Project;
+use kepler_project::{Extra, Project};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,29 +20,88 @@ pub struct Models {
 }
 
 impl Models {
-    /// Reads each model of the figure map of `project`, in `folder` of `files`. A `.gltf` file may name
-    /// other files beside it.
+    /// Reads each model of the figure map of `project`, with its clips from other files and their
+    /// markers, in `folder` of `files`. A `.gltf` file may name other files beside it.
     ///
     /// # Errors
-    /// A file that isn't there or can't be read, or states that don't parse.
+    /// A file that isn't there or can't be read, states that don't parse, or a clip that doesn't fit
+    /// the model or that no state plays.
     pub fn load_in(files: &dyn Files, project: &Project, folder: &Path) -> Result<Self, String> {
         let text = project.state_table.as_deref().unwrap_or(RESTING);
         let mut characters = vec![];
         for figure in &project.figures {
-            let file = folder.join(&figure.model);
-            let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-            let bytes = read(files, &file).map_err(|e| failed(&e))?;
-            let beside = file.parent().unwrap_or(folder).to_owned();
-            let model = Model::from_gltf(&bytes, |uri| {
-                read(files, &beside.join(uri)).map_err(|e| format!("{uri}: {e}"))
-            })
-            .map_err(|e| failed(&e))?;
-            let own = States::new(&with_clips(text, &figure.clips)?)?;
-            let character = Character::of_model(model, None, &own).map_err(|e| failed(&e))?;
+            let states = States::new(&with_clips(text, &figure.clips)?)?;
+            let model = model(files, folder, &figure.model)?;
+            let markers = markers(files, folder, figure.markers.as_deref())?;
+            // A wrong marker file is the one to name.
+            let blame = figure.markers.as_ref().unwrap_or(&figure.model);
+            let mut character = Character::of_model(model, markers.as_deref(), &states)
+                .map_err(|e| format!("{}: {e}", folder.join(blame).display()))?;
+            for extra in &figure.extra {
+                character = with_extra(files, folder, character, extra).map_err(|e| {
+                    let file = folder.join(&figure.model);
+                    format!("{}: the extra clip {}: {e}", file.display(), extra.clip)
+                })?;
+            }
             characters.push(Arc::new(character));
         }
         Ok(Self { characters })
     }
+}
+
+fn model(files: &dyn Files, folder: &Path, path: &Path) -> Result<Model, String> {
+    let file = folder.join(path);
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    let bytes = read(files, &file).map_err(|e| failed(&e))?;
+    let beside = file.parent().unwrap_or(folder);
+    Model::from_gltf(&bytes, |uri| {
+        read(files, &beside.join(uri)).map_err(|e| format!("{uri}: {e}"))
+    })
+    .map_err(|e| failed(&e))
+}
+
+/// The text of a marker file, if the figure map names one.
+fn markers(
+    files: &dyn Files,
+    folder: &Path,
+    path: Option<&Path>,
+) -> Result<Option<String>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let file = folder.join(path);
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    let bytes = read(files, &file).map_err(|e| failed(&e))?;
+    String::from_utf8(bytes).map(Some).map_err(|e| failed(&e))
+}
+
+fn with_extra(
+    files: &dyn Files,
+    folder: &Path,
+    character: Character,
+    extra: &Extra,
+) -> Result<Character, String> {
+    let has = &character.model.clips;
+    if let Some(own) = has.iter().find(|clip| clip.is_named(&extra.clip)) {
+        return Err(format!("the model has the clip {} already", own.name));
+    }
+    let hips = |model: &Model| (model.nodes.iter()).any(|n| n.name.as_deref() == Some(HIPS));
+    if extra.in_place && !hips(&character.model) {
+        return Err(format!("in_place needs a bone named {HIPS}"));
+    }
+    let from = model(files, folder, &extra.model)?;
+    let markers = markers(files, folder, extra.markers.as_deref())?;
+    // A wrong marker file is the one to name.
+    let blame = folder.join(extra.markers.as_ref().unwrap_or(&extra.model));
+    let character = character
+        .with_clip_of(&extra.clip, &from, markers.as_deref(), extra.in_place)
+        .map_err(|e| format!("{}: {e}", blame.display()))?;
+    let (clips, at) = (&character.clips, character.model.clips.len() - 1);
+    let plays = |doing| clips.has(doing) && clips.get(doing) == Some(at);
+    if !clips.states().iter().any(plays) {
+        return Err("no state plays it: see clips in the figure map and in the states".into());
+    }
+    Ok(character)
 }
 
 /// The text of a states file where each state of `clips` plays those clip names instead of its

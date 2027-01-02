@@ -159,13 +159,21 @@ The order of the file is the order of the roles: a join gives a newcomer the fir
 
 ## The figure map
 
-`presentation.figures` names a TOML file that says what draws each entity, so the engine draws no entity of its own. For now `kepler-project` loads and checks it, and gives it as `Project::figures`. The player doesn't read it yet: until it does, these models don't show in the player.
+`presentation.figures` names a TOML file that says what draws each entity, so the engine draws no entity of its own. `kepler-project` loads and checks it, and gives it as `Project::figures`. The player draws the models: a body without a figure is drawn as its shape.
 
 ```toml
 [[figure]]
 controller = "Mover"              # or instance = "mover-1", or tag = "State.Moving"
 model = "models/mover.gltf"       # a file among presentation.models
 scale = 0.5                       # 1 if left out
+offset = [0, -0.9, 0]             # from the middle of the body to the origin of the model
+turns = "way"                     # body if left out
+
+[[figure.extra]]                  # a clip from another file, for the same bones
+clip = "push"                     # the name that the states know it by
+model = "models/mover-push.glb"
+in_place = true                   # false if left out
+markers = "models/mover-push.glb.markers.json"
 
 [figure.clips]                    # an animation state, and the names of its clip in this model
 moving = ["Armature|Move", "move"]
@@ -176,9 +184,78 @@ moving = ["Armature|Move", "move"]
 | `instance`, `controller` or `tag` | What it draws, with exactly one of them: the placement of a scene with this instance name, every entity with this controller, or every entity with this tag of a `TagRegistry`. Two figures never name the same one |
 | `model` | A file that is there, in one of `presentation.models` |
 | `scale` | More than 0 |
+| `offset` | `[x, y, z]` in metres, from the middle of the body to the origin of the model, turned as the model is. A character has its origin between its feet, so half the height of its body down puts it on the ground. Without a body, it is from the placement |
+| `turns` | `body`: as the body is turned, so a ball rolls. `way`: upright, and along the way it goes over the floor, so a character walks ahead. A camera that turns with it takes the same turn |
+| `markers` | A marker file for the first clip of `model`, among `presentation.models` too. Without one, the player finds the planted feet from the clip itself |
+| `extra` | Clips from other files, see below |
 | `clips` | For a state of `presentation.states`, the names of its clip, the first one that the model has first. A state that isn't here takes the clips of `states.toml` |
 
+Tools often write each clip to a file of its own. Each `[[figure.extra]]` takes the first clip of such a file, whose bones have the names of those of `model`:
+
+| Field | Means |
+|---|---|
+| `clip` | Its name, for `clips` of a state or of the figure. The model can't have a clip of this name already, and some state must play it |
+| `model` | The file, as the figure's `model` |
+| `in_place` | Keeps the bone `Hips` where the clip starts it over the floor, for a clip that steps away: the game says where a character is |
+| `markers` | The marker file of this clip |
+
 Several figures can match one entity, such as one for its instance and one for its controller. Only one draws it, the most precise: the figure of its instance, else of its controller, else the first figure of the file that names one of its tags. `figure_of` picks it.
+
+## Animation states
+
+`presentation.states` names a TOML file that says what each model plays. The first state whose `when` holds wins, else the one that `rest` names.
+
+```toml
+rest = "still"
+
+[[state]]
+name = "down"
+when = { tags = ["State.Down"] }
+clips = ["fall"]                  # the first one that the model has
+role = "on-origin"
+
+[[state]]
+name = "hurt"
+when = { loses = "Energy", seconds = 0.5 }
+clips = ["hit"]
+
+[[state]]
+name = "walk"
+when = "moving"
+clips = ["walk"]
+loops = true                      # the others hold their last pose
+role = "walk"
+
+[[state]]
+name = "run"
+clips = ["run"]
+loops = true
+otherwise = "walk"                # for a model without a clip of its own for it
+role = "run"
+
+[[state]]
+name = "still"
+clips = ["idle"]
+loops = true
+```
+
+| `when` | Holds |
+|---|---|
+| `"moving"` | while the entity moves faster than 0.1 m/s. It is the one sign that the player gives: it never holds for another word |
+| `{ tags = [...] }` | while the entity has one of these tags, or one below it. With `seconds`, only so long from when it got the first of them |
+| `{ loses = "...", seconds = ... }` | for so long after the entity lost some of this attribute |
+
+The tags and the attribute must be in the documents. A state without a `when` plays through a role, `otherwise`, `after` or `rest`. `after = "down"` plays instead of the rest state right after `down`, until its clip ends.
+
+The player plays a state with one of these roles in its own way:
+
+| `role` | Means |
+|---|---|
+| `walk` | The clip goes as fast as the entity does, so that its planted feet don't slide. Without planted feet it plays as it is |
+| `run` | Plays instead of `walk` from the speed at which both clips are as far from their own pace |
+| `on-origin` | The hips of a clip from `extra` stay on the origin of the model, as a fall needs. The entity doesn't turn to its way in this state |
+
+Planted feet are held where they touch the ground, in any state. Nothing of this is in the state of the game, so no model and no clip changes a state hash.
 
 ## Camera rigs
 
@@ -232,6 +309,8 @@ project.toml: starts[0].placement: no placement instance of Field is named mover
 project.toml: starts[0].components.motion_pace[0]: must be a finite number, for mover-1 of Field
 entities/mover.yaml: document 3 /placements/0/controller: ...
 figures.toml: figure[0].clips.flying: no animation state is named flying
+figures.toml: figure[0].extra[1].model: models/push.glb isn't there
+states.toml: state[0].when.tags[0]: no tag is named State.Flying
 cameras.toml: camera[0].control[0].action: no InputAction is named Peek
 ```
 

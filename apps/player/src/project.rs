@@ -2,10 +2,12 @@
 //! bodies are drawn where physics has them, its screens read the runtime's resources by their own
 //! names, and the session says how often the world started again and how it ended.
 
+mod doing;
+
 use crate::figure::Posed;
 use crate::presented::{Models, Table};
-use crate::show::{Seen, Show};
-use kepler_anim::{Animator, Ik};
+use crate::show::{Place, Seen, Show};
+use doing::{Puppet, shown_velocity};
 use kepler_audio::{Cue, Kind};
 use kepler_content::{Disk, Files};
 use kepler_ecs::Entity;
@@ -38,10 +40,6 @@ const MOVING: [u8; 3] = [69, 123, 157];
 const FOCUS: [u8; 3] = [231, 111, 81];
 /// The radius of the mark of a followed placement that has no body, in metres.
 const MARK: f32 = 0.25;
-/// The sign of an animation state for a body that moves faster than [`MOVING_SPEED`].
-const MOVING_SIGN: &str = "moving";
-/// In metres in a second. Slower is resting: a body on the floor never quite stops.
-const MOVING_SPEED: f32 = 0.1;
 
 /// The runtime of a project, with the actions that each player holds. The runtime forgets the
 /// actions after each tick, so a playtest sends the held ones again at each tick (`kepler play`).
@@ -147,8 +145,8 @@ pub struct ProjectShow {
     resources: Vec<String>,
     /// What draws each figure of the figure map. `None` draws each body as its shape.
     models: Option<Models>,
-    /// The clip of each entity that a model draws.
-    animators: BTreeMap<Entity, Animator>,
+    /// What each entity that a model draws does.
+    puppets: BTreeMap<Entity, Puppet>,
     /// The cues since the last [`heard`](Show::heard).
     heard: Vec<Cue>,
     /// The events of UGAS at the last [`see`](Show::see). UGAS keeps the events of the last
@@ -173,7 +171,7 @@ impl ProjectShow {
             seed,
             resources,
             models: None,
-            animators: BTreeMap::new(),
+            puppets: BTreeMap::new(),
             heard: vec![],
             events: vec![],
             viewer: Some(0),
@@ -219,47 +217,43 @@ impl ProjectShow {
             .collect()
     }
 
-    /// The model that draws an entity in its clip of this tick, if a figure draws it by its
-    /// instance, its controller or one of its `tags`. A body that moves shows the sign `moving`
-    /// to the animation states.
+    /// The model that draws an entity in its clip of this tick, and how that is turned, if a
+    /// figure draws it by its instance, its controller or one of its tags. It is at `at` and goes
+    /// at `velocity`, in metres in a second. See [`Puppet::step`].
     fn posed(
         &mut self,
+        runtime: &Runtime,
         entity: Entity,
         named: Named<'_>,
-        tags: &[String],
-        speed: f32,
-        tick: u64,
-    ) -> Option<Posed> {
+        at: Transform,
+        velocity: Vec3,
+    ) -> Option<(Posed, Quat)> {
         let models = self.models.as_ref()?;
         let figures = &self.project.figures;
+        let tags = self.tags(runtime, entity);
         let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
         let (instance, controller) = match named {
             Named::Instance(instance) => (Some(instance), self.controller(instance)),
             Named::Controller(controller) => (None, Some(controller)),
         };
         let figure = kepler_project::figure_of(figures, instance, controller, &tags)?;
-        let at = figures.iter().position(|f| std::ptr::eq(f, figure))?;
-        let character = models.characters.get(at)?.clone();
-        let signs: &[&str] = if speed > MOVING_SPEED {
-            &[MOVING_SIGN]
-        } else {
-            &[]
-        };
-        let doing = character.clips.states().of(signs);
-        let animator = self
-            .animators
-            .entry(entity)
-            .or_insert_with(|| Animator::new(doing, tick));
-        let doing = animator.after(doing, &character.model, &character.clips, tick);
-        animator.update(doing, tick);
-        Some(Posed {
-            animator: *animator,
+        let index = figures.iter().position(|f| std::ptr::eq(f, figure))?;
+        let character = models.characters.get(index)?.clone();
+        let tick = runtime.world().tick();
+        let view = kepler_ugas::view(runtime.world(), entity);
+        let puppet = (self.puppets.entry(entity))
+            .or_insert_with(|| Puppet::new(&character, at.rotation, tick));
+        let rotation = puppet.step(&character, figure, view.as_ref(), at, velocity, tick);
+        let [x, y, z] = figure.offset;
+        let posed = Posed {
+            animator: puppet.animator,
             tick,
             scale: figure.scale,
-            offset: Vec3::ZERO,
-            ik: Ik::default(),
+            offset: Vec3::new(x, y, z),
+            ik: puppet.ik.clone(),
             character,
-        })
+        };
+        Some((posed, rotation))
     }
 
     /// Takes in the cues of UGAS since the last call, each heard from its target.
@@ -699,7 +693,7 @@ impl Show for ProjectShow {
     }
 
     fn forget(&mut self) {
-        self.animators.clear();
+        self.puppets.clear();
         self.heard.clear();
         self.events.clear();
     }
@@ -709,15 +703,18 @@ impl Show for ProjectShow {
     }
 
     fn see(&mut self, runtime: &Played) -> Vec<Seen> {
+        self.see_shown(runtime, &BTreeMap::new())
+    }
+
+    fn see_shown(&mut self, runtime: &Played, shown: &BTreeMap<Entity, Place>) -> Vec<Seen> {
         let runtime = runtime.runtime();
         self.listen(runtime);
-        let tick = runtime.world().tick();
         let physics = runtime.world().part::<Physics>(Physics::NAME);
         let focus = self
             .focus()
             .and_then(|instance| Some((runtime.entity(instance)?, instance.to_owned())));
         let mut seen = vec![];
-        // By each body that `seen` draws: its placement and how fast it goes.
+        // By each body that `seen` draws: its placement, and where it goes.
         let mut moving = vec![];
         for body in &self.project.bodies {
             let Some(entity) = runtime.entity(&body.placement) else {
@@ -740,8 +737,10 @@ impl Show for ProjectShow {
                 material: Material::PLAIN,
                 glow: 0.0,
             };
-            let speed = physics.velocity(entity).map_or(0.0, Vec3::length);
-            moving.push((body.placement.clone(), speed));
+            moving.push((
+                body.placement.clone(),
+                physics.velocity(entity).unwrap_or(Vec3::ZERO),
+            ));
             let mut one = Seen::thing(entity, 0, thing);
             one.is_focus = is_focus;
             seen.push(one);
@@ -759,14 +758,15 @@ impl Show for ProjectShow {
             let Some(at) = place(runtime, entity, placement.position, placement.rotation) else {
                 continue;
             };
-            let tags = self.tags(runtime, entity);
             let named = match &placement.instance {
                 Some(instance) => Named::Instance(instance),
                 None => Named::Controller(&placement.controller),
             };
-            let Some(figure) = self.posed(entity, named, &tags, 0.0, tick) else {
+            let posed = self.posed(runtime, entity, named, at, Vec3::ZERO);
+            let Some((figure, rotation)) = posed else {
                 continue;
             };
+            let at = Transform { rotation, ..at };
             let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
             let thing = Thing {
                 shape: kepler_render::Shape::Sphere { radius: MARK },
@@ -800,9 +800,26 @@ impl Show for ProjectShow {
             seen.push(one);
         }
         // `seen` begins with the bodies, in the order of `moving`.
-        for (one, (placement, speed)) in seen.iter_mut().zip(moving) {
-            let tags = self.tags(runtime, one.key.0);
-            one.figure = self.posed(one.key.0, Named::Instance(&placement), &tags, speed, tick);
+        for (one, (placement, velocity)) in seen.iter_mut().zip(moving) {
+            let entity = one.key.0;
+            // Another one that is shown where the server had it goes and turns as it moves there,
+            // and not as the prediction moves it.
+            let elsewhere = shown.get(&entity).filter(|_| !one.is_focus);
+            let (at, velocity) = match elsewhere {
+                Some(place) => {
+                    let at = Transform {
+                        position: place.at,
+                        ..one.thing.at
+                    };
+                    (at, shown_velocity(place.per_tick))
+                }
+                None => (one.thing.at, velocity),
+            };
+            let named = Named::Instance(&placement);
+            if let Some((figure, rotation)) = self.posed(runtime, entity, named, at, velocity) {
+                one.thing.at.rotation = rotation;
+                one.figure = Some(figure);
+            }
         }
         seen
     }
@@ -1584,6 +1601,166 @@ mod tests {
         let floor = of("floor").figure.as_ref().expect("a model draws it");
         assert_eq!(floor.animator.doing(), states.rest());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A copy of [`figured`] drawn by the test model, which has clips, with `figure` and `states` in its
+    /// tables. The region takes some `Speed` and gives `State.Warm`.
+    fn acted(name: &str, figure: &str, states: &str) -> PathBuf {
+        let folder = figured(name);
+        for file in ["thing.glb", "other.glb"] {
+            std::fs::write(folder.join("models").join(file), kepler_anim::TEST_FIGURE).unwrap();
+        }
+        let head = "[[figure]]\ncontroller = \"Thing\"\nmodel = \"models/thing.glb\"\n";
+        std::fs::write(folder.join("figures.toml"), format!("{head}{figure}")).unwrap();
+        let rest = "rest = \"stand\"\n[[state]]\nname = \"stand\"\nclips = [\"idle\"]\n";
+        std::fs::write(folder.join("states.toml"), format!("{rest}{states}")).unwrap();
+        let field = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&field).unwrap();
+        let text = text
+            .replace(
+                "durationPolicy: Infinite\n",
+                "durationPolicy: Infinite\ngrantedTags: [State.Warm]\n",
+            )
+            .replace("      value: 1.0\n", "      value: -0.5\n");
+        let tags = "kind: TagRegistry\ntags:\n  - tag: State.Warm\n    allowMultiple: false\n---\n";
+        std::fs::write(&field, format!("{tags}{text}")).unwrap();
+        folder
+    }
+
+    /// The states of `thing-2` in turn, each with the ticks it took, while it crosses the region.
+    fn turns(folder: &Path) -> Vec<(String, u32)> {
+        let mut show = show_of(folder);
+        let mut runtime = show.start();
+        let pushed = runtime.runtime().entity("thing-2").unwrap();
+        let mut turns: Vec<(String, u32)> = vec![];
+        for _ in 0..70 {
+            runtime.tick().unwrap();
+            let seen = show.see(&runtime);
+            let one = seen.iter().find(|s| s.key.0 == pushed).unwrap();
+            let posed = one.figure.as_ref().unwrap();
+            let name = posed.character.clips.states().name(posed.animator.doing());
+            match turns.last_mut() {
+                Some((last, ticks)) if last == name => *ticks += 1,
+                _ => turns.push((name.to_owned(), 1)),
+            }
+        }
+        turns
+    }
+
+    /// A state can come from a loss of an attribute, for a while, and from a tag, while the entity
+    /// has it or only for a while. Neither needs a sign of the engine.
+    #[test]
+    fn a_state_follows_the_tags_and_attributes_of_the_entity() {
+        let hurt = "[[state]]\nname = \"hurt\"\nclips = [\"hit\"]\n\
+                    when = { loses = \"Speed\", seconds = 0.1 }\n";
+        let warm = "[[state]]\nname = \"warm\"\nclips = [\"cast\"]\n\
+                    when = { tags = [\"State.Warm\"] }\n";
+        let go = "[[state]]\nname = \"go\"\nclips = [\"walk\"]\nwhen = \"moving\"\n";
+        let folder = acted("acted", "", &format!("{hurt}{warm}{go}"));
+        let turns_of = turns(&folder);
+        let names: Vec<_> = turns_of.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["go", "hurt", "warm", "go"], "{turns_of:?}");
+        assert_eq!(turns_of[1].1, 6);
+        let inside = turns_of[1].1 + turns_of[2].1;
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let brief = warm.replace("] }", "], seconds = 0.2 }");
+        let folder = acted("acted-brief", "", &format!("{brief}{go}"));
+        let turns_of = turns(&folder);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(turns_of[1], ("warm".to_owned(), 12));
+        assert!(inside > 12, "{inside}");
+    }
+
+    /// The model stands off the middle of its body, in the space of the model, and faces its way.
+    /// Another one that is shown elsewhere faces the way it is shown to go.
+    #[test]
+    fn a_figure_stands_off_its_body_and_faces_its_way() {
+        let figure = "offset = [0, -0.5, 1]\nturns = \"way\"\n";
+        let folder = acted("offset", figure, "");
+        let mut show = show_of(&folder);
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let pushed = runtime.runtime().entity("thing-2").unwrap();
+        let find = |seen: Vec<Seen>| seen.into_iter().find(|s| s.key.0 == pushed).unwrap();
+        let near = |a: Vec3, b: Vec3| assert!((a - b).length() < 1e-4, "{a:?} {b:?}");
+
+        let one = find(show.see(&runtime));
+        near(one.thing.at.rotation.rotate(Vec3::Z), Vec3::X);
+        let drawn = &one.figure.as_ref().unwrap().figures(one.thing.at, 1.0)[0];
+        near(
+            drawn.at.position - one.thing.at.position,
+            Vec3::new(1.0, -0.5, 0.0),
+        );
+
+        let place = Place {
+            at: Vec3::ZERO,
+            per_tick: Vec3::Z * -0.05,
+        };
+        runtime.tick().unwrap();
+        let one = find(show.see_shown(&runtime, &BTreeMap::from([(pushed, place)])));
+        near(one.thing.at.rotation.rotate(Vec3::Z), -Vec3::Z);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A clip from another file plays as one of the model's own, and a wrong one is named with its
+    /// file and its clip.
+    #[test]
+    fn a_figure_plays_a_clip_from_another_file() {
+        let go = "[[state]]\nname = \"go\"\nclips = [\"wave\"]\nwhen = \"moving\"\n";
+        let extra = "[[figure.extra]]\nclip = \"wave\"\nmodel = \"models/other.glb\"\n";
+        let marks = |text: &str| {
+            let text = text.to_owned();
+            move |folder: &Path| std::fs::write(folder.join("models/marks.json"), &text).unwrap()
+        };
+        let load = |name: &str, figure: &str, change: &dyn Fn(&Path)| {
+            let folder = acted(name, figure, go);
+            change(&folder);
+            let project = kepler_project::load(&folder).unwrap_or_else(|p| panic!("{p:#?}"));
+            let models = Models::load_in(&Disk, &project, &folder);
+            let _ = std::fs::remove_dir_all(&folder);
+            let root = format!("{}/", folder.display());
+            models.map_err(|e| e.replace(&root, ""))
+        };
+        let models = load("extra", extra, &|_| {}).unwrap();
+        let character = &models.characters[0];
+        let clip = character
+            .clips
+            .get(character.clips.states().get("go").unwrap());
+        assert_eq!(character.model.clips[clip.unwrap()].name, "wave");
+
+        let refused = |name: &str, figure: &str, change: &dyn Fn(&Path)| {
+            load(name, figure, change).unwrap_err()
+        };
+        let head = "models/thing.glb: the extra clip";
+        assert_eq!(
+            refused("extra-unplayed", &extra.replace("wave", "wav"), &|_| {}),
+            format!("{head} wav: no state plays it: see clips in the figure map and in the states")
+        );
+        assert_eq!(
+            refused("extra-twice", &extra.replace("wave", "Walk"), &|_| {}),
+            format!("{head} Walk: the model has the clip walk already")
+        );
+        assert_eq!(
+            refused("extra-hips", &format!("{extra}in_place = true\n"), &|_| {}),
+            format!("{head} wave: in_place needs a bone named Hips")
+        );
+        let broken = |folder: &Path| std::fs::write(folder.join("models/other.glb"), "no").unwrap();
+        let said = refused("extra-broken", extra, &broken);
+        assert!(
+            said.starts_with(&format!("{head} wave: models/other.glb: ")),
+            "{said}"
+        );
+        let line = "markers = \"models/marks.json\"\n";
+        let said = refused("extra-marks", &format!("{extra}{line}"), &marks("{"));
+        assert!(
+            said.starts_with(&format!("{head} wave: models/marks.json: ")),
+            "{said}"
+        );
+        let said = refused("own-marks", &format!("{line}{extra}"), &marks("{"));
+        assert!(said.starts_with("models/marks.json: "), "{said}");
+        let nothing = marks("{ \"markers\": [] }");
+        assert!(load("good-marks", &format!("{line}{extra}{line}"), &nothing).is_ok());
     }
 
     /// A copy of [`figured`] where the floor has its own controller, which owns `Look.Marked`,

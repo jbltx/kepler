@@ -195,16 +195,30 @@ impl Character {
     /// # Errors
     /// If the engine can't read `glb` or `markers`, or `glb` has no clip for these bones.
     pub fn with_clip(
-        mut self,
+        self,
         name: &str,
         glb: &[u8],
         markers: Option<&str>,
         in_place: bool,
     ) -> Result<Self, String> {
         let from = Model::from_glb(glb).map_err(|e| e.to_string())?;
+        self.with_clip_of(name, &from, markers, in_place)
+    }
+
+    /// As [`Character::with_clip`], for a file that is read already, such as a `.gltf` file.
+    ///
+    /// # Errors
+    /// If the engine can't read `markers`, or `from` has no clip for these bones.
+    pub fn with_clip_of(
+        mut self,
+        name: &str,
+        from: &Model,
+        markers: Option<&str>,
+        in_place: bool,
+    ) -> Result<Self, String> {
         let clip = self
             .model
-            .add_clip(&from, 0, name)
+            .add_clip(from, 0, name)
             .map_err(|e| e.to_string())?;
         if in_place {
             self.model.hold_in_place(clip, HIPS);
@@ -270,7 +284,7 @@ fn start_at_first_key(model: &mut Model, clip: usize) {
 const SEAM: f32 = 0.15;
 
 /// The root bone of a humanoid skeleton, as Unity names it.
-const HIPS: &str = "Hips";
+pub const HIPS: &str = "Hips";
 
 // `MARKERS`, which `build.rs` writes. A marker file is beside the model file that it marks:
 // `hero.glb` has `hero.glb.markers.json`.
@@ -412,7 +426,7 @@ pub struct Posed {
     pub tick: u64,
     /// Metres for each unit of the model.
     pub scale: f32,
-    /// From the place of the [`Seen`] to that of the model.
+    /// From the place of the [`Seen`] to that of the model, in metres, turned as the [`Seen`] is.
     ///
     /// [`Seen`]: crate::show::Seen
     pub offset: Vec3,
@@ -424,7 +438,7 @@ impl Posed {
     /// Its parts, `part` of the way from the tick before to this one, as the rest of the picture.
     pub fn figures(&self, at: Transform, part: f32) -> Vec<Figure> {
         let at = Transform {
-            position: at.position + self.offset,
+            position: at.position + at.rotation.rotate(self.offset),
             ..at
         };
         let c = &self.character;
