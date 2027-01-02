@@ -350,10 +350,6 @@ impl Cook {
     /// Builds what Clippy checked, in a workspace that is the same on every machine.
     fn build(&self, package: &check::Package, checked: &check::Checked) -> Result<Vec<u8>, Error> {
         let folder = fs::canonicalize(self.target_dir.join("kepler-cook"))?.join("stage");
-        // Nothing may stay from another script.
-        if folder.exists() {
-            fs::remove_dir_all(&folder)?;
-        }
         let sdk = fs::canonicalize(SDK)?;
         let engine = sdk.ancestors().nth(2).unwrap_or(&sdk);
         stage::write(&folder, engine, package, checked)?;
