@@ -30,3 +30,10 @@ kepler-replay = { workspace = true }
 kepler-runtime = { path = "../../crates/sim/runtime" }
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-ugas = { workspace = true }
+# `tests/soak.rs`: the rounds over the net. It includes the soak gate's file for its counting
+# allocator, and that file plays the test game.
+kepler-client = { workspace = true }
+kepler-netsim = { workspace = true }
+kepler-server = { workspace = true }
+kepler-testgame = { workspace = true }
+serde_json = { workspace = true }

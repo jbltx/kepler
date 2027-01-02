@@ -1879,15 +1879,20 @@ dependencies = [
  "kepler-block-reach",
  "kepler-block-rounds",
  "kepler-block-walk",
+ "kepler-client",
  "kepler-cook",
  "kepler-ecs",
  "kepler-math",
+ "kepler-netsim",
  "kepler-physics",
  "kepler-project",
  "kepler-replay",
  "kepler-runtime",
  "kepler-script",
+ "kepler-server",
+ "kepler-testgame",
  "kepler-ugas",
+ "serde_json",
 ]
 
 [[package]]

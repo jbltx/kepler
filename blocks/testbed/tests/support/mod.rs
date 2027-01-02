@@ -84,7 +84,14 @@ pub fn workspace(root: &Path) {
 
 /// The testbed with each block's code native, but `block`'s from `script`.
 pub fn start_with(block: &str, script: Script, test: &str) -> Runtime {
-    let mut scripts = BTreeMap::from([
+    let mut scripts = natives();
+    scripts.insert(block.to_string(), (script, 1));
+    Runtime::new(&project(test), scripts, SEED).unwrap()
+}
+
+/// The script of each block, as native code.
+pub fn natives() -> BTreeMap<String, (Script, u64)> {
+    BTreeMap::from([
         ("chase", kepler_block_chase::SCRIPT),
         ("minds", kepler_block_minds::SCRIPT),
         ("perception", kepler_block_perception::SCRIPT),
@@ -94,9 +101,7 @@ pub fn start_with(block: &str, script: Script, test: &str) -> Runtime {
     ])
     .into_iter()
     .map(|(name, code)| (name.to_string(), (Script::native(code).unwrap(), 1)))
-    .collect::<BTreeMap<_, _>>();
-    scripts.insert(block.to_string(), (script, 1));
-    Runtime::new(&project(test), scripts, SEED).unwrap()
+    .collect()
 }
 
 /// The testbed with each block's code native.
