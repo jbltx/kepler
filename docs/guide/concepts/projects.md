@@ -156,6 +156,7 @@ A role says who may send which actions, and which entities they control. Nothing
 | `sets` | `InputActionSet` names: their actions may be sent |
 | `actions` | `InputAction` names that may be sent too |
 | `controls` | Placement instances of a scene, or controllers for every entity that has one |
+| `camera` | The name of the [camera](#camera-rigs) that a seat of the role looks through. The first camera if left out |
 
 The order of the file is the order of the roles: a join gives a newcomer the first one that still has a seat and takes them. Someone with no role watches. A role with no actions only watches too, such as `watcher` above.
 
@@ -361,7 +362,7 @@ Planted feet are held where they touch the ground, in any state. Nothing of this
 | `own/<ability>/short` | None of these, but the entity can't pay its cost, at the level of any grant |
 | `own/<ability>/ready` | None of these: it can start |
 
-The own entity is the first placement of the scenes that the role of the person's seat `controls`. Without a server, that is the first role. Exactly one of the five flags of an ability holds for an entity that has it. With several grants of it, one that runs makes it `active`, and one that the entity can pay for makes it `ready`.
+The own entity is the one of the person's seat. Of the entities that the seat's role `controls`, in the order of the scenes, each seat has its own: the player with the smallest number who holds the role has the first, the next one the second, and so on. Who comes after the last has the first again. Without a server, the person has the first seat of the first role. Where no ability is bound to an input, the seats of a role share its first entity. Exactly one of the five flags of an ability holds for an entity that has it. With several grants of it, one that runs makes it `active`, and one that the entity can pay for makes it `ready`.
 
 Someone who watches, or whose role controls nothing, has no own entity: each `own` flag is off, and each `own` number shows as `-`. In a screen of a [mark](#marks), the own entity is the one that the mark goes with. Put `"when": "own"` on a box to hide it from who has none. An attribute or ability that the own entity lacks shows the same way.
 
@@ -375,7 +376,7 @@ Someone who watches, or whose role controls nothing, has no own entity: each `ow
 
 ## Camera rigs
 
-`presentation.cameras` names a TOML file of cameras. The engine has no camera mode: a view from behind, from above or from the eyes is a rig that a project writes. A control changes one value of the camera while an input action moves; whoever binds keys or sticks to the action does so in the input documents. Like the figure map, the loader checks the rigs, but the player doesn't use them yet.
+`presentation.cameras` names a TOML file of cameras. The engine has no camera mode: a view from behind, from above or from the eyes is a rig that a project writes. A control changes one value of the camera while an input action moves; whoever binds keys or sticks to the action does so in the input documents. Like the figure map, the loader checks the rigs. The player shows the camera that the role of the person's seat names, or the first camera. Who only watches sees the first camera.
 
 ```toml
 [[camera]]
@@ -400,7 +401,7 @@ min = 0.5                         # the value stays between min and max; each ca
 max = 2
 ```
 
-Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`. `turns` says how much of the turn of what it follows the camera's offset and facing take: `all` of it, only the `heading`, its turn about the up axis, so that the camera stays level behind a body that rolls, or `none`. Only a camera with `follow` can have `heading` or `none`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
+Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`, or `"own"`: the [own entity](#screens) of the seat that looks through the camera. So two seats of one role each follow their own entity with one camera. For who watches, a camera that follows `"own"` follows what the first role controls. `turns` says how much of the turn of what it follows the camera's offset and facing take: `all` of it, only the `heading`, its turn about the up axis, so that the camera stays level behind a body that rolls, or `none`. Only a camera with `follow` can have `heading` or `none`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
 
 ## A block's own tables
 
@@ -420,6 +421,7 @@ Each problem is one line: the file, the field, and what is wrong.
 
 ```text
 project.toml: roles[0].sets[0]: no InputActionSet is named Flying
+project.toml: roles[0].camera: no camera is named behind: name one of presentation.cameras or of a block's cameras.toml, or leave it out for the first
 project.toml: tick: motion/Stop is missing: each system must have its place
 project.toml: starts[0].placement: no placement instance of Field is named mover-2
 project.toml: starts[0].components.motion_pace[0]: must be a finite number, for mover-1 of Field

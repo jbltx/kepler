@@ -7,3 +7,11 @@ follow = "player-1"
 position = [0, 11, 14]
 rotation = [180, -35, 0]
 turns = "none"
+
+# The same view behind the goblin of a goblin-mind's seat: each of the two follows its own.
+[[camera]]
+name = "goblin"
+follow = "own"
+position = [0, 11, 14]
+rotation = [180, -35, 0]
+turns = "none"

@@ -87,12 +87,14 @@ sets = ["Heroing"]
 controls = ["player-1"]
 
 # The next two may decide for a goblin each: players 1 and 2 of mind_driver below. A goblin without
-# one goes on by itself.
+# one goes on by itself. Each sees its own goblin: the first who holds the role goblin-1, the next
+# goblin-2. Who only watches sees the hero, through the first camera.
 [[roles]]
 name = "goblin-mind"
 seats = 2
 sets = ["Minding"]
 controls = ["Goblin"]
+camera = "goblin"
 
 [[roles]]
 name = "watcher"

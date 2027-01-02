@@ -262,6 +262,19 @@ fn the_look_and_the_roles_are_those_of_the_project() {
     // A disc under each side, and a screen over it.
     assert_eq!(project.marks.len(), 4);
     assert_eq!(project.cameras[0].follow.as_deref(), Some("player-1"));
+    assert_eq!(project.roles[1].camera.as_deref(), Some("goblin"));
+    assert!(project.cameras[1].follows_own());
+}
+
+/// Each goblin-mind sees the goblin that its player drives: players 1 and 2 of mind_driver.
+#[test]
+fn each_goblin_mind_sees_its_own_goblin() {
+    let mut runtime = native();
+    assert!(runtime.seat(1, Some("goblin-mind")));
+    assert!(runtime.seat(2, Some("goblin-mind")));
+    assert_eq!(runtime.seat_entity(0), runtime.entity("player-1"));
+    assert_eq!(runtime.seat_entity(1), runtime.entity("goblin-1"));
+    assert_eq!(runtime.seat_entity(2), runtime.entity("goblin-2"));
 }
 
 /// A sound whose file isn't there plays a placeholder and no error, so this looks for each.
