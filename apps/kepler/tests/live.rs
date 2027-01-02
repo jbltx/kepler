@@ -1,26 +1,29 @@
-//! `kepler play arena --hub`: a page plays the hero over a WebSocket, and a player session drives a
-//! goblin through the hub, both in real time. The replay then plays without either and gives the
-//! hashes of the run that the page saw, through the new round that the page starts.
-//! `apps/kepler/tests/live/` runs the same over a bad network, with a real browser.
+//! `kepler play <project> --hub`: a page plays one role of a project over a WebSocket, and a player
+//! session drives another through the hub, both in real time. The replay then plays without either
+//! and gives the hashes of the run that the page saw. `apps/kepler/tests/live/` runs the same over a
+//! bad network.
 
 mod support;
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use kepler_arena::{Arena, DEADLINE, DOCUMENTS, Input, Setup};
+use kepler_cook::{Cook, Store};
 use kepler_replay::{
     Game, Replay,
     live::{Start, Step},
     play,
 };
+use kepler_runtime::{Actions, Runtime};
+use kepler_script::{Engine, Script};
 use serde_json::{Value, json};
 use support::{Agent, Project};
 use tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
@@ -36,23 +39,66 @@ fn status(port: u16, head: &str) -> String {
     answer.lines().next().unwrap_or_default().to_owned()
 }
 
-/// What the page saw: the tick and hash at the end, how many steps had its inputs, and the tick of
-/// its new round.
-struct Seen {
-    tick: u64,
-    hash: u64,
-    with_mine: usize,
-    restart: u64,
+/// How long the actions of a session hold, as the host says.
+const HOLD: u64 = 120;
+
+/// The neutral project of the runtime's tests, with its block cooked. Its system moves an offset by
+/// what each player pushes, so every input changes the state. Here the role `helper` pushes too.
+fn write_project(root: &Path) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project");
+    copy(&from, root);
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("live-cook");
+    let cook = Cook::new(tmp.join("build"), Store::new(tmp.join("store")));
+    let cooked = cook
+        .cook(&from.join("blocks/drift/systems/drift/Cargo.toml"))
+        .unwrap();
+    fs::copy(&cooked.path, root.join("blocks/drift/drift.wasm")).unwrap();
+    let file = root.join("project.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(r#"actions = ["Pull"]"#));
+    let text = text.replace(r#"actions = ["Pull"]"#, r#"actions = ["Push"]"#);
+    fs::write(&file, text).unwrap();
 }
 
-/// When the page starts a new round, after its start. The session is done with its first round
-/// by then, and acts in the new one.
-const RESTART: u64 = 400;
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
 
-/// Plays the hero as the page does: it follows the host's steps on a game of its own, checks each
-/// hash, and sends keys. Says the tick of its new round as soon as it sees it. Ends when the host
-/// closes the run.
-fn page(port: u16, restarted: &mpsc::Sender<u64>) -> Seen {
+/// The project in `root` at tick 0, as the host and the page start it.
+fn start(root: &Path) -> Runtime {
+    let project = kepler_project::load(root).unwrap();
+    let code = fs::read(root.join("blocks/drift/drift.wasm")).unwrap();
+    let script = Script::wasm(&Engine::new(), &code).unwrap();
+    let hash = xxhash_rust::xxh3::xxh3_64(&code);
+    let scripts = BTreeMap::from([("drift".to_owned(), (script, hash))]);
+    Runtime::new(&project, scripts, 7).unwrap()
+}
+
+fn push(player: u32, value: f64) -> Actions {
+    let values = BTreeMap::from([("Push".to_owned(), value)]);
+    Actions { player, values }
+}
+
+/// What the page saw: its player, the tick and hash at the end, and how many steps had its push.
+struct Seen {
+    player: u32,
+    tick: u64,
+    hash: u64,
+    pushed: usize,
+}
+
+/// Plays as the page does: it asks for a seat, follows the host's steps on a game of its own, checks
+/// each hash, and sends its actions when they change. Ends when the host closes the run.
+fn page(port: u16, mut game: Runtime) -> Seen {
     let mut request = format!("ws://127.0.0.1:{port}/live")
         .into_client_request()
         .unwrap();
@@ -60,71 +106,61 @@ fn page(port: u16, restarted: &mpsc::Sender<u64>) -> Seen {
     request.headers_mut().insert("Origin", origin);
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let (mut socket, _) = tungstenite::client(request, stream).unwrap();
+    socket.send(Message::text("take person")).unwrap();
 
-    let Message::Text(start) = socket.read().unwrap() else {
-        panic!("no start");
-    };
-    let start: Start = serde_json::from_str(&start).unwrap();
-    let Message::Binary(bytes) = socket.read().unwrap() else {
-        panic!("no state");
-    };
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-    let mut arena = Arena::new(&setup, 7);
-    arena.world_mut().load(&bytes).unwrap();
-    assert_eq!(
-        (arena.world().tick(), arena.world().hash().unwrap()),
-        (start.start, start.hash)
-    );
-    let mut with_mine = 0;
-    let mut sent = 0;
-    let mut restart = None;
+    let (mut seat, mut start) = (None, None);
+    let (mut pushed, mut sent) = (0, 0);
     loop {
         let text = match socket.read() {
             Ok(Message::Text(text)) => text,
+            Ok(Message::Binary(bytes)) => {
+                game.world_mut().load(&bytes).unwrap();
+                let start: &Start = start.as_ref().unwrap();
+                let (tick, hash) = (game.world().tick(), game.world().hash().unwrap());
+                assert_eq!((tick, hash), (start.start, start.hash));
+                continue;
+            }
             Ok(Message::Close(_)) | Err(_) => break,
             Ok(_) => continue,
         };
-        let step: Step<Input> = serde_json::from_str(&text).unwrap();
-        assert_eq!(step.tick, arena.world().tick());
-        let mine = step.inputs.iter();
-        with_mine += usize::from(mine.clone().any(|i| !matches!(i, Input::Decide { .. })));
-        for input in &step.inputs {
-            arena.input(input).unwrap();
-            if *input == Input::Restart {
-                restart = Some(step.tick);
-                restarted.send(step.tick).unwrap();
-            }
+        // Before the state or after it.
+        if let Some(given) = text.strip_prefix("seat ") {
+            let (player, role) = given.split_once(' ').unwrap();
+            assert_eq!(role, "pilot");
+            seat = Some(player.parse::<u32>().unwrap());
+            continue;
         }
-        arena.tick().unwrap();
-        assert_eq!(
-            arena.world().hash().unwrap(),
-            step.hash,
-            "tick {}",
-            step.tick
-        );
-        // Walks forward, then right, then stands and casts.
-        let keys = match step.tick - start.start {
-            10 => Some(json!([{ "Move": [0.0, 1.0] }])),
-            70 => Some(json!([{ "Move": [1.0, 0.0] }])),
-            130 => Some(json!([{ "Move": [0.0, 0.0] }, { "Press": "Fire" }])),
-            // Nobody may drive a goblin from the page.
-            150 => Some(json!([{ "Decide": { "character": "goblin-1", "decision": "stand" } }])),
-            // Enter, and on in the new round.
-            RESTART => Some(json!(["Restart"])),
-            410 => Some(json!([{ "Move": [0.0, 1.0] }])),
-            _ => None,
+        let Some(start) = &start else {
+            start = Some(serde_json::from_str(&text).unwrap());
+            continue;
         };
-        if let Some(keys) = keys {
-            socket.send(Message::text(keys.to_string())).unwrap();
-            sent += 1;
+        let player = seat.expect("a seat before the first step");
+        let step: Step<Actions> = serde_json::from_str(&text).unwrap();
+        assert_eq!(step.tick, game.world().tick());
+        pushed += usize::from(step.inputs.contains(&push(player, 1.0)));
+        for input in &step.inputs {
+            game.input(input).unwrap();
         }
+        game.tick().unwrap();
+        let hash = game.world().hash().unwrap();
+        assert_eq!(hash, step.hash, "tick {}", step.tick);
+        let inputs = match step.tick - start.start {
+            10 => vec![push(player, 1.0)],
+            // Nobody may send for another player.
+            20 => vec![push(player + 1, 5.0)],
+            70 => vec![push(player, 0.0)],
+            _ => continue,
+        };
+        let inputs = serde_json::to_string(&inputs).unwrap();
+        socket.send(Message::text(inputs)).unwrap();
+        sent += 1;
     }
-    assert_eq!(sent, 6, "the run ended too early");
+    assert_eq!(sent, 3, "the run ended too early");
     Seen {
-        tick: arena.world().tick(),
-        hash: arena.world().hash().unwrap(),
-        with_mine,
-        restart: restart.expect("the host took the restart"),
+        player: seat.unwrap(),
+        tick: game.world().tick(),
+        hash: game.world().hash().unwrap(),
+        pushed,
     }
 }
 
@@ -134,7 +170,7 @@ fn call(claude: &Agent, request: &Value) -> Value {
     answer["reply"].clone()
 }
 
-/// Senses until the goblin's sight is from this tick or later.
+/// Senses until the sight is from this tick or later.
 fn sense_from(claude: &Agent, tick: u64) -> Value {
     loop {
         let sensed = call(claude, &json!({ "type": "sense" }));
@@ -149,15 +185,18 @@ fn sense_from(claude: &Agent, tick: u64) -> Value {
 #[test]
 fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     let project = Project::new(&[]);
+    write_project(&project.root);
     let member = json!({ "agent": "claude", "roles": ["player"], "writes": [] });
     project.write(".kepler/hub.json", &json!({ "members": [member] }));
     let page_folder = project.root.join("page");
     fs::create_dir_all(&page_folder).unwrap();
-    fs::write(page_folder.join("index.html"), "<p>arena</p>").unwrap();
+    fs::write(page_folder.join("index.html"), "<p>page</p>").unwrap();
     let out = project.root.join("live.replay");
 
     let mut host = Command::new(env!("CARGO_BIN_EXE_kepler"))
-        .args(["play", "arena", "--hub", "--port", "0", "--ticks"])
+        .arg("play")
+        .arg(&project.root)
+        .args(["--hub", "--port", "0", "--ticks"])
         .arg(TICKS.to_string())
         .arg("--page")
         .arg(&page_folder)
@@ -174,7 +213,7 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     said.read_line(&mut line).unwrap();
     let address = line
         .trim()
-        .strip_prefix("arena runs live on http://")
+        .strip_prefix("drift-field runs live on http://")
         .unwrap();
     let address = address.strip_suffix("/?live").unwrap();
     let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
@@ -199,51 +238,39 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     assert!(get("/live", &me, &elsewhere).contains("403"));
 
     let started = Instant::now();
-    let (restarted, restart) = mpsc::channel();
-    let seen = thread::spawn(move || page(port, &restarted));
+    let game = start(&project.root);
+    let seen = thread::spawn(move || page(port, game));
 
     let claude = Agent {
         project: &project,
         name: "claude",
     };
-    claude.ok(&[
-        "open",
-        "--role",
-        "player",
-        "play goblin-1 and catch the hero",
-    ]);
-    let drive = json!({ "type": "drive", "game": "arena", "character": "goblin-1" });
-    assert_eq!(call(&claude, &drive)["deadline"], DEADLINE);
-    let hero = json!({ "type": "drive", "game": "arena", "character": "player-1" });
-    let (code, _) = claude.send("call", &hero);
-    assert_ne!(code, 0, "the page plays the hero");
+    claude.ok(&["open", "--role", "player", "play the helper"]);
+    let drive = |role: &str| json!({ "type": "drive", "game": "drift-field", "character": role });
+    let (code, _) = claude.send("call", &drive("nobody"));
+    assert_ne!(code, 0, "the project has no such role");
+    assert_eq!(call(&claude, &drive("helper"))["deadline"], HOLD);
 
     let mut acted = vec![];
-    for way in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]] {
-        let act = json!({ "type": "act", "action": { "walk": way } });
+    for value in [0.5, 0.25] {
+        let act = json!({ "type": "act", "action": { "Push": value } });
         acted.push(call(&claude, &act)["tick"].as_u64().unwrap());
     }
     let last = *acted.last().unwrap();
     // Nobody answers for longer than the deadline, as a model that thinks long.
-    let sensed = sense_from(&claude, last + DEADLINE + 5);
-    assert_eq!(sensed["sight"]["decision"], Value::Null, "{sensed}");
+    let sensed = sense_from(&claude, last + HOLD + 5);
+    assert_eq!(sensed["sight"]["role"], "helper", "{sensed}");
+    assert_eq!(sensed["sight"]["actions"], json!(["Push"]), "{sensed}");
+    assert_eq!(sensed["sight"]["held"], Value::Null, "{sensed}");
     assert_eq!(sensed["sight"]["until"], Value::Null, "{sensed}");
-    // A late decision counts from its own tick.
-    let late = json!({ "type": "act", "action": "stand" });
+    // A late one counts from its own tick.
+    let late = json!({ "type": "act", "action": { "Push": 2 } });
     let tick = call(&claude, &late)["tick"].as_u64().unwrap();
-    assert!(tick > last + DEADLINE);
+    assert!(tick > last + HOLD);
     acted.push(tick);
     let sensed = sense_from(&claude, tick + 1);
-    assert_eq!(sensed["sight"]["decision"], "stand", "{sensed}");
-    // The page starts a new round. The session still drives the goblin, without asking again.
-    // The page counts from its own start, so the session waits for the tick it saw.
-    let Ok(restart) = restart.recv() else {
-        seen.join().unwrap();
-        panic!("the page saw no restart");
-    };
-    sense_from(&claude, restart + 1);
-    let act = json!({ "type": "act", "action": { "walk": [0.0, 1.0] } });
-    acted.push(call(&claude, &act)["tick"].as_u64().unwrap());
+    assert_eq!(sensed["sight"]["held"], json!({ "Push": 2.0 }), "{sensed}");
+    assert_eq!(sensed["sight"]["until"], tick + HOLD, "{sensed}");
     claude.ok(&["close"]);
 
     let seen = seen.join().unwrap();
@@ -253,62 +280,47 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     said.read_to_string(&mut rest).unwrap();
     // In real time: 480 ticks are 8 seconds.
     assert!(started.elapsed() >= Duration::from_secs(7), "{rest}");
-    assert_eq!(seen.with_mine, 5, "the page's keys, but not its decision");
-    assert_eq!(seen.restart, restart);
-    assert!(*acted.last().unwrap() > seen.restart, "{acted:?}");
+    assert!(seen.pushed >= 50, "{} ticks", seen.pushed);
 
     // The file plays without host, page or session, and gives the hashes of the run that the page
     // saw.
-    let replay = Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-    replay.fits(&setup.header(7)).unwrap();
-    let fresh = || Arena::new(&setup, 7);
+    let replay = Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+    let fresh = || start(&project.root);
+    replay.fits(&fresh().header()).unwrap();
     let again = play(&replay, fresh(), fresh).unwrap();
     assert_eq!(again.world().tick(), seen.tick);
     assert_eq!(again.world().hash().unwrap(), seen.hash);
     assert_eq!(*replay.hashes.last().unwrap(), seen.hash);
     assert_eq!(replay.hashes.len() as u64, TICKS + 1);
     assert!(rest.contains(&format!("{:016x}", seen.hash)), "{rest}");
-    let decided: Vec<u64> = replay
+    // The journal has what the session pushed from the tick that it heard.
+    let helper = replay
         .inputs
         .iter()
-        .filter(|timed| matches!(timed.input, Input::Decide { .. }))
-        .map(|timed| timed.tick)
-        .collect();
-    assert_eq!(decided, acted);
-    let restarts = replay.inputs.iter().filter(|t| t.input == Input::Restart);
-    let restarts: Vec<u64> = restarts.map(|timed| timed.tick).collect();
-    assert_eq!(restarts, [seen.restart]);
+        .filter(|t| t.input.player != seen.player);
+    let mut pushes: Vec<(u64, f64)> = vec![];
+    for timed in helper {
+        let value = timed.input.values.get("Push").copied().unwrap_or(0.0);
+        if pushes.last().is_none_or(|(_, last)| *last != value) {
+            pushes.push((timed.tick, value));
+        }
+    }
+    let want = [
+        (acted[0], 0.5),
+        (acted[1], 0.25),
+        (acted[1] + HOLD, 0.0),
+        (acted[2], 2.0),
+    ];
+    assert_eq!(pushes[..want.len()], want);
 
     let checked = Command::new(env!("CARGO_BIN_EXE_kepler"))
         .args(["replay", "check"])
         .arg(&out)
+        .arg("--project")
+        .arg(&project.root)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&checked.stdout);
     assert!(checked.status.success(), "{text}");
     assert!(text.contains(&format!("{:016x}", seen.hash)), "{text}");
-    // The run has its own content and inputs: nobody gives others.
-    let out = out.to_str().unwrap();
-    let steps = project.root.join("steps.json");
-    fs::write(&steps, "[]").unwrap();
-    let steps = steps.to_str().unwrap();
-    for (args, why) in [
-        (
-            vec!["replay", "check", out, "--project", "."],
-            "takes no content, and not --project",
-        ),
-        (
-            vec!["replay", "branch", out, "@1", "--steps", steps],
-            "leave out --steps",
-        ),
-    ] {
-        let refused = Command::new(env!("CARGO_BIN_EXE_kepler"))
-            .args(&args)
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&refused.stderr);
-        assert!(!refused.status.success(), "{args:?}: {said}");
-        assert!(said.contains(why), "{args:?}: {said}");
-    }
 }

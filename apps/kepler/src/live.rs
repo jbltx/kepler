@@ -1,17 +1,22 @@
-//! `kepler play arena --hub`: runs arena in real time, hosts the hub with arena as its stage, and
-//! serves the web player that plays the hero.
+//! `kepler play <project> --hub`: runs a project in real time, hosts the hub with the project as its
+//! stage, and serves the web player to the people who play.
 //!
-//! The host owns the run. Each input goes into the journal at the tick when it comes: those of the
-//! page for the hero, and the decisions of player sessions for the goblins. A page gets the state
-//! once and then each tick with its inputs and hash, see [`kepler_replay::live`]. At the end the
-//! journal is a replay that plays without host, page or session.
+//! The host owns the run. People and player sessions take seats of the project's roles and send the
+//! actions of their role, as with `kepler serve-game <project>`. An action keeps its value until its
+//! player sends another, as a key stays down. A session's holds for [`HOLD`] ticks at most, so that
+//! a model that thinks long lets go.
+//!
+//! A page asks for a seat with `take person`, and the host answers `seat 0 pilot` or `watch`, see
+//! `serve/project.rs`. It gets the state once and then each tick with its inputs and hash, see
+//! [`kepler_replay::live`], and sends its actions as a list of the runtime's [`Actions`]. At the end
+//! the journal is a replay that plays without host, page or session.
 //!
 //! **Who gets in.** The page and its WebSocket are on one port, on 127.0.0.1 unless `--bind` says
 //! otherwise. A request must name this host, so that a web page under another name can't reach it
 //! through the browser. A WebSocket must come from a page of this host: browsers send its `Origin`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, ErrorKind, Read, Write},
     mem,
@@ -26,8 +31,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kepler_arena::{Arena, DEADLINE, DOCUMENTS, Decision, Input, NotTaken, Setup};
 use kepler_hub::{Found, Limits, Others, Server, Stage};
+use kepler_project::Project;
 use kepler_protocol::{
     GameId,
     hub::{Code, Refusal},
@@ -36,7 +41,8 @@ use kepler_replay::{
     Game, Recorder,
     live::{Start, Step},
 };
-use serde_json::Value;
+use kepler_runtime::{Actions, Input, Seats, Taker};
+use serde_json::{Value, json};
 use tungstenite::{
     Message, WebSocket,
     handshake::derive_accept_key,
@@ -45,9 +51,11 @@ use tungstenite::{
 
 use crate::{
     audit,
-    hub::find_project,
+    games::Start as _,
     play::{DONE, EVERY, FAILED, Failure, may_replace, write},
     player,
+    project::{self, Folder, Run},
+    serve::project::{SEAT, TAKE, WATCH},
 };
 
 /// Every live run starts the same.
@@ -56,6 +64,8 @@ pub const SEED: u64 = 7;
 pub const PORT: u16 = 8114;
 /// The path of the WebSocket.
 const PATH: &str = "/live";
+/// How many ticks the actions of a session hold: two seconds.
+const HOLD: u64 = 120;
 /// A tick, in nanoseconds times 60. It is no whole number of nanoseconds.
 const SECOND: u64 = 1_000_000_000;
 /// Behind by more than this, the host doesn't catch up. The machine slept, or somebody stopped it.
@@ -78,7 +88,7 @@ const CLOSE: Duration = Duration::from_secs(10);
 const GOODBYE: Duration = Duration::from_secs(12);
 
 pub struct Options {
-    pub project: Option<PathBuf>,
+    pub project: PathBuf,
     pub bind: IpAddr,
     pub port: u16,
     /// The built page: `node apps/player/web/run.mjs build` writes it.
@@ -92,12 +102,12 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            project: None,
+            project: PathBuf::new(),
             bind: Ipv4Addr::LOCALHOST.into(),
             port: PORT,
             page: None,
             ticks: None,
-            out: PathBuf::from("arena-live.replay"),
+            out: PathBuf::from("live.replay"),
             others: None,
             shared_address: false,
         }
@@ -115,25 +125,49 @@ fn refusal(code: Code, message: &str) -> Refusal {
     }
 }
 
-/// What a session hears when the game doesn't take its input.
-pub fn refusal_of(refused: &NotTaken) -> Refusal {
-    match refused {
-        NotTaken::Undriven(_) => refusal(Code::NotAllowed, "nobody can decide for that one"),
-        NotTaken::Unseen { .. } => refusal(Code::BadRequest, "it doesn't see that one"),
-        NotTaken::Down(_) => refusal(Code::BadRequest, "that one is down"),
-        NotTaken::Walk(_) => refusal(Code::BadRequest, "walk takes two numbers from -1 to 1"),
-        NotTaken::Action(_) => refusal(Code::BadRequest, "no ability has that input"),
-        NotTaken::Words(_) => refusal(Code::BadRequest, &refused.to_string()),
+type Values = BTreeMap<String, f64>;
+
+/// What a player sends, tick after tick.
+#[derive(Default)]
+struct Held {
+    values: Values,
+    /// Came before a tick ran with [`values`](Self::values). They wait for the tick after it, or a
+    /// press and its release that the network brings together would do nothing.
+    next: Option<Values>,
+    /// Whether no tick ran with `values` yet.
+    is_new: bool,
+    /// From this tick on, the player sends nothing any more.
+    until: Option<u64>,
+}
+
+impl Held {
+    /// Holds these from `tick` on, or from the one after it. Returns which.
+    fn set(&mut self, values: Values, tick: u64) -> u64 {
+        if self.is_new {
+            self.next = Some(values);
+            return tick + 1;
+        }
+        self.values = values;
+        self.is_new = true;
+        tick
+    }
+
+    /// The values that the newest input gave.
+    fn newest(&self) -> &Values {
+        self.next.as_ref().unwrap_or(&self.values)
     }
 }
 
-/// The run, and who hears of it.
+/// The run, who plays and who hears of it.
 struct Live {
-    game: GameId,
+    project: Project,
     /// `None` once the run ended.
-    recorder: Option<Recorder<Arena>>,
-    /// The inputs of the tick that comes next, in the order in which they came.
-    inputs: Vec<Input>,
+    recorder: Option<Recorder<Run>>,
+    seats: Seats,
+    /// The player of each role that a session drove. The hub says which session drives it now.
+    agents: BTreeMap<String, u32>,
+    /// By player.
+    held: BTreeMap<u32, Held>,
     pages: Vec<SyncSender<Message>>,
     /// They get the state after the next tick, before its inputs.
     joining: Vec<SyncSender<Message>>,
@@ -147,65 +181,98 @@ fn lock(live: &Mutex<Live>) -> MutexGuard<'_, Live> {
 }
 
 impl Live {
-    fn new(setup: &Arc<Setup>) -> Self {
-        Self {
-            game: GameId(Arena::NAME.into()),
-            recorder: Some(Recorder::new(
-                Arena::new(setup, SEED),
-                setup.header(SEED),
-                EVERY,
-            )),
-            inputs: vec![],
+    fn new(folder: &Folder) -> Result<Self, Failure> {
+        let (game, header) = (folder.start(SEED)?, folder.header(SEED)?);
+        let project = folder.project().clone();
+        Ok(Self {
+            recorder: Some(Recorder::new(game, header, EVERY)),
+            seats: Seats::new(&project),
+            project,
+            agents: BTreeMap::new(),
+            held: BTreeMap::new(),
             pages: vec![],
             joining: vec![],
-        }
+        })
     }
 
-    fn recorder(&mut self) -> Result<&mut Recorder<Arena>, Refusal> {
+    /// The next tick, and the run.
+    fn run(&self) -> Result<(u64, &Run), Refusal> {
         let ended = || refusal(Code::NotFound, "the run ended");
-        self.recorder.as_mut().ok_or_else(ended)
+        let recorder = self.recorder.as_ref().ok_or_else(ended)?;
+        Ok((recorder.tick(), recorder.game()))
     }
 
-    fn arena(&mut self, game: &GameId, character: &str) -> Result<&Arena, Refusal> {
-        let is_mine = *game == self.game;
-        let arena = self.recorder()?.game();
-        let found = arena.actors().find(|actor| actor.name == Some(character));
-        match found {
-            Some(_) if is_mine => Ok(arena),
-            _ => Err(refusal(Code::NotFound, "no such game or character")),
+    /// The player of a role that a session drives.
+    fn agent(&self, game: &GameId, role: &str) -> Result<u32, Refusal> {
+        let player = self
+            .agents
+            .get(role)
+            .filter(|_| game.0 == self.project.name);
+        player.copied().ok_or_else(unknown)
+    }
+
+    /// The first role that takes a person. `None` for one who watches.
+    fn take_seat(&mut self) -> Option<(u32, String)> {
+        let (player, role) = self.seats.join(Taker::Person);
+        let Some(role) = role.map(str::to_owned) else {
+            self.seats.leave(player);
+            return None;
+        };
+        Some((player, role))
+    }
+
+    /// Nobody is at the keys any more: the next tick lets go of them, in the journal too.
+    fn leave(&mut self, player: u32) {
+        self.seats.leave(player);
+        if let Ok((tick, _)) = self.run()
+            && let Some(held) = self.held.get_mut(&player)
+        {
+            held.set(Values::new(), tick);
         }
     }
 
-    /// Into the journal at this tick, and to the pages with the next step.
-    fn input(&mut self, input: Input) -> Result<u64, Refusal> {
-        let recorder = self.recorder()?;
-        let tick = recorder.tick();
-        recorder
-            .input(input.clone())
-            .map_err(|refused| refusal_of(&refused))?;
-        self.inputs.push(input);
-        Ok(tick)
+    /// Holds the actions from the next tick on, or refuses one that the player's role can't send.
+    fn send(&mut self, player: u32, input: Actions) -> Result<u64, Refusal> {
+        let (tick, _) = self.run()?;
+        if !self.seats.allows(player, &input) {
+            return Err(refusal(Code::BadRequest, "the role can't send that action"));
+        }
+        let held = self.held.entry(player).or_default();
+        held.until = None;
+        Ok(held.set(input.values, tick))
     }
 
-    /// What a page sends: keys of the hero, and Enter's new round, never a decision for another
-    /// character.
-    fn hero(&mut self, inputs: Vec<Input>) {
-        for input in inputs {
-            if !matches!(input, Input::Decide { .. }) {
-                // The page shows the hero as it is, so it sees itself what didn't work.
-                let _ = self.input(input);
+    /// What each player sends for `tick`. The runtime forgets the actions after each tick, so all
+    /// that is held goes into the journal again. An empty one lets go, once.
+    fn inputs(&mut self, tick: u64) -> Vec<Actions> {
+        let mut inputs = vec![];
+        for (player, held) in &mut self.held {
+            if held.until.is_some_and(|until| until <= tick) {
+                *held = Held::default();
+            }
+            inputs.push(Actions {
+                player: *player,
+                values: held.values.clone(),
+            });
+            held.is_new = held.next.is_some();
+            if let Some(next) = held.next.take() {
+                held.values = next;
             }
         }
+        // An action that nobody sends is 0.
+        let sends = |held: &Held| held.values.values().any(|value| *value != 0.0);
+        self.held.retain(|_, held| held.is_new || sends(held));
+        inputs
     }
 
     /// Runs the last tick, tells the pages and ends the run, all in one step.
-    fn last_tick(&mut self) -> Result<Recorder<Arena>, String> {
+    fn last_tick(&mut self) -> Result<Recorder<Run>, String> {
         self.tick()?;
         self.end()
     }
 
     /// Ends the run. Their threads close the connections, so the pages know that it ended.
-    fn end(&mut self) -> Result<Recorder<Arena>, String> {
+    fn end(&mut self) -> Result<Recorder<Run>, String> {
         self.pages.clear();
         self.joining.clear();
         self.recorder
@@ -215,12 +282,20 @@ impl Live {
 
     /// Runs a tick, and tells the pages.
     fn tick(&mut self) -> Result<u64, String> {
+        let tick = self.run().map_err(|ended| ended.message)?.0;
+        let inputs = self.inputs(tick);
         let recorder = self.recorder.as_mut().ok_or("the run ended")?;
-        let tick = recorder.tick();
+        for input in &inputs {
+            recorder
+                .input(input.clone().into())
+                .map_err(|e| e.to_string())?;
+        }
         recorder.advance(1).map_err(|e| e.to_string())?;
+        if let Some(first) = recorder.game().failures().first() {
+            return Err(first.clone());
+        }
         let world = recorder.game().world();
         let hash = world.hash().map_err(|e| e.to_string())?;
-        let inputs = mem::take(&mut self.inputs);
         let step = Step { tick, inputs, hash };
         let text = serde_json::to_string(&step).expect("inputs are JSON");
         let message = Message::text(text);
@@ -247,35 +322,49 @@ impl Live {
     }
 }
 
+fn unknown() -> Refusal {
+    refusal(Code::NotFound, "no such game or role")
+}
+
+/// A session drives a role of the project: that is the `character` of the hub's requests.
 impl Stage for Live {
-    fn drive(&mut self, game: &GameId, character: &str) -> Result<u64, Refusal> {
-        let arena = self.arena(game, character)?;
-        let mut actors = arena.actors();
-        // The page plays the hero.
-        if actors.any(|actor| actor.name == Some(character) && actor.is_player) {
-            return Err(refusal(Code::NotAllowed, "nobody can decide for that one"));
+    fn drive(&mut self, game: &GameId, role: &str) -> Result<u64, Refusal> {
+        self.run()?;
+        let is_role = self.project.roles.iter().any(|known| known.name == role);
+        if game.0 != self.project.name || !is_role {
+            return Err(unknown());
         }
-        Ok(DEADLINE)
+        // Another session may have driven it before. It had the same seat.
+        if !self.agents.contains_key(role) {
+            let none = || refusal(Code::NotAllowed, "that role has no free seat for an agent");
+            let player = self.seats.join_as(Taker::Agent, role).ok_or_else(none)?;
+            self.agents.insert(role.into(), player);
+        }
+        Ok(HOLD)
     }
 
-    fn sense(&mut self, game: &GameId, character: &str) -> Result<(u64, Value), Refusal> {
-        let sight = self.arena(game, character)?.sight(character);
-        let sight = sight.ok_or_else(|| refusal(Code::NotFound, "it stands nowhere"))?;
-        let value = serde_json::to_value(&sight).map_err(|_| refusal(Code::Internal, "no JSON"))?;
-        Ok((sight.tick, value))
+    fn sense(&mut self, game: &GameId, role: &str) -> Result<(u64, Value), Refusal> {
+        let player = self.agent(game, role)?;
+        let (tick, run) = self.run()?;
+        let mut sight = project::sight(&self.project, (player, role), run.world());
+        let held = self.held.get(&player);
+        let held = held.filter(|held| held.until.is_some_and(|until| until > tick));
+        sight["held"] = json!(held.map(Held::newest));
+        sight["until"] = json!(held.and_then(|held| held.until));
+        Ok((tick, sight))
     }
 
-    fn act(&mut self, game: &GameId, character: &str, action: &Value) -> Result<u64, Refusal> {
-        self.arena(game, character)?;
-        let decision: Decision = serde_json::from_value(action.clone()).map_err(|_| {
-            let says = r#"an action is {"walk": [x, z]}, {"chase": <name>} or "stand""#;
+    fn act(&mut self, game: &GameId, role: &str, action: &Value) -> Result<u64, Refusal> {
+        let player = self.agent(game, role)?;
+        let values = serde_json::from_value(action.clone()).map_err(|_| {
+            let says = r#"an action is {<action>: <number>}, such as {"Push": 1}"#;
             refusal(Code::BadRequest, says)
         })?;
-        let input = Input::Decide {
-            character: character.into(),
-            decision,
-        };
-        self.input(input)
+        let tick = self.send(player, Actions { player, values })?;
+        if let Some(held) = self.held.get_mut(&player) {
+            held.until = Some(tick + HOLD);
+        }
+        Ok(tick)
     }
 }
 
@@ -291,7 +380,7 @@ pub fn run(options: Options) -> Result<u8, Failure> {
     let out = options.out.clone();
     let ticks = options.ticks;
     thread::Builder::new()
-        .name("arena".into())
+        .name("run".into())
         .spawn(move || {
             let code =
                 play(&live, ticks, &stop, &out, &door).unwrap_or_else(|Failure(code, why)| {
@@ -316,7 +405,8 @@ struct Opened {
 
 fn open(options: &Options) -> Result<Opened, Failure> {
     may_replace(&options.out)?;
-    let project = find_project(options.project.clone()).map_err(failed)?;
+    let project = &options.project;
+    let folder = Folder::read(project)?;
     let page = match &options.page {
         Some(page) => page.clone(),
         None => std::env::var_os("CARGO_TARGET_DIR")
@@ -324,17 +414,16 @@ fn open(options: &Options) -> Result<Opened, Failure> {
             .join("player-web"),
     };
     let files = Files::read(&page)?;
-    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).map_err(failed)?);
-    let live = Arc::new(Mutex::new(Live::new(&setup)));
+    let live = Arc::new(Mutex::new(Live::new(&folder)?));
 
     let limits = Limits {
         by_address: !options.shared_address,
         ..Limits::default()
     };
-    let playtests = player::playtests(&project).map_err(failed)?;
-    let found = Server::start(&project, limits, playtests).map_err(failed)?;
+    let playtests = player::playtests(project).map_err(failed)?;
+    let found = Server::start(project, limits, playtests).map_err(failed)?;
     let Found::Here(mut server) = found else {
-        let why = "a hub of this project runs already. Stop it, so that this one can host arena";
+        let why = "a hub of this project runs already. Stop it, so that this one can host the run";
         return Err(failed(why));
     };
     let outside = match &options.others {
@@ -364,7 +453,10 @@ fn open(options: &Options) -> Result<Opened, Failure> {
     } else {
         address
     };
-    println!("arena runs live on http://{shown}/?live");
+    println!(
+        "{} runs live on http://{shown}/?live",
+        folder.project().name
+    );
     println!("the hub listens on {}", server.address());
     if let Some((address, fingerprint)) = outside {
         println!("other machines reach the hub on {address}, with the fingerprint {fingerprint}");
@@ -416,18 +508,22 @@ fn play(
         done += 1;
     }
     .map_err(failed)?;
-    let (replay, arena) = recorder.finish().map_err(failed)?;
+    let (replay, run) = recorder.finish().map_err(failed)?;
     write(out, &replay)?;
-    let hash = arena.world().hash().map_err(failed)?;
-    let decisions = replay.inputs.iter();
-    let decisions = decisions.filter(|timed| matches!(timed.input, Input::Decide { .. }));
-    let decisions = decisions.count();
+    let hash = run.world().hash().map_err(failed)?;
+    let players: BTreeSet<u32> = (replay.inputs.iter())
+        .filter_map(|timed| match &timed.input {
+            Input::Actions(actions) => Some(actions.player),
+            Input::Seat(_) => None,
+        })
+        .collect();
     println!(
-        "recorded {} ticks in {}, with {} inputs for the hero and {decisions} decisions. The state \
-         hash at the end is {hash:016x}",
+        "recorded {} ticks in {}, with {} inputs of {} players. The state hash at the end is \
+         {hash:016x}",
         replay.ticks(),
         out.display(),
-        replay.inputs.len() - decisions,
+        replay.inputs.len(),
+        players.len(),
     );
     let end = Instant::now() + GOODBYE;
     while door.open.load(SeqCst) > 0 && Instant::now() < end {
@@ -679,11 +775,10 @@ fn follow(mut socket: WebSocket<TcpStream>, live: &Shared) -> io::Result<()> {
     let (sender, steps) = sync_channel(QUEUE);
     lock(live).joining.push(sender);
     socket.get_mut().set_read_timeout(Some(POLL))?;
-    let mut walks = false;
-    let result = talk(&mut socket, &steps, live, &mut walks);
-    // Or the hero walks on with nobody at its keys. Through the journal, so the replay stops too.
-    if walks {
-        lock(live).hero(vec![Input::Move([0.0, 0.0])]);
+    let mut seat = None;
+    let result = talk(&mut socket, &steps, live, &mut seat);
+    if let Some((player, _)) = seat {
+        lock(live).leave(player);
     }
     let _ = socket.close(None);
     // Until the browser answers the close, or the time is up.
@@ -719,7 +814,7 @@ fn talk(
     socket: &mut WebSocket<TcpStream>,
     steps: &Receiver<Message>,
     live: &Shared,
-    walks: &mut bool,
+    seat: &mut Option<(u32, String)>,
 ) -> io::Result<()> {
     let broken = |e: tungstenite::Error| io::Error::other(e.to_string());
     let mut quiet_since = Instant::now();
@@ -739,17 +834,34 @@ fn talk(
         match socket.read() {
             Ok(Message::Text(text)) => {
                 quiet_since = Instant::now();
-                let inputs: Vec<Input> = serde_json::from_str(&text)
+                if let Some(taker) = text.strip_prefix(TAKE) {
+                    // A session takes its role through the hub.
+                    if taker != "person" {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    if seat.is_none() {
+                        *seat = lock(live).take_seat();
+                    }
+                    let answer = seat.as_ref().map_or_else(
+                        || WATCH.to_owned(),
+                        |(player, role)| format!("{SEAT}{player} {role}"),
+                    );
+                    socket.write(Message::text(answer)).map_err(broken)?;
+                    continue;
+                }
+                let inputs: Vec<Actions> = serde_json::from_str(&text)
                     .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
                 if inputs.len() > INPUTS {
                     return Err(ErrorKind::InvalidData.into());
                 }
-                for input in &inputs {
-                    if let Input::Move(way) = input {
-                        *walks = *way != [0.0, 0.0];
-                    }
+                let Some((player, _)) = seat else {
+                    continue;
+                };
+                let mut live = lock(live);
+                for input in inputs {
+                    // The page sees in the steps what the host didn't take.
+                    let _ = live.send(*player, input);
                 }
-                lock(live).hero(inputs);
             }
             Ok(Message::Close(_)) => return Ok(()),
             Ok(_) => quiet_since = Instant::now(),
@@ -776,8 +888,56 @@ mod tests {
         Head::parse(text).unwrap()
     }
 
+    const STILL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/projects/still");
+
+    /// Writes the neutral project into `folder`, with a role that only sessions take.
+    fn write_still(folder: &Path) {
+        for file in ["project.toml", "entities/field.yaml", "input/actions.yaml"] {
+            let to = folder.join(file);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            let mut text = fs::read_to_string(Path::new(STILL).join(file)).unwrap();
+            if file == "project.toml" {
+                text += include_str!("../tests/live/helper.toml");
+            }
+            fs::write(to, text).unwrap();
+        }
+    }
+
+    fn still() -> Folder {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let folder = Temp::new(&format!("still-{}", NEXT.fetch_add(1, SeqCst)));
+        write_still(&folder.0);
+        Folder::read(&folder.0).unwrap()
+    }
+
+    fn game() -> GameId {
+        GameId("still-field".into())
+    }
+
+    fn push(player: u32, value: f64) -> Actions {
+        let values = BTreeMap::from([("Push".to_owned(), value)]);
+        Actions { player, values }
+    }
+
+    fn nothing(player: u32) -> Actions {
+        Actions {
+            player,
+            ..Actions::default()
+        }
+    }
+
+    /// What the next tick runs with.
+    fn tick(live: &mut Live) -> Vec<Actions> {
+        let (sender, heard) = sync_channel(QUEUE);
+        live.pages.push(sender);
+        live.tick().unwrap();
+        live.pages.pop();
+        let mut seen = vec![];
+        steps(&heard, &mut seen);
+        seen.remove(0).inputs
+    }
+
     fn door(bind: IpAddr) -> Door {
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
         Door {
             address: SocketAddr::new(bind, 8114),
             is_open: !bind.is_loopback(),
@@ -785,7 +945,7 @@ mod tests {
                 folder: PathBuf::new(),
                 names: vec![],
             },
-            live: Arc::new(Mutex::new(Live::new(&setup))),
+            live: Arc::new(Mutex::new(Live::new(&still()).unwrap())),
             open: AtomicUsize::new(0),
         }
     }
@@ -834,7 +994,7 @@ mod tests {
     fn tick_with_inputs(live: &Shared) {
         loop {
             let mut live = lock(live);
-            if !live.inputs.is_empty() {
+            if !live.held.is_empty() {
                 live.tick().unwrap();
                 return;
             }
@@ -845,14 +1005,13 @@ mod tests {
 
     /// A door on a free port, that serves a page from `folder`.
     fn serve(folder: &Temp) -> Arc<Door> {
-        fs::write(folder.0.join("index.html"), "<p>arena</p>").unwrap();
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        fs::write(folder.0.join("index.html"), "<p>page</p>").unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let door = Arc::new(Door {
             address: listener.local_addr().unwrap(),
             is_open: false,
             files: Files::read(&folder.0).unwrap(),
-            live: Arc::new(Mutex::new(Live::new(&setup))),
+            live: Arc::new(Mutex::new(Live::new(&still()).unwrap())),
             open: AtomicUsize::new(0),
         });
         let accepting = Arc::clone(&door);
@@ -882,50 +1041,50 @@ mod tests {
         (socket, start)
     }
 
-    fn hero_at(live: &mut Live) -> String {
-        let arena = live.recorder().unwrap().game();
-        let hero = arena.actors().find(|actor| actor.is_player).unwrap();
-        format!("{:?}", hero.position)
+    /// What the host answers to a page that asks for a seat. Steps may come first.
+    fn seat(socket: &mut WebSocket<TcpStream>) -> String {
+        socket.send(Message::text("take person")).unwrap();
+        loop {
+            if let Message::Text(text) = socket.read().unwrap()
+                && !text.starts_with('{')
+            {
+                return text.to_string();
+            }
+        }
     }
 
     #[test]
-    fn a_page_that_goes_lets_go_of_the_hero() {
+    fn a_page_that_goes_lets_go_of_its_actions_and_its_seat() {
         let folder = Temp::new("gone");
         let door = serve(&folder);
         let (mut socket, _) = join(&door);
-        socket
-            .send(Message::text(r#"[{"Move": [0.0, 1.0]}]"#))
-            .unwrap();
+        assert_eq!(seat(&mut socket), "seat 0 pilot");
+        // Asking again takes no other.
+        assert_eq!(seat(&mut socket), "seat 0 pilot");
+        let (mut other, _) = join(&door);
+        assert_eq!(seat(&mut other), "seat 1 watcher");
+        let pushes = serde_json::to_string(&[push(0, 1.0)]).unwrap();
+        socket.send(Message::text(pushes)).unwrap();
         tick_with_inputs(&door.live);
-        // Mid-walk.
+        // With the key down.
         socket.close(None).unwrap();
         while socket.read().is_ok() {}
         drop(socket);
-        while door.open.load(SeqCst) > 0 {
+        while door.open.load(SeqCst) > 1 {
             thread::yield_now();
         }
         let mut live = lock(&door.live);
-        // It may take a few ticks to come to a stop.
-        for _ in 0..60 {
-            live.tick().unwrap();
-        }
-        let stopped = hero_at(&mut live);
-        live.tick().unwrap();
-        assert_eq!(hero_at(&mut live), stopped);
-        let (replay, arena) = live.recorder.take().unwrap().finish().unwrap();
+        assert_eq!(tick(&mut live), [nothing(0)]);
+        assert_eq!(tick(&mut live), []);
+        assert_eq!(live.take_seat(), Some((0, "pilot".into())));
+        let (replay, run) = live.end().unwrap().finish().unwrap();
         drop(live);
-        let walks = replay.inputs.iter().map(|timed| &timed.input);
-        assert_eq!(
-            walks.collect::<Vec<_>>(),
-            [&Input::Move([0.0, 1.0]), &Input::Move([0.0, 0.0])]
-        );
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let fresh = || Arena::new(&setup, SEED);
+        let journal = replay.inputs.iter().map(|timed| &timed.input);
+        let pushes: [Input; 2] = [push(0, 1.0).into(), nothing(0).into()];
+        assert_eq!(journal.collect::<Vec<_>>(), pushes.each_ref());
+        let fresh = || still().start(SEED).unwrap();
         let played = kepler_replay::play(&replay, fresh(), fresh).unwrap();
-        assert_eq!(
-            played.world().hash().unwrap(),
-            arena.world().hash().unwrap()
-        );
+        assert_eq!(played.world().hash().unwrap(), run.world().hash().unwrap());
     }
 
     #[test]
@@ -938,7 +1097,7 @@ mod tests {
         let host = format!("Host: 127.0.0.1:{}\r\n", address.port());
         let page = ask(address, &format!("GET /?live HTTP/1.1\r\n{host}\r\n"));
         assert!(
-            page.starts_with("HTTP/1.1 200 OK") && page.ends_with("<p>arena</p>"),
+            page.starts_with("HTTP/1.1 200 OK") && page.ends_with("<p>page</p>"),
             "{page}"
         );
         assert!(page.contains("Content-Type: text/html"));
@@ -956,17 +1115,20 @@ mod tests {
 
         let (mut socket, start) = join(&door);
 
-        // The hero's keys go into the journal at the host's tick, and come back in its step.
-        socket
-            .send(Message::text(r#"[{"Move": [0.0, 1.0]}]"#))
-            .unwrap();
+        // A page without a seat only watches. With one, its actions go into the journal at the
+        // host's tick, and come back in its step.
+        let pushes = serde_json::to_string(&[push(0, 1.0)]).unwrap();
+        socket.send(Message::text(pushes.clone())).unwrap();
+        assert_eq!(seat(&mut socket), "seat 0 pilot");
+        assert!(lock(&door.live).held.is_empty());
+        socket.send(Message::text(pushes)).unwrap();
         tick_with_inputs(&door.live);
         let Message::Text(step) = socket.read().unwrap() else {
             panic!("no step");
         };
-        let step: Step<Input> = serde_json::from_str(&step).unwrap();
+        let step: Step<Actions> = serde_json::from_str(&step).unwrap();
         assert_eq!(step.tick, start.start);
-        assert_eq!(step.inputs, vec![Input::Move([0.0, 1.0])]);
+        assert_eq!(step.inputs, [push(0, 1.0)]);
 
         // Something else than inputs ends the connection.
         socket.send(Message::text("hello")).unwrap();
@@ -988,7 +1150,8 @@ mod tests {
         lock(&door.live).joining.push(sender);
         let stop = AtomicBool::new(false);
         assert_eq!(play(&door.live, Some(3), &stop, &out, &door).unwrap(), DONE);
-        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        let replay =
+            kepler_replay::Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 4);
         // The page got the state after the first tick, then two steps, and then nothing more.
         let messages: Vec<_> = heard.try_iter().collect();
@@ -996,9 +1159,8 @@ mod tests {
         assert!(heard.try_recv().is_err());
         let mut live = lock(&door.live);
         assert!(live.tick().is_err());
-        let arena = GameId("arena".into());
         assert_eq!(
-            live.drive(&arena, "goblin-1").unwrap_err().code,
+            live.drive(&game(), "helper").unwrap_err().code,
             Code::NotFound
         );
         drop(live);
@@ -1006,12 +1168,14 @@ mod tests {
         let door = self::door(Ipv4Addr::LOCALHOST.into());
         stop.store(true, SeqCst);
         play(&door.live, None, &stop, &out, &door).unwrap();
-        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        let replay =
+            kepler_replay::Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 2);
         // `--ticks 0`.
         let door = self::door(Ipv4Addr::LOCALHOST.into());
         play(&door.live, Some(0), &AtomicBool::new(false), &out, &door).unwrap();
-        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        let replay =
+            kepler_replay::Replay::<Actions>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 1);
     }
 
@@ -1022,21 +1186,22 @@ mod tests {
         let mut live = lock(&door.live);
         live.tick().unwrap();
         live.pages.push(sender);
-        live.hero(vec![Input::Move([0.0, 1.0])]);
+        live.drive(&game(), "helper").unwrap();
+        let (player, _) = live.take_seat().unwrap();
+        live.send(player, push(player, 1.0)).unwrap();
         let recorder = live.last_tick().unwrap();
         // The step of the last tick carried its input, and nothing more comes.
         let mut steps = vec![];
         self::steps(&heard, &mut steps);
         assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0].inputs, vec![Input::Move([0.0, 1.0])]);
+        assert_eq!(steps[0].inputs, [push(player, 1.0)]);
         assert!(live.pages.is_empty());
-        let arena = GameId("arena".into());
-        let decision = serde_json::json!("stand");
+        let action = json!({ "Push": 1 });
         assert_eq!(
-            live.act(&arena, "goblin-1", &decision).unwrap_err().code,
+            live.act(&game(), "helper", &action).unwrap_err().code,
             Code::NotFound
         );
-        live.hero(vec![Input::Move([1.0, 0.0])]);
+        assert!(live.send(player, push(player, 2.0)).is_err());
         drop(live);
         let (replay, _) = recorder.finish().unwrap();
         assert_eq!(replay.inputs.len(), 1);
@@ -1073,12 +1238,13 @@ mod tests {
     #[test]
     fn a_host_opens_the_hub_and_the_page_of_its_project() {
         let project = Temp::new("open");
+        write_still(&project.0);
         let hub = r#"{"members": [{"agent": "claude", "roles": ["player"], "writes": []}]}"#;
         fs::create_dir_all(project.0.join(".kepler")).unwrap();
         fs::write(project.0.join(".kepler/hub.json"), hub).unwrap();
-        fs::write(project.0.join("index.html"), "<p>arena</p>").unwrap();
+        fs::write(project.0.join("index.html"), "<p>page</p>").unwrap();
         let options = Options {
-            project: Some(project.0.clone()),
+            project: project.0.clone(),
             port: 0,
             page: Some(project.0.clone()),
             out: project.0.join("live.replay"),
@@ -1089,7 +1255,7 @@ mod tests {
         assert!(address.ip().is_loopback() && !opened.door.is_open);
         let host = format!("Host: 127.0.0.1:{}\r\n", address.port());
         let page = ask(address, &format!("GET / HTTP/1.1\r\n{host}\r\n"));
-        assert!(page.ends_with("<p>arena</p>"), "{page}");
+        assert!(page.ends_with("<p>page</p>"), "{page}");
         assert!(!opened.stop.load(SeqCst));
         drop(opened);
 
@@ -1100,7 +1266,7 @@ mod tests {
         assert!(why.contains("can't listen"), "{why}");
 
         let unbuilt = Options {
-            project: Some(project.0.clone()),
+            project: project.0.clone(),
             page: Some(project.0.join("nothing")),
             ..Options::default()
         };
@@ -1127,31 +1293,77 @@ mod tests {
     fn a_session_acts_and_senses_through_the_stage() {
         let door = door(Ipv4Addr::LOCALHOST.into());
         let mut live = lock(&door.live);
-        let arena = GameId("arena".into());
-        let (tick, sight) = live.sense(&arena, "goblin-1").unwrap();
-        assert_eq!(
-            (tick, &sight["me"]["name"]),
-            (0, &serde_json::json!("goblin-1"))
-        );
-        let stand = serde_json::json!("stand");
-        assert_eq!(live.act(&arena, "goblin-1", &stand), Ok(0));
-        for (action, want) in [
-            (serde_json::json!({ "fly": true }), Code::BadRequest),
-            (serde_json::json!({ "walk": [3.0, 0.0] }), Code::BadRequest),
-            (serde_json::json!({ "chase": "nobody" }), Code::BadRequest),
+        // Nobody drives it yet.
+        let early = live.sense(&game(), "helper").unwrap_err();
+        assert_eq!(early.code, Code::NotFound);
+        assert_eq!(live.drive(&game(), "helper"), Ok(HOLD));
+        let (tick, sight) = live.sense(&game(), "helper").unwrap();
+        let controls = json!([
+            { "instance": "thing-2", "controller": "Thing", "attributes": { "Speed": 1.0 } }
+        ]);
+        let want = json!({
+            "tick": 0, "player": 0, "role": "helper", "actions": ["Push"], "controls": controls,
+            "held": null, "until": null,
+        });
+        assert_eq!((tick, &sight), (0, &want));
+        let pushes = json!({ "Push": 1 });
+        assert_eq!(live.act(&game(), "helper", &pushes), Ok(0));
+        for action in [
+            json!({ "Jump": 1 }),
+            json!({ "Push": "far" }),
+            json!("Push"),
         ] {
-            let refused = live.act(&arena, "goblin-1", &action).unwrap_err();
-            assert_eq!(refused.code, want, "{action}");
+            let refused = live.act(&game(), "helper", &action).unwrap_err();
+            assert_eq!(refused.code, Code::BadRequest, "{action}");
         }
+        assert_eq!(tick_all(&mut live, 1), [push(0, 1.0)]);
+        let (_, sight) = live.sense(&game(), "helper").unwrap();
         assert_eq!(
-            live.act(&arena, "player-1", &stand).unwrap_err().code,
-            Code::NotAllowed
+            (&sight["held"], &sight["until"]),
+            (&json!({ "Push": 1.0 }), &json!(HOLD))
         );
-        assert_eq!(live.inputs.len(), 1);
+    }
+
+    /// The inputs of so many ticks.
+    fn tick_all(live: &mut Live, ticks: u64) -> Vec<Actions> {
+        (0..ticks).flat_map(|_| tick(live)).collect()
+    }
+
+    #[test]
+    fn the_actions_of_a_silent_session_end() {
+        let door = door(Ipv4Addr::LOCALHOST.into());
+        let mut live = lock(&door.live);
+        live.drive(&game(), "helper").unwrap();
+        let pushes = json!({ "Push": 1 });
+        live.act(&game(), "helper", &pushes).unwrap();
+        let held = tick_all(&mut live, HOLD);
+        assert_eq!(held, vec![push(0, 1.0); usize::try_from(HOLD).unwrap()]);
+        let (_, sight) = live.sense(&game(), "helper").unwrap();
         assert_eq!(
-            live.input(Input::Press("Nothing".into())).unwrap_err().code,
-            Code::BadRequest
+            (&sight["held"], &sight["until"]),
+            (&json!(null), &json!(null))
         );
+        assert_eq!(tick_all(&mut live, 2), [nothing(0)]);
+        // A late one counts from its own tick.
+        assert_eq!(live.act(&game(), "helper", &pushes), Ok(HOLD + 2));
+        assert_eq!(tick_all(&mut live, 1), [push(0, 1.0)]);
+        // What a person holds doesn't end by itself.
+        let (player, _) = live.take_seat().unwrap();
+        live.send(player, push(player, 1.0)).unwrap();
+        tick_all(&mut live, 2 * HOLD);
+        assert_eq!(tick(&mut live), [push(player, 1.0)]);
+    }
+
+    #[test]
+    fn a_press_and_its_release_in_one_tick_both_reach_the_run() {
+        let door = door(Ipv4Addr::LOCALHOST.into());
+        let mut live = lock(&door.live);
+        let (player, _) = live.take_seat().unwrap();
+        assert_eq!(live.send(player, push(player, 1.0)), Ok(0));
+        assert_eq!(live.send(player, push(player, 0.0)), Ok(1));
+        assert_eq!(tick(&mut live), [push(player, 1.0)]);
+        assert_eq!(tick(&mut live), [push(player, 0.0)]);
+        assert_eq!(tick(&mut live), []);
     }
 
     #[test]
@@ -1199,44 +1411,52 @@ mod tests {
     }
 
     #[test]
-    fn a_page_drives_only_the_hero() {
+    fn a_player_sends_only_the_actions_of_its_role() {
         let door = door(Ipv4Addr::LOCALHOST.into());
         let mut live = lock(&door.live);
-        let decide = Input::Decide {
-            character: "goblin-1".into(),
-            decision: Decision::Stand,
-        };
-        live.hero(vec![
-            decide,
-            Input::Move([0.0, 1.0]),
-            Input::Move([3.0, 0.0]),
-        ]);
-        assert_eq!(live.inputs, vec![Input::Move([0.0, 1.0])]);
+        live.drive(&game(), "helper").unwrap();
+        let (pilot, role) = live.take_seat().unwrap();
+        assert_eq!((pilot, &role[..]), (1, "pilot"));
+        let (watcher, role) = live.take_seat().unwrap();
+        assert_eq!((watcher, &role[..]), (2, "watcher"));
+        // For another player, and an action that its role lacks.
+        assert!(live.send(pilot, push(0, 1.0)).is_err());
+        assert!(live.send(watcher, push(watcher, 1.0)).is_err());
+        assert!(live.held.is_empty());
     }
 
     #[test]
-    fn a_session_can_not_drive_the_hero() {
+    fn a_session_drives_a_free_role_that_takes_agents() {
         let door = door(Ipv4Addr::LOCALHOST.into());
         let mut live = lock(&door.live);
-        let arena = GameId("arena".into());
-        assert_eq!(live.drive(&arena, "goblin-1"), Ok(DEADLINE));
-        assert_eq!(
-            live.drive(&arena, "player-1").unwrap_err().code,
-            Code::NotAllowed
-        );
-        assert_eq!(
-            live.drive(&arena, "nobody").unwrap_err().code,
-            Code::NotFound
-        );
+        let (_, role) = live.take_seat().unwrap();
+        assert_eq!(role, "pilot");
+        let taken = live.drive(&game(), "pilot").unwrap_err();
+        assert_eq!(taken.code, Code::NotAllowed);
+        assert_eq!(live.drive(&game(), "helper"), Ok(HOLD));
+        // The next session that drives it has the same seat.
+        assert_eq!(live.drive(&game(), "helper"), Ok(HOLD));
         let other = GameId("other".into());
-        assert_eq!(
-            live.drive(&other, "goblin-1").unwrap_err().code,
-            Code::NotFound
-        );
+        for (game, role) in [(&game(), "nobody"), (&other, "helper")] {
+            assert_eq!(live.drive(game, role).unwrap_err().code, Code::NotFound);
+        }
+    }
+
+    #[test]
+    fn who_finds_no_role_watches_and_takes_no_number() {
+        let mut live = Live::new(&still()).unwrap();
+        live.project.roles.truncate(1);
+        live.seats = Seats::new(&live.project);
+        assert_eq!(live.take_seat(), Some((0, "pilot".into())));
+        for _ in 0..40 {
+            assert_eq!(live.take_seat(), None);
+        }
+        live.leave(0);
+        assert_eq!(live.take_seat(), Some((0, "pilot".into())));
     }
 
     /// The steps that a page got, in order.
-    fn steps(heard: &Receiver<Message>, steps: &mut Vec<Step<Input>>) {
+    fn steps(heard: &Receiver<Message>, steps: &mut Vec<Step<Actions>>) {
         for message in heard.try_iter() {
             if let Message::Text(text) = message
                 && let Ok(step) = serde_json::from_str(&text)
@@ -1244,134 +1464,6 @@ mod tests {
                 steps.push(step);
             }
         }
-    }
-
-    /// Walks the hero into the lava, and keeps it there, until the round ends.
-    fn lose(live: &mut Live, heard: &Receiver<Message>, seen: &mut Vec<Step<Input>>) {
-        let mut walks = false;
-        for _ in 0..10_000 {
-            let arena = live.recorder().unwrap().game();
-            if arena.outcome().is_some() {
-                return;
-            }
-            let hero = arena.actors().find(|actor| actor.is_player).unwrap();
-            let in_lava = arena.regions_of("player-1").contains(&"LavaPit");
-            if !hero.is_down && !walks && !in_lava {
-                live.hero(vec![Input::Move([0.0, -1.0])]);
-                walks = true;
-            } else if walks && in_lava {
-                live.hero(vec![Input::Move([0.0, 0.0])]);
-                walks = false;
-            }
-            live.tick().unwrap();
-            steps(heard, seen);
-        }
-        panic!("the round never ended");
-    }
-
-    #[test]
-    fn the_hero_starts_a_new_round_and_the_replay_plays_through_it() {
-        let door = door(Ipv4Addr::LOCALHOST.into());
-        let mut live = lock(&door.live);
-        let arena = GameId("arena".into());
-        let (sender, heard) = sync_channel(QUEUE);
-        live.joining.push(sender);
-        let mut seen = vec![];
-        live.tick().unwrap();
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let mut page = Arena::new(&setup, SEED);
-        let (Ok(Message::Text(_)), Ok(Message::Binary(bytes))) =
-            (heard.try_recv(), heard.try_recv())
-        else {
-            panic!("no state");
-        };
-        page.world_mut().load(&bytes).unwrap();
-        assert_eq!(live.drive(&arena, "goblin-1"), Ok(DEADLINE));
-        let walk = serde_json::json!({ "walk": [1.0, 0.0] });
-        live.act(&arena, "goblin-1", &walk).unwrap();
-        lose(&mut live, &heard, &mut seen);
-        let game = live.recorder().unwrap().game();
-        assert_eq!(game.outcome(), Some(kepler_arena::Outcome::Lost));
-        // The session can tell a lost round from losing sight.
-        let round = |live: &mut Live| live.sense(&arena, "goblin-1").unwrap().1["round"].clone();
-        assert_eq!(round(&mut live), "lost");
-        for _ in 0..30 {
-            live.tick().unwrap();
-        }
-
-        // Enter on the page. The tick goes on, and so does the session.
-        let restart = live.recorder().unwrap().tick();
-        live.hero(vec![Input::Restart]);
-        assert_eq!(live.inputs, [Input::Restart]);
-        live.tick().unwrap();
-        let game = live.recorder().unwrap().game();
-        assert_eq!(game.outcome(), None);
-        assert_eq!(game.world().tick(), restart + 1);
-        assert_eq!(round(&mut live), "running");
-        assert_eq!(live.drive(&arena, "goblin-1"), Ok(DEADLINE));
-        assert_eq!(live.act(&arena, "goblin-1", &walk), Ok(restart + 1));
-        live.hero(vec![Input::Move([0.0, 1.0])]);
-        for _ in 0..60 {
-            live.tick().unwrap();
-        }
-
-        // A page that comes now sees the new round.
-        let (sender, late) = sync_channel(QUEUE);
-        live.joining.push(sender);
-        let hash = live.tick().unwrap();
-        let Ok(Message::Text(start)) = late.try_recv() else {
-            panic!("no start");
-        };
-        let start: Start = serde_json::from_str(&start).unwrap();
-        let Ok(Message::Binary(bytes)) = late.try_recv() else {
-            panic!("no state");
-        };
-        let mut joined = Arena::new(&setup, SEED);
-        joined.world_mut().load(&bytes).unwrap();
-        assert_eq!(start.hash, hash);
-        assert_eq!(joined.world().hash().unwrap(), hash);
-        assert_eq!(joined.outcome(), None);
-        for _ in 0..30 {
-            live.tick().unwrap();
-        }
-        steps(&heard, &mut seen);
-
-        // The replay plays through the restart, with the hashes that the page saw.
-        let (replay, arena) = live.recorder.take().unwrap().finish().unwrap();
-        drop(live);
-        let restarts = replay.inputs.iter().filter(|t| t.input == Input::Restart);
-        assert_eq!(restarts.map(|t| t.tick).collect::<Vec<_>>(), [restart]);
-        assert_eq!(seen.first().map(|step| step.tick), Some(1));
-        // Each tick after the first, up to the end.
-        assert_eq!(seen.len() as u64, replay.last() - 1);
-        assert_eq!(seen.last().map(|step| step.tick + 1), Some(replay.last()));
-        // A recorded hash is after the inputs of its tick, and a step's before them.
-        let quiet = seen
-            .iter()
-            .filter(|s| replay.inputs_at(s.tick + 1).next().is_none());
-        for step in quiet {
-            let at = usize::try_from(step.tick + 1).unwrap();
-            assert_eq!(replay.hashes[at], step.hash, "tick {}", step.tick);
-        }
-        // The page ran the same ticks, the restart too.
-        for step in &seen {
-            assert_eq!(step.tick, page.world().tick());
-            for input in &step.inputs {
-                page.input(input).unwrap();
-            }
-            page.tick().unwrap();
-            assert_eq!(
-                page.world().hash().unwrap(),
-                step.hash,
-                "tick {}",
-                step.tick
-            );
-        }
-        let fresh = || Arena::new(&setup, SEED);
-        let played = kepler_replay::play(&replay, fresh(), fresh).unwrap();
-        let hash = arena.world().hash().unwrap();
-        assert_eq!(played.world().hash().unwrap(), hash);
-        assert_eq!(page.world().hash().unwrap(), hash);
     }
 
     #[test]
@@ -1382,7 +1474,8 @@ mod tests {
         let (sender, heard) = sync_channel(QUEUE);
         live.joining.push(sender);
         let hash = live.tick().unwrap();
-        live.input(Input::Move([1.0, 0.0])).unwrap();
+        let (player, _) = live.take_seat().unwrap();
+        live.send(player, push(player, 1.0)).unwrap();
         live.tick().unwrap();
         let Message::Text(start) = heard.try_recv().unwrap() else {
             panic!("no start");
@@ -1392,19 +1485,18 @@ mod tests {
         let Message::Binary(bytes) = heard.try_recv().unwrap() else {
             panic!("no state");
         };
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
-        let mut arena = Arena::new(&setup, SEED);
-        arena.world_mut().load(&bytes).unwrap();
-        assert_eq!(arena.world().hash().unwrap(), hash);
+        let mut run = still().start(SEED).unwrap();
+        run.world_mut().load(&bytes).unwrap();
+        assert_eq!(run.world().hash().unwrap(), hash);
         let Message::Text(step) = heard.try_recv().unwrap() else {
             panic!("no step");
         };
-        let step: Step<Input> = serde_json::from_str(&step).unwrap();
+        let step: Step<Actions> = serde_json::from_str(&step).unwrap();
         assert_eq!((step.tick, step.inputs.len()), (2, 1));
         for input in &step.inputs {
-            arena.input(input).unwrap();
+            run.input(&input.clone().into()).unwrap();
         }
-        arena.tick().unwrap();
-        assert_eq!(arena.world().hash().unwrap(), step.hash);
+        run.tick().unwrap();
+        assert_eq!(run.world().hash().unwrap(), step.hash);
     }
 }

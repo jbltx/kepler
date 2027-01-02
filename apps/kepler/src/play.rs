@@ -22,6 +22,8 @@ use crate::{
 
 const USAGE: &str = "usage: kepler play <project> --script <file> [--out <file>]
        kepler play --script <file> [--game <name>] [--out <file>]
+       kepler play <project> --hub [--out <file>] [--ticks <n>] [--page <folder>] [--bind <address>]
+                   [--port <n>] [--listen <address> --cert <file> --key <file> [--shared-address]]
        kepler play <project> --join <url> --cert-hash <hash> [--hashes <file>]
 
 Runs the steps of a script and records them.
@@ -59,6 +61,19 @@ A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,
                  also the script itself: then nothing runs
+
+  --hub          runs the project in real time, hosts its hub and serves the web player. People on
+                 the page and hub sessions with the role `player` take seats of the project's roles,
+                 and send the actions of their role. A session drives a role by its name:
+                 {\"type\": \"drive\", \"game\": <the project's name>, \"character\": <role>}. Ctrl+C
+                 ends the run and writes its replay, live.replay without --out
+  --ticks <n>    ends the run after so many ticks
+  --page <folder>
+                 the built web player, target/player-web if you don't say
+  --bind <address>, --port <n>
+                 where the page is: 127.0.0.1 and 8114 if you don't say
+  --listen <address>, --cert <file>, --key <file>, --shared-address
+                 lets agents of other machines into the hub, as in `kepler hub serve`
 
   --join <url>   plays a run of `kepler serve-game <project>` for an agent, as a player on the
                  wire, with lines of JSON: each line on stdin is a request, and gets one line on
@@ -135,7 +150,6 @@ pub struct Options {
 enum Command {
     Join(crate::join::Options),
     Script(Options),
-    /// Only for the CI job `live` yet: it goes once that job runs a project (#935).
     Live(Box<live::Options>),
 }
 
@@ -147,7 +161,7 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     let (mut listen, mut cert, mut key) = (None, None, None);
     while let Some(arg) = args.next()? {
         if let Arg::Long(
-            name @ ("bind" | "port" | "page" | "ticks" | "project" | "listen" | "cert" | "key"
+            name @ ("bind" | "port" | "page" | "ticks" | "listen" | "cert" | "key"
             | "shared-address"),
         ) = arg
         {
@@ -167,7 +181,6 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
             Arg::Long("port") => live.port = args.value()?.parse()?,
             Arg::Long("page") => live.page = Some(PathBuf::from(args.value()?)),
             Arg::Long("ticks") => live.ticks = Some(args.value()?.parse()?),
-            Arg::Long("project") => live.project = Some(PathBuf::from(args.value()?)),
             Arg::Long("listen") => listen = Some(args.value()?.parse()?),
             Arg::Long("cert") => cert = Some(PathBuf::from(args.value()?)),
             Arg::Long("key") => key = Some(PathBuf::from(args.value()?)),
@@ -175,15 +188,9 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
             other => return Err(other.unexpected().into()),
         }
     }
-    if hub && join.is_none() {
-        if let Some(out) = out {
-            live.out = out;
-        }
-        let scripted = script.is_some() || game.is_some();
-        let live = live_run(live, project, (listen, cert, key), scripted)?;
-        return Ok(Some(Command::Live(Box::new(live))));
-    }
-    if let Some(name) = only_live {
+    if let Some(name) = &only_live
+        && !hub
+    {
         return Err(wrong(format!("--{name} belongs to a live run: add --hub")));
     }
     if let Some(folder) = &project
@@ -193,6 +200,20 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
             "{} has no project.toml, so it isn't a project",
             folder.display()
         )));
+    }
+    if hub && join.is_none() {
+        live.project = project.ok_or_else(|| wrong("--hub runs a project: name its folder"))?;
+        if let Some(out) = out {
+            live.out = out;
+        }
+        if script.is_some() || game.is_some() || cert_hash.is_some() || hashes.is_some() {
+            return Err(wrong(
+                "people and agents play a live run: leave out --script, --game, --cert-hash and \
+                 --hashes",
+            ));
+        }
+        let live = live_run(live, (listen, cert, key))?;
+        return Ok(Some(Command::Live(Box::new(live))));
     }
     if let Some(url) = join {
         if script.is_some() || out.is_some() || game.is_some() || hub || only_live.is_some() {
@@ -235,29 +256,15 @@ fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
     })))
 }
 
-/// The one game that runs live, as `play <game> --hub`.
-pub const LIVE: &str = kepler_arena::Arena::NAME;
-
-/// The live run of `play <game> --hub`, which only the CI job `live` uses yet. The game is the one
-/// this program was built with: it names itself as the folder.
+/// The live run, with the address where agents of other machines reach its hub.
 fn live_run(
     mut live: live::Options,
-    game: Option<PathBuf>,
     (listen, cert, key): (
         Option<std::net::SocketAddr>,
         Option<PathBuf>,
         Option<PathBuf>,
     ),
-    scripted: bool,
 ) -> Result<live::Options, Failure> {
-    if game.is_none_or(|game| game != Path::new(LIVE)) {
-        return Err(wrong(format!("only {} runs live with --hub", LIVE)));
-    }
-    if scripted {
-        return Err(wrong(
-            "a person plays a live run, not a script. Leave out --script and --game",
-        ));
-    }
     live.others = match (listen, cert, key) {
         (None, None, None) => None,
         (Some(address), Some(certificate), Some(key)) => Some(kepler_hub::Others {
@@ -600,10 +607,9 @@ mod tests {
     }
 
     #[test]
-    fn the_live_run_of_ci_takes_its_own_options() {
-        let game = LIVE;
+    fn a_live_run_takes_a_project_and_its_own_options() {
         let Ok(Some(Command::Live(live))) = command(&[
-            game,
+            STILL,
             "--hub",
             "--port",
             "0",
@@ -621,14 +627,16 @@ mod tests {
         ]) else {
             panic!("no live run");
         };
+        assert_eq!(live.project, PathBuf::from(STILL));
         assert_eq!((live.port, live.ticks), (0, Some(60)));
         assert_eq!(live.out, PathBuf::from("x"));
         assert!(live.others.is_some() && live.shared_address);
-        assert!(refused(&["--hub"]).contains("runs live"));
-        assert!(refused(&[STILL, "--hub"]).contains("runs live"));
-        assert!(refused(&[game, "--hub", "--script", "s.json"]).contains("--script"));
-        assert!(refused(&[game, "--hub", "--listen", "0.0.0.0:1"]).contains("TLS"));
-        assert!(refused(&[game, "--hub", "--shared-address"]).contains("--listen"));
+        assert!(refused(&["--hub"]).contains("name its folder"));
+        let no_project = refused(&[env!("CARGO_MANIFEST_DIR"), "--hub"]);
+        assert!(no_project.contains("isn't a project"), "{no_project}");
+        assert!(refused(&[STILL, "--hub", "--script", "s.json"]).contains("--script"));
+        assert!(refused(&[STILL, "--hub", "--listen", "0.0.0.0:1"]).contains("TLS"));
+        assert!(refused(&[STILL, "--hub", "--shared-address"]).contains("--listen"));
         assert!(refused(&["--port", "1", "--script", "s"]).contains("add --hub"));
         let hash = "ab".repeat(32);
         let joined = refused(&[STILL, "--hub", "--join", "u", "--cert-hash", &hash]);

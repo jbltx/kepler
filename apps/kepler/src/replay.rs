@@ -232,7 +232,7 @@ fn answer((command, format): (Option<Command>, Format)) -> Result<u8, Failure> {
     } else {
         let bytes = fs::read(path).map_err(|e| failed(path, e))?;
         let game = game_of(&bytes).map_err(|e| failed(path, e))?;
-        let game = games::find_recorded(&game).map_err(|e| failed(path, e))?;
+        let game = games::find(&game).map_err(|e| failed(path, e))?;
         (game.replay)(&command)?
     };
     let text = match format {
@@ -279,7 +279,7 @@ fn read<S: Start>(path: &Path) -> Result<Replay<InputOf<S>>, Failure> {
     Replay::from_bytes(&bytes).map_err(|e| failed(path, e))
 }
 
-/// The content that somebody gave, or else what the game brings.
+/// The content that somebody gave.
 fn contents<S: Start>(given: &Given) -> Result<Vec<S>, Failure> {
     let given = given.iter().map(|(option, path)| {
         if *option != S::OPTION {
@@ -289,12 +289,7 @@ fn contents<S: Start>(given: &Given) -> Result<Vec<S>, Failure> {
         }
         S::read(path)
     });
-    let given: Vec<S> = given.collect::<Result<_, _>>()?;
-    Ok(if given.is_empty() {
-        S::built_in().into_iter().collect()
-    } else {
-        given
-    })
+    given.collect()
 }
 
 /// The content that a replay was recorded with, and the replay. Any other content is refused, and so
@@ -312,16 +307,7 @@ fn open<S: Start>(path: &Path, given: &Given) -> Result<(S, Replay<InputOf<S>>),
         }
     })?;
     let replay = read::<S>(path)?;
-    fits(path, &replay, &content).map_err(|Failure(code, why)| {
-        Failure(
-            code,
-            if given.is_empty() {
-                format!("{why}, by {}", S::OPTION)
-            } else {
-                why
-            },
-        )
-    })?;
+    fits(path, &replay, &content)?;
     Ok((content, replay))
 }
 
@@ -597,11 +583,7 @@ fn branch<S: Start>(options: &Branch) -> Result<Answer, Failure> {
 
 fn diff<S: Start>(paths: &[PathBuf; 2], given: &Given) -> Result<Answer, Failure> {
     let (a, b) = (read::<S>(&paths[0])?, read::<S>(&paths[1])?);
-    let mut contents = contents::<S>(given)?;
-    if !given.is_empty() {
-        // So one folder is enough for a run and its branch with changed documents.
-        contents.extend(S::built_in());
-    }
+    let contents = contents::<S>(given)?;
     // Before anything is said about the states, also if they turn out to be the same.
     let of_a = pick(&paths[0], &a, &contents);
     let of_b = pick(&paths[1], &b, &contents);

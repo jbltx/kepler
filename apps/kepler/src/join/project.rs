@@ -17,7 +17,6 @@ use std::{
     time::Instant,
 };
 
-use kepler_content::Kind;
 use kepler_replay::Game;
 use kepler_runtime::Actions;
 use kepler_wire::{Client, ClientEvent, Transport, socket};
@@ -216,27 +215,12 @@ impl Player {
         Ok(None)
     }
 
-    /// The actions that the agent's role may send: those of its sets and its own.
+    /// The actions that the agent's role may send.
     fn role_actions(&self) -> BTreeSet<String> {
-        let Seat::Plays(_, role) = &self.seat else {
-            return BTreeSet::new();
-        };
-        let project = self.folder.project();
-        let Some(role) = project.roles.iter().find(|r| &r.name == role) else {
-            return BTreeSet::new();
-        };
-        let mut actions: BTreeSet<String> = role.actions.iter().cloned().collect();
-        let in_role = |name: &str| role.sets.iter().any(|set| set == name);
-        let sets = project
-            .game
-            .documents
-            .iter()
-            .filter(|d| d.kind == Kind::InputActionSet);
-        let sets = sets.filter(|d| d.name().is_some_and(in_role));
-        let lists = sets.filter_map(|d| d.value.as_map()?.get("actions")?.as_list());
-        let names = lists.flatten().filter_map(kepler_content::Value::as_text);
-        actions.extend(names.map(str::to_owned));
-        actions
+        match &self.seat {
+            Seat::Plays(_, role) => project::role_actions(self.folder.project(), role),
+            _ => BTreeSet::new(),
+        }
     }
 
     /// The answer to a line. `None` while an action has to wait for those before it.
@@ -260,13 +244,7 @@ impl Player {
         let Seat::Plays(number, role) = &self.seat else {
             return json!({ "tick": tick, "watches": true });
         };
-        json!({
-            "tick": tick,
-            "player": number,
-            "role": role,
-            "actions": self.may_send,
-            "controls": project::controlled(self.folder.project(), role, self.run.world()),
-        })
+        project::sight(self.folder.project(), (*number, role), self.run.world())
     }
 
     /// Sends the values of actions, and gives their tick. `None` if it has to wait for the inputs

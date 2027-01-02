@@ -11,7 +11,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-kepler-arena = { workspace = true }
 kepler-audit = { workspace = true }
 kepler-blocks = { workspace = true }
 kepler-content = { workspace = true }
@@ -47,5 +46,6 @@ tungstenite = { workspace = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
+kepler-arena = { workspace = true }
 kepler-ui = { workspace = true }
 rcgen = { workspace = true }

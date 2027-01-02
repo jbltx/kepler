@@ -181,10 +181,6 @@ impl Start for Folder {
         Ok(Self { project, code })
     }
 
-    fn built_in() -> Option<Self> {
-        None
-    }
-
     fn play(script: &Path, documents: Option<&Path>) -> Result<Played<Input>, Failure> {
         let folder = documents.ok_or_else(|| wrong("say which project to play"))?;
         let from = Self::read(folder)?;
@@ -249,6 +245,38 @@ impl Folder {
         let actions = documents.filter(|d| d.kind == Kind::InputAction);
         actions.filter_map(kepler_content::Document::name).collect()
     }
+}
+
+/// The actions that `role` may send: those of its sets and its own.
+pub fn role_actions(project: &Project, role: &str) -> BTreeSet<String> {
+    let Some(role) = project.roles.iter().find(|r| r.name == role) else {
+        return BTreeSet::new();
+    };
+    let mut actions: BTreeSet<String> = role.actions.iter().cloned().collect();
+    let in_role = |name: &str| role.sets.iter().any(|set| set == name);
+    let documents = project.game.documents.iter();
+    let sets = documents.filter(|d| d.kind == Kind::InputActionSet);
+    let sets = sets.filter(|d| d.name().is_some_and(in_role));
+    let lists = sets.filter_map(|d| d.value.as_map()?.get("actions")?.as_list());
+    let names = lists.flatten().filter_map(kepler_content::Value::as_text);
+    actions.extend(names.map(str::to_owned));
+    actions
+}
+
+/// What an agent senses that plays as `player` in `role`: the tick, its seat, the actions it may
+/// send and the entities its role controls.
+pub fn sight(
+    project: &Project,
+    (player, role): (u32, &str),
+    world: &kepler_ecs::World,
+) -> serde_json::Value {
+    serde_json::json!({
+        "tick": world.tick(),
+        "player": player,
+        "role": role,
+        "actions": role_actions(project, role),
+        "controls": controlled(project, role, world),
+    })
 }
 
 /// A general view of the entities that `role` controls, as the project's roles name them: by the

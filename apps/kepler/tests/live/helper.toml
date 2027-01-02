@@ -1,0 +1,9 @@
+
+# What the tests of live runs add to the project.toml of `tests/projects/still`. Only agents take it,
+# so a session drives it while people play the others.
+[[roles]]
+name = "helper"
+seats = 1
+takers = ["agent"]
+actions = ["Push"]
+controls = ["thing-2"]
