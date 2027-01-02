@@ -152,11 +152,29 @@ impl Audio {
 
     /// Plays the sound of a cue, starts its loop or stops it.
     pub fn hear(&mut self, cue: &Cue) {
+        self.play(cue, None);
+    }
+
+    /// As [`hear`](Self::hear), with a number of the caller's that names the sound that plays once,
+    /// to [`fade`](Self::fade) it.
+    pub fn hear_as(&mut self, cue: &Cue, id: u64) {
+        self.play(cue, Some(id));
+    }
+
+    fn play(&mut self, cue: &Cue, id: Option<u64>) {
         let Some(action) = self.voices.cue(cue) else {
             return;
         };
         if let Some(device) = &mut self.device {
-            device.act(&action, cue.from);
+            device.act(&action, cue.from, id);
+        }
+    }
+
+    /// Fades out the sound that [`hear_as`](Self::hear_as) named `id`, if it still plays, such as
+    /// one of something that never happened after all. A loop ends with the `Remove` of its cue.
+    pub fn fade(&mut self, id: u64) {
+        if let Some(device) = &mut self.device {
+            device.fade(id);
         }
     }
 
@@ -177,7 +195,7 @@ impl Audio {
     pub fn quiet(&mut self) {
         for action in self.voices.clear() {
             if let Some(device) = &mut self.device {
-                device.act(&action, None);
+                device.act(&action, None, None);
             }
         }
         if let Some(device) = &mut self.device {

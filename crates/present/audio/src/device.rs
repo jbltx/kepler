@@ -51,8 +51,12 @@ impl Device {
         (device, problems)
     }
 
-    pub(crate) fn act(&mut self, action: &Action, from: Option<u64>) {
-        self.mix.act(action, from);
+    pub(crate) fn act(&mut self, action: &Action, from: Option<u64>, id: Option<u64>) {
+        self.mix.act(action, from, id);
+    }
+
+    pub(crate) fn fade(&mut self, id: u64) {
+        self.mix.fade(id);
     }
 
     pub(crate) fn place(
@@ -83,6 +87,8 @@ struct Mix {
     scene: Scene,
     /// The voices that sound from an emitter: which, and the volume of the sound.
     placed: BTreeMap<VoiceId, (u64, f32)>,
+    /// The sounds that play once and have a name, by it.
+    named: BTreeMap<u64, VoiceId>,
 }
 
 /// The game's ticks a second, as a game usually runs them. The device plays each cue when it hears it, so
@@ -95,6 +101,12 @@ const LOOP: Envelope = Envelope {
     decay: 0,
     sustain: 1.0,
     release: RATE as u64 / 100,
+};
+
+/// A sound that plays once fades out over 60 ms if it is told to: soon gone, and not cut off.
+const ONCE: Envelope = Envelope {
+    release: RATE as u64 * 6 / 100,
+    ..LOOP
 };
 
 impl Mix {
@@ -121,12 +133,13 @@ impl Mix {
             loops: BTreeMap::new(),
             scene: Scene::new(Space::default()),
             placed: BTreeMap::new(),
+            named: BTreeMap::new(),
         };
         (mix, problems)
     }
 
-    /// `from` is the emitter the sound comes from, if any.
-    fn act(&mut self, action: &Action, from: Option<u64>) {
+    /// `from` is the emitter the sound comes from, and `id` the name of one that plays once, if any.
+    fn act(&mut self, action: &Action, from: Option<u64>, id: Option<u64>) {
         let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
         let now = graph.now();
         // A loop is one for all who hold it, such as two units in a burn: it can't follow one of them,
@@ -150,9 +163,15 @@ impl Mix {
             Action::Play(sound) => {
                 let play = Play {
                     gain: sound.volume,
+                    envelope: Some(ONCE),
                     ..Play::default()
                 };
-                graph.play(Arc::clone(&self.clips[&sound.file]), placed(play), now)
+                let voice = graph.play(Arc::clone(&self.clips[&sound.file]), placed(play), now);
+                if let Some(id) = id {
+                    self.named.retain(|_, voice| graph.has(*voice));
+                    self.named.insert(id, voice);
+                }
+                voice
             }
             Action::Start(sound) => {
                 let play = Play {
@@ -176,6 +195,14 @@ impl Mix {
         };
         if let Some(from) = from {
             self.placed.insert(voice, (from, volume));
+        }
+    }
+
+    fn fade(&mut self, id: u64) {
+        if let Some(voice) = self.named.remove(&id) {
+            let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = graph.now();
+            graph.stop(voice, now);
         }
     }
 
@@ -348,7 +375,7 @@ mod tests {
         assert!(problems[0].starts_with("strike.wav: "), "{problems:?}");
         assert_eq!(mix.clips[&hit.file].len(), tone.len());
 
-        mix.act(&Action::Play(hit), None);
+        mix.act(&Action::Play(hit), None, None);
         assert!(loud(&heard(&mut output, 0.1)));
         // The file lasts a tenth of a second. Its placeholder would last 0.4.
         assert!(!loud(&heard(&mut output, 0.2)));
@@ -379,20 +406,20 @@ mod tests {
         assert!(problems.is_empty());
         let length = synthesize(burn.placeholder).len() as f32 / RATE as f32;
 
-        mix.act(&Action::Start(burn.clone()), None);
+        mix.act(&Action::Start(burn.clone()), None, None);
         // Again: one drone still, the new one in place of the old.
-        mix.act(&Action::Start(burn.clone()), None);
+        mix.act(&Action::Start(burn.clone()), None, None);
         assert_eq!(mix.loops.len(), 1);
         heard(&mut output, length);
         assert!(loud(&heard(&mut output, 0.5)), "it loops");
 
-        mix.act(&Action::Stop(burn.clone()), None);
+        mix.act(&Action::Stop(burn.clone()), None, None);
         assert!(mix.loops.is_empty());
         // A player sees a stop at its next look, a few milliseconds later.
         heard(&mut output, 0.05);
         assert!(!loud(&heard(&mut output, 0.5)));
         // Stopping what doesn't play changes nothing.
-        mix.act(&Action::Stop(burn.clone()), None);
+        mix.act(&Action::Stop(burn.clone()), None, None);
     }
 
     #[test]
@@ -436,6 +463,53 @@ mod tests {
         let (frames, _) = samples.as_chunks::<2>();
         let sum = |side: usize| frames.iter().map(|f| f[side] * f[side]).sum::<f32>();
         (sum(0), sum(1))
+    }
+
+    /// A sound fades out by its name while the others go on, and the names of those that are over are
+    /// forgotten.
+    #[test]
+    fn a_named_sound_fades_out() {
+        let steady = wav(&[8_000; RATE as usize / 2]);
+        let (mixer, mut output) = mixer(NonZero::<u16>::MIN, NonZero::new(RATE).unwrap());
+        let (mut mix, _) = Mix::new(mixer, &sounds(), &[("hit.wav", steady)]);
+        let hit = Action::Play(sound("hit.wav"));
+        mix.act(&hit, None, Some(1));
+        mix.act(&hit, None, Some(2));
+        let both = heard(&mut output, 0.1).pop().unwrap();
+        mix.fade(1);
+        let fading = heard(&mut output, 0.1);
+        let one = *fading.last().unwrap();
+        assert!((one - both / 2.0).abs() < 1e-3, "{one} of {both}");
+        // No step that would click.
+        let step = |pair: &[f32]| (pair[0] - pair[1]).abs();
+        let most = fading.windows(2).map(step).fold(0.0, f32::max);
+        assert!(most < both / 100.0, "{most}");
+        // One that is over, or that nobody named, changes nothing.
+        mix.fade(1);
+        mix.fade(3);
+        assert!(loud(&heard(&mut output, 0.1)));
+        heard(&mut output, 0.5);
+        for id in 4..40 {
+            mix.act(&hit, None, Some(id));
+            heard(&mut output, 0.6);
+            assert!(mix.named.len() <= 2, "{}", mix.named.len());
+        }
+    }
+
+    #[test]
+    fn audio_fades_a_cue_that_it_heard_by_name() {
+        let steady = wav(&[8_000; RATE as usize]);
+        let (mut audio, mut output) = open(&[("hit.wav", steady)]);
+        audio.hear_as(
+            &Cue::new("GameplayCue.Unit.Damage", "GE_Damage", Kind::Execute),
+            9,
+        );
+        assert!(loud(&heard(&mut output, 0.1)));
+        audio.fade(9);
+        heard(&mut output, 0.1);
+        assert!(!loud(&heard(&mut output, 0.5)));
+        // Without a device there is nothing to fade.
+        Audio::silent(sounds()).fade(9);
     }
 
     const UNIT: u64 = 7;

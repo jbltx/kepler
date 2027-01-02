@@ -7,11 +7,11 @@ mod facts;
 mod mark;
 mod region;
 
+use crate::cues::{Cues, Log, Told};
 use crate::figure::Posed;
 use crate::presented::{Models, Table};
 use crate::show::{Place, Seen, Show, Taped};
 use doing::{Puppet, shown_velocity};
-use kepler_audio::{Cue, Kind};
 use kepler_content::{Files, Placement};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
@@ -60,6 +60,8 @@ pub struct Played {
     /// older state, such as a prediction that rewinds to a server's snapshot, takes it from here:
     /// the ticks run again hold what they held then, not what is held now.
     history: BTreeMap<u64, BTreeMap<u32, Actions>>,
+    /// What the last ticks tell the person.
+    log: Log,
 }
 
 /// Ten seconds between two snapshots, so that `kepler replay` and the editor go to any tick soon.
@@ -72,8 +74,11 @@ const HELD_HISTORY: u64 = 1024;
 impl Played {
     fn new(runtime: Runtime) -> Self {
         let at = runtime.world().tick();
+        let mut log = Log::default();
+        log.record(runtime.world());
         Self {
             runtime,
+            log,
             held: BTreeMap::new(),
             at,
             history: BTreeMap::from([(at, BTreeMap::new())]),
@@ -99,6 +104,11 @@ impl Played {
 impl Played {
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
+    }
+
+    #[cfg(test)]
+    pub fn log(&self) -> &Log {
+        &self.log
     }
 }
 
@@ -126,6 +136,7 @@ impl Game for Played {
                 .expect("the runtime took these actions before");
         }
         self.runtime.tick()?;
+        self.log.record(self.runtime.world());
         self.at = self.runtime.world().tick();
         self.history.insert(self.at, self.held.clone());
         self.history = self
@@ -194,10 +205,7 @@ pub struct ProjectShow {
     /// What each entity that a model draws does.
     puppets: BTreeMap<Entity, Puppet>,
     /// The cues since the last [`heard`](Show::heard).
-    heard: Vec<Cue>,
-    /// The events of UGAS at the last [`see`](Show::see). UGAS keeps the events of the last
-    /// moment into the next tick, and a cue is heard once.
-    events: Vec<kepler_ugas::Event>,
+    cues: Cues,
     /// The player whose outcome is the person's own, `None` while they watch.
     viewer: Option<u32>,
     /// The role of the seat that a server gave. The first role's until then.
@@ -230,8 +238,7 @@ impl ProjectShow {
             models: None,
             overs: vec![],
             puppets: BTreeMap::new(),
-            heard: vec![],
-            events: vec![],
+            cues: Cues::default(),
             viewer: Some(0),
             role: None,
         })
@@ -241,6 +248,11 @@ impl ProjectShow {
     #[cfg(test)]
     pub fn viewer(&self) -> Option<u32> {
         self.viewer
+    }
+
+    #[cfg(test)]
+    pub fn cues(&self) -> &Cues {
+        &self.cues
     }
 
     /// Draws the figures of the figure map with `models`.
@@ -314,35 +326,6 @@ impl ProjectShow {
             character,
         };
         Some((posed, rotation))
-    }
-
-    /// Takes in the cues of UGAS since the last call, each heard from its target.
-    fn listen(&mut self, runtime: &Runtime) {
-        let world = runtime.world();
-        let events = world.resource::<kepler_ugas::Events>().as_slice().to_vec();
-        let content = kepler_ugas::content_of(world);
-        for event in &events {
-            let kepler_ugas::EventKind::Cue { kind, tag } = event.kind else {
-                continue;
-            };
-            if self.events.contains(event) {
-                continue;
-            }
-            let Some(effect) = content.effect(event.effect) else {
-                continue;
-            };
-            let Some(tag) = effect.cues.iter().find(|cue| cue.id() == tag) else {
-                continue;
-            };
-            let kind = match kind {
-                kepler_ugas::CueKind::Execute => Kind::Execute,
-                kepler_ugas::CueKind::Add => Kind::Add,
-                kepler_ugas::CueKind::Remove => Kind::Remove,
-            };
-            self.heard
-                .push(Cue::new(tag.name(), &effect.name, kind).from(event.target.to_bits()));
-        }
-        self.events = events;
     }
 
     /// The numbers and flags that the project's screens may name: each resource that a system
@@ -744,12 +727,19 @@ impl Show for ProjectShow {
 
     fn forget(&mut self) {
         self.puppets.clear();
-        self.heard.clear();
-        self.events.clear();
+        self.cues.forget();
     }
 
-    fn heard(&mut self) -> Vec<Cue> {
-        std::mem::take(&mut self.heard)
+    fn rewind(&mut self) {
+        self.puppets.clear();
+    }
+
+    fn loaded(&self, game: &mut Played) {
+        game.log.record(game.runtime.world());
+    }
+
+    fn heard(&mut self) -> Vec<Told> {
+        self.cues.news()
     }
 
     fn see(&mut self, runtime: &Played) -> Vec<Seen> {
@@ -757,8 +747,8 @@ impl Show for ProjectShow {
     }
 
     fn see_shown(&mut self, runtime: &Played, shown: &BTreeMap<Entity, Place>) -> Vec<Seen> {
+        self.cues.listen(&runtime.log, runtime.world());
         let runtime = runtime.runtime();
-        self.listen(runtime);
         let physics = runtime.world().part::<Physics>(Physics::NAME);
         let focus = self.focus(runtime);
         let mut seen = vec![];
@@ -966,6 +956,7 @@ fn shape(shape: Shape) -> kepler_render::Shape {
 pub(crate) mod tests {
     use super::disk::{cook_folder, cooked, open_with};
     use super::*;
+    use kepler_audio::{Cue, Kind};
     use kepler_content::Disk;
     use std::path::{Path, PathBuf};
 
@@ -1536,7 +1527,7 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
     }
 
     /// A copy of the test project in a new folder named by `name`, whose block's code is at `code`.
-    fn copy(name: &str, code: &str) -> PathBuf {
+    pub(crate) fn copy(name: &str, code: &str) -> PathBuf {
         fn copy_all(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for entry in std::fs::read_dir(from).unwrap() {
@@ -1922,7 +1913,7 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
 
     /// The project in `folder`, with the native code of the test block and the models of its
     /// figure map.
-    fn show_of(folder: &Path) -> ProjectShow {
+    pub(crate) fn show_of(folder: &Path) -> ProjectShow {
         let project =
             kepler_project::load(folder).unwrap_or_else(|problems| panic!("{problems:#?}"));
         let models = Models::load_in(&Disk, &project, folder).unwrap();
@@ -1965,6 +1956,8 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
             heard.extend(show.heard());
         }
         let warm = |kind| Cue::new("GameplayCue.Field.Warm", "Warmth", kind).from(pushed);
+        assert!(heard.iter().all(|told| !told.is_taken_back));
+        let heard: Vec<Cue> = heard.into_iter().map(|told| told.cue).collect();
         assert_eq!(heard, [warm(Kind::Add), warm(Kind::Remove)]);
         // A start forgets what the last game had still to say.
         show.see(&runtime);

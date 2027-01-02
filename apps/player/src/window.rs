@@ -3,6 +3,7 @@ use crate::file;
 use crate::{
     Result,
     calm::Calm,
+    cues::Told,
     hud::Hud,
     keys,
     orbit::Orbit,
@@ -750,7 +751,7 @@ fn sound(
     held: &mut Held,
     again: bool,
     heard: Option<&Heard>,
-    cues: Vec<Cue>,
+    cues: Vec<Told>,
 ) {
     if again {
         audio.quiet();
@@ -759,9 +760,26 @@ fn sound(
     if let Some(heard) = heard {
         audio.place(heard);
     }
-    for cue in cues {
+    for Told {
+        id,
+        mut cue,
+        is_taken_back,
+    } in cues
+    {
+        if is_taken_back {
+            if !audio.sounds().loops(&cue.tag, &cue.effect) {
+                audio.fade(id);
+                continue;
+            }
+            // The loop ends that never started, or goes on that never ended.
+            cue.kind = match cue.kind {
+                Kind::Add => Kind::Remove,
+                Kind::Remove => Kind::Add,
+                Kind::Execute => continue,
+            };
+        }
         held.hear(audio.sounds(), &cue);
-        audio.hear(&cue);
+        audio.hear(&cue, id);
     }
 }
 
@@ -770,7 +788,8 @@ trait Ears {
     fn sounds(&self) -> &Sounds;
     fn quiet(&mut self);
     fn place(&mut self, heard: &Heard);
-    fn hear(&mut self, cue: &Cue);
+    fn hear(&mut self, cue: &Cue, id: u64);
+    fn fade(&mut self, id: u64);
 }
 
 impl Ears for Audio {
@@ -786,8 +805,12 @@ impl Ears for Audio {
         Audio::place(self, heard.listener, &heard.emitters, heard.seconds);
     }
 
-    fn hear(&mut self, cue: &Cue) {
-        Audio::hear(self, cue);
+    fn hear(&mut self, cue: &Cue, id: u64) {
+        Audio::hear_as(self, cue, id);
+    }
+
+    fn fade(&mut self, id: u64) {
+        Audio::fade(self, id);
     }
 }
 
@@ -835,8 +858,11 @@ mod tests {
                 let from: Vec<_> = heard.emitters.keys().collect();
                 self.1.push(format!("place {from:?}"));
             }
-            fn hear(&mut self, cue: &Cue) {
-                self.1.push(format!("hear {:?}", cue.from));
+            fn hear(&mut self, cue: &Cue, id: u64) {
+                self.1.push(format!("hear {:?} {id}", cue.kind));
+            }
+            fn fade(&mut self, id: u64) {
+                self.1.push(format!("fade {id}"));
             }
         }
         let heard = Heard {
@@ -845,15 +871,42 @@ mod tests {
             seconds: 0.1,
         };
         let mut audio = Written::default();
-        let cue = Cue::new("GameplayCue.Some.Thing", "Some", Kind::Execute).from(7);
-        sound(
-            &mut audio,
-            &mut Held::default(),
-            true,
-            Some(&heard),
-            vec![cue],
+        let told = |id, kind, is_taken_back| Told {
+            id,
+            cue: Cue::new("GameplayCue.Some.Thing", "Some", kind).from(7),
+            is_taken_back,
+        };
+        let mut held = Held::default();
+        let once = told(1, Kind::Execute, false);
+        sound(&mut audio, &mut held, true, Some(&heard), vec![once]);
+        assert_eq!(audio.1, ["quiet", "place [7]", "hear Execute 1"]);
+
+        // What never happened fades out, and a loop turns back to what it was.
+        let back = [Kind::Execute, Kind::Add].map(|kind| told(1, kind, true));
+        audio.1.clear();
+        sound(&mut audio, &mut held, false, None, back.to_vec());
+        assert_eq!(audio.1, ["fade 1", "fade 1"]);
+        audio.1.clear();
+        audio.0 = Sounds::new(
+            "[[sound]]\ntag = \"GameplayCue.Some.Thing\"\nfile = \"thing.wav\"\n\
+             placeholder = \"drone\"\nlooping = true\n",
+        )
+        .unwrap();
+        for (kind, is_taken_back, loops) in [
+            (Kind::Add, false, 1),
+            (Kind::Remove, false, 0),
+            (Kind::Remove, true, 1),
+            (Kind::Add, true, 0),
+            (Kind::Execute, true, 0),
+        ] {
+            let told = vec![told(2, kind, is_taken_back)];
+            sound(&mut audio, &mut held, false, None, told);
+            assert_eq!(held.0.len(), loops);
+        }
+        assert_eq!(
+            audio.1,
+            ["hear Add 2", "hear Remove 2", "hear Add 2", "hear Remove 2"]
         );
-        assert_eq!(audio.1, ["quiet", "place [7]", "hear Some(7)"]);
     }
 
     /// Thousands of status changes, and the window gets a new title only when it pauses or goes on.

@@ -8,6 +8,7 @@ mod bench;
 mod calm;
 mod cli;
 mod clock;
+mod cues;
 mod drive;
 mod figure;
 mod file;

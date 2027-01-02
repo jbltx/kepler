@@ -511,7 +511,7 @@ pub(crate) mod tests {
     };
 
     pub const TICK: u64 = 16_667;
-    const ROOM: Room = 9;
+    pub const ROOM: Room = 9;
 
     /// A peer's end of a simulated network to the relay, which the test can close.
     pub struct End(Sim, Rc<Cell<bool>>);
@@ -557,7 +557,7 @@ pub(crate) mod tests {
         }
 
         /// A new connection to the relay.
-        fn connect(&mut self) -> End {
+        pub fn connect(&mut self) -> End {
             let seed = self.ways.len() as u64 + 5;
             let way = Rc::new(RefCell::new(Network::symmetric(seed, self.link)));
             way.borrow_mut().advance_to(self.now);
@@ -597,7 +597,7 @@ pub(crate) mod tests {
     }
 
     /// 100 ms from peer to peer, through the relay.
-    const LAG: Impairments = Impairments {
+    pub const LAG: Impairments = Impairments {
         delay: 50_000,
         jitter: 4_000,
         loss: Chance::percent(1),

@@ -1,5 +1,5 @@
+use crate::cues::Told;
 use crate::figure::Posed;
-use kepler_audio::Cue;
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Vec3};
 use kepler_render::{Thing, View};
@@ -48,6 +48,15 @@ pub trait Show {
     /// The game started again: what this showed before is over.
     fn forget(&mut self) {}
 
+    /// The game goes back to an earlier state of the same run, and doesn't run to where it was
+    /// again. What this remembers of the later ticks is over.
+    fn rewind(&mut self) {
+        self.forget();
+    }
+
+    /// The game took a state that it didn't run to itself, such as a server's snapshot.
+    fn loaded(&self, _game: &mut Self::Game) {}
+
     /// Whether the game shows a new round that started since the last [`see`](Self::see), for a
     /// player that gets states without the inputs that made them.
     fn is_new_round(&self, _game: &Self::Game) -> bool {
@@ -89,8 +98,9 @@ pub trait Show {
         None
     }
 
-    /// The cues since the last call, for the sounds.
-    fn heard(&mut self) -> Vec<Cue> {
+    /// The cues since the last call, for the sounds: each once, and those that a tick which ran
+    /// again takes back. See [`crate::cues`].
+    fn heard(&mut self) -> Vec<Told> {
         vec![]
     }
 

@@ -20,7 +20,7 @@ use web_time::Instant;
 const MOST_PREDICTED: u64 = kepler_client::Config::DEFAULT.most_ticks;
 /// The most ticks that the player predicts past the newest snapshot. Past them the server is gone,
 /// or far behind, and the player waits for it.
-const WINDOW: u64 = kepler_client::Config::DEFAULT.window;
+pub(crate) const WINDOW: u64 = kepler_client::Config::DEFAULT.window;
 /// As [`Clock`], for the time that the others take between two snapshots.
 const TICKS_PER_SECOND: f32 = 60.0;
 
@@ -426,10 +426,10 @@ impl<S: Show> Player<S> {
             self.rewind_due = false;
             self.corrected = None;
             // What was shown was the guess, so the server's state doesn't blend from it. The show
-            // forgets it too: the server's state is older than what the show remembers, such as
+            // goes back too: the server's state is older than what the show remembers, such as
             // a predicted hit.
             self.now.clear();
-            self.show.forget();
+            self.show.rewind();
             // The WATCH can come on a frame without a snapshot: show the server's state, not
             // the guess.
             if newest.is_none()
@@ -498,6 +498,7 @@ impl<S: Show> Player<S> {
         };
         let to = self.ticks();
         self.game.world_mut().load(state)?;
+        self.show.loaded(&mut self.game);
         self.game.check()?;
         let (tick, hash) = (self.ticks(), self.hash()?);
         self.restored.push((tick, hash));
@@ -574,6 +575,7 @@ impl<S: Show> Player<S> {
     /// The server's state again, which it already restored, without what was predicted.
     fn show_again(&mut self, state: &[u8]) -> Result {
         self.game.world_mut().load(state)?;
+        self.show.loaded(&mut self.game);
         self.game.check()?;
         self.rewind = None;
         self.before.clear();
@@ -692,6 +694,7 @@ impl<S: Show> Player<S> {
     /// The state of the host, at the tick where it goes on.
     fn load(&mut self, bytes: &[u8], tick: u64, hash: u64) -> Result {
         self.game.world_mut().load(bytes)?;
+        self.show.loaded(&mut self.game);
         self.game.check()?;
         let have = self.hash()?;
         if have != hash || self.ticks() != tick {
@@ -957,7 +960,7 @@ impl<S: Show> Player<S> {
     }
 
     /// The cues since the last call, for the sounds.
-    pub fn heard(&mut self) -> Vec<kepler_audio::Cue> {
+    pub fn heard(&mut self) -> Vec<crate::cues::Told> {
         self.show.heard()
     }
 

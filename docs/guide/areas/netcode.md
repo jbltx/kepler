@@ -46,7 +46,7 @@ kepler-player <project> --relay https://127.0.0.1:4434 --cert-hash <hash> --room
 
 **The start.** Each peer first says which project, documents, code and version of Kepler it runs, how many players it counts, and its state hash before the first tick. If anything differs, both stop and say what. The players get their roles by their numbers, as if they had joined a server in that order, so every peer gives the same seats.
 
-**The run.** `kepler_rollback::Session` runs each tick at once and guesses the inputs that haven't come. When a guess was wrong, it goes back and runs those ticks again. The picture then moves to the corrected place a step a frame. Inputs apply 2 ticks after the key, and the run goes at most 8 ticks past the last inputs of each peer. So it is smooth up to about 150 ms from peer to peer, and waits now and then past that. The peer that runs ahead slows down a little, so that one doesn't wait for the other at each late packet.
+**The run.** `kepler_rollback::Session` runs each tick at once and guesses the inputs that haven't come. When a guess was wrong, it goes back and runs those ticks again. The picture then moves to the corrected place a step a frame, and each [cue](audio.md#cues) still plays once. Inputs apply 2 ticks after the key, and the run goes at most 8 ticks past the last inputs of each peer. So it is smooth up to about 150 ms from peer to peer, and waits now and then past that. The peer that runs ahead slows down a little, so that one doesn't wait for the other at each late packet.
 
 **Waiting.** The player says whom it waits for. While one peer is gone, the others stand still: nobody takes its place, and it can't come back to the same run. A window that is covered plays on.
 
