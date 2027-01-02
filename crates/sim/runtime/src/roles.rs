@@ -25,12 +25,15 @@ struct Role {
 }
 
 /// The project's roles and who holds them. A player is the index of their join, as in
-/// [`Actions::player`]. A server's `Rules` is a closure that calls [`Seats::allows`].
+/// [`Actions::player`], or the number of one who left. A server's `Rules` is a closure that calls
+/// [`Seats::allows`].
 #[derive(Clone, Debug)]
 pub struct Seats {
     roles: Vec<Role>,
     /// The role of each player, `None` for one who watches.
     players: Vec<Option<usize>>,
+    /// The players that left. The next to join take their numbers, the smallest first.
+    left: BTreeSet<u32>,
 }
 
 impl Seats {
@@ -58,6 +61,7 @@ impl Seats {
         Self {
             roles,
             players: Vec::new(),
+            left: BTreeSet::new(),
         }
     }
 
@@ -65,25 +69,65 @@ impl Seats {
     /// player and the role's name, `None` if they watch. From the [`MAX_PLAYERS`]th player on,
     /// everyone watches: the runtime takes no input from them.
     pub fn join(&mut self, taker: Taker) -> (u32, Option<&str>) {
-        let player = u32::try_from(self.players.len()).unwrap_or(u32::MAX);
-        let plays = player < MAX_PLAYERS;
-        let found = self.roles.iter().position(|role| {
-            let takes = match taker {
-                Taker::Person => role.people,
-                Taker::Agent => role.agents,
-            };
-            plays && takes && role.seats.is_none_or(|seats| role.held < seats)
-        });
-        self.players.push(found);
-        let role = found.map(|i| {
-            let role = &mut self.roles[i];
-            role.held += 1;
-            role.name.as_str()
-        });
-        (player, role)
+        let player = self.next();
+        let found = (0..self.roles.len()).find(|index| self.takes(player, *index, taker));
+        self.sit(player, found);
+        (player, self.role(player))
     }
 
-    /// The role of a player, `None` if they watch or never joined.
+    /// Gives the next player the role named `role`. Returns the player. `None`, and nothing
+    /// changes, if there is no such role, or it doesn't take them or has no seat left.
+    pub fn join_as(&mut self, taker: Taker, role: &str) -> Option<u32> {
+        let player = self.next();
+        let found = self.roles.iter().position(|known| known.name == role)?;
+        if !self.takes(player, found, taker) {
+            return None;
+        }
+        self.sit(player, Some(found));
+        Some(player)
+    }
+
+    /// Takes back the seat of a player who left. The next to join gets their number.
+    pub fn leave(&mut self, player: u32) {
+        let index = usize::try_from(player).ok();
+        let Some(seat) = index.and_then(|index| self.players.get_mut(index)) else {
+            return;
+        };
+        if let Some(role) = seat.take() {
+            self.roles[role].held -= 1;
+        }
+        self.left.insert(player);
+    }
+
+    /// The number of the next player.
+    fn next(&self) -> u32 {
+        let new = || u32::try_from(self.players.len()).unwrap_or(u32::MAX);
+        self.left.first().copied().unwrap_or_else(new)
+    }
+
+    fn takes(&self, player: u32, role: usize, taker: Taker) -> bool {
+        let role = &self.roles[role];
+        let takes = match taker {
+            Taker::Person => role.people,
+            Taker::Agent => role.agents,
+        };
+        player < MAX_PLAYERS && takes && role.seats.is_none_or(|seats| role.held < seats)
+    }
+
+    /// Gives `player`, who is the [`next`](Self::next), this role.
+    fn sit(&mut self, player: u32, role: Option<usize>) {
+        if let Some(role) = role {
+            self.roles[role].held += 1;
+        }
+        self.left.remove(&player);
+        let index = usize::try_from(player).unwrap_or(usize::MAX);
+        match self.players.get_mut(index) {
+            Some(seat) => *seat = role,
+            None => self.players.push(role),
+        }
+    }
+
+    /// The role of a player, `None` if they watch left or never joined.
     #[must_use]
     pub fn role(&self, player: u32) -> Option<&str> {
         let index = (*self.players.get(usize::try_from(player).ok()?)?)?;

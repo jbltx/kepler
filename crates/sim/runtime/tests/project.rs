@@ -259,6 +259,45 @@ fn roles_refuse_an_action_a_player_may_not_send() {
 }
 
 #[test]
+fn a_player_who_leaves_gives_back_the_seat_and_the_number() {
+    let (project, _) = native();
+    let mut seats = Seats::new(&project);
+    assert_eq!(seats.join(Taker::Person), (0, Some("pilot")));
+    assert_eq!(seats.join(Taker::Person), (1, Some("helper")));
+    assert_eq!(
+        seats.join_as(Taker::Agent, "pilot"),
+        None,
+        "its seat is taken"
+    );
+    seats.leave(0);
+    assert_eq!(seats.role(0), None);
+    assert!(!seats.allows(0, &push(0, "Push", 1.0)));
+    // Twice, or one who never joined: nothing more to give back.
+    seats.leave(0);
+    seats.leave(9);
+    assert_eq!(seats.join_as(Taker::Agent, "pilot"), Some(0));
+    assert_eq!(seats.join_as(Taker::Agent, "pilot"), None);
+    assert!(seats.allows(0, &push(0, "Push", 1.0)));
+    assert_eq!(seats.role(1), Some("helper"), "the others stay");
+    assert_eq!(seats.join(Taker::Person), (2, Some("helper")));
+}
+
+#[test]
+fn a_player_joins_as_a_role_that_takes_them() {
+    let (mut project, _) = native();
+    project.roles[0].agents = false;
+    let mut seats = Seats::new(&project);
+    assert_eq!(seats.join_as(Taker::Agent, "pilot"), None);
+    assert_eq!(seats.join_as(Taker::Agent, "nobody"), None);
+    assert_eq!(seats.join_as(Taker::Agent, "watcher"), Some(0));
+    assert_eq!(seats.join_as(Taker::Person, "pilot"), Some(1));
+    for player in 2..kepler_runtime::MAX_PLAYERS {
+        assert_eq!(seats.join_as(Taker::Agent, "helper"), Some(player));
+    }
+    assert_eq!(seats.join_as(Taker::Agent, "helper"), None);
+}
+
+#[test]
 fn a_role_with_no_seat_left_watches() {
     let (mut project, _) = native();
     project.roles.retain(|r| r.name == "pilot");
