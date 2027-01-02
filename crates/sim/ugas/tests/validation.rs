@@ -360,6 +360,26 @@ fn a_late_commit_keeps_its_place_in_attempt_order() {
     assert_eq!(cancelled, ["Dash", "Ward", "Bolt"]);
 }
 
+/// An activation without an attempt, once the owner has attempts, comes after them in attempt
+/// order: so a cancel by tag ends it last.
+#[test]
+fn an_activation_without_an_attempt_comes_after_the_attempts() {
+    let (mut world, walker) = fresh();
+    start(&mut world, walker, 1, "Ward").unwrap();
+    validation::resolve(&mut world, walker, AttemptId(1), true, 0);
+    let dash = grant(&world, walker, "Dash");
+    activate(&mut world, walker, dash, None).unwrap();
+    events(&world);
+    let purge = grant(&world, walker, "Purge");
+    activate(&mut world, walker, purge, None).unwrap();
+    let cancelled: Vec<String> = events(&world)
+        .into_iter()
+        .filter(|(_, kind)| *kind == AbilityEventKind::Cancelled)
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(cancelled, ["Ward", "Dash"]);
+}
+
 #[test]
 fn an_ungrant_retires_a_pending_attempt() {
     let (mut world, walker) = fresh();
