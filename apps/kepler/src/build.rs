@@ -51,8 +51,19 @@ struct Options {
     no_compile: bool,
     /// The cargo to run, else `$CARGO` or `cargo`. Tests set it; no flag does.
     cargo: Option<PathBuf>,
-    /// The folder to cook in, else the one of `kepler play`. Tests set it; no flag does.
-    cook: Option<PathBuf>,
+    /// How to cook, else in the folder of `kepler play`. Tests set it; no flag does.
+    cook: Option<Cooking>,
+}
+
+/// How the blocks cook, for their hash.
+#[derive(Debug)]
+enum Cooking {
+    /// In this folder, as `kepler play` does.
+    In(PathBuf),
+    /// Not at all, for tests that aren't about the hash: a cook takes seconds. The module is then
+    /// the script crate's manifest.
+    #[cfg(test)]
+    Free,
 }
 
 fn parse(args: &mut Parser) -> Result<Options, Failure> {
@@ -94,7 +105,7 @@ fn build(options: Options) -> Result<u8, Failure> {
     let out = resolved(&out).map_err(failed)?;
     let cook = match options.cook {
         Some(cook) => cook,
-        None => crate::project::cook_folder(&folder).map_err(|f| failed(f.1))?,
+        None => Cooking::In(crate::project::cook_folder(&folder).map_err(|f| failed(f.1))?),
     };
     let blocks = linked(&folder, &project, &cook).map_err(failed)?;
     let earlier = earlier_build(&folder, &out).map_err(failed)?;
@@ -141,11 +152,11 @@ struct Linked {
 }
 
 /// The script crate of each block of `project` with systems, in the project's order, cooked in
-/// `cook`. A crate that doesn't cook is refused: the sandbox couldn't play it either.
+/// as `cook` says. A crate that doesn't cook is refused: the sandbox couldn't play it either.
 fn linked(
     folder: &Path,
     project: &kepler_project::Project,
-    cook: &Path,
+    cook: &Cooking,
 ) -> Result<Vec<Linked>, String> {
     let mut blocks = vec![];
     for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
@@ -170,7 +181,13 @@ fn linked(
             .ok_or_else(|| format!("{}: no [package] name", manifest.display()))?;
         let path = std::fs::canonicalize(manifest.parent().unwrap_or(Path::new(".")))
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        let module = crate::project::cooked(&manifest, cook, &block.name).map_err(|f| f.1)?;
+        let module = match cook {
+            Cooking::In(cook) => {
+                crate::project::cooked(&manifest, cook, &block.name).map_err(|f| f.1)?
+            }
+            #[cfg(test)]
+            Cooking::Free => text.into_bytes(),
+        };
         let code = xxhash_rust::xxh3::xxh3_64(&module);
         let next = Linked::new(&block.name, package, path, code, &blocks);
         blocks.push(next);
@@ -756,14 +773,16 @@ mod tests {
         assert!(output.status.success(), "{said}");
     }
 
-    /// Where the tests cook: one folder, so that cargo builds the same crate once.
-    fn cook() -> PathBuf {
-        std::env::temp_dir().join("kepler-build-cook")
+    /// Where a test of the hash cooks: a folder for each, as cooks in one folder take turns. The
+    /// tests of the build's files don't cook.
+    fn cook(test: &str) -> Cooking {
+        Cooking::In(std::env::temp_dir().join(format!("kepler-build-cook-{test}")))
     }
 
-    /// The hash that `kepler build` writes for the one block of `project`.
-    fn code(project: &Path) -> Result<u64, String> {
-        let blocks = linked(project, &loaded(project), &cook())?;
+    /// The hash that `kepler build` writes for the one block of `project`, cooked in the folder
+    /// of `test`.
+    fn code(project: &Path, test: &str) -> Result<u64, String> {
+        let blocks = linked(project, &loaded(project), &cook(test))?;
         Ok(blocks[0].code)
     }
 
@@ -779,7 +798,7 @@ mod tests {
         // The bytes that `kepler play` cooks, in a folder of its own.
         let play = std::env::temp_dir().join("kepler-build-play");
         let wasm = crate::project::cooked(&script, &play, "drift").unwrap();
-        let blocks = linked(&folder, &loaded(&folder), &cook()).unwrap();
+        let blocks = linked(&folder, &loaded(&folder), &cook("links")).unwrap();
         assert_eq!(
             blocks,
             [Linked {
@@ -808,10 +827,11 @@ mod tests {
         assert!(table.contains_key("workspace"), "{manifest}");
     }
 
-    /// The hash follows the code that the compiler reads: a changed system or a linked file's
-    /// contents give another; the folder, a file that no build reads and a build folder don't.
+    /// The hash follows the code that the compiler reads, not the folder, a file that no build
+    /// reads or a build folder.
     #[test]
-    fn the_hash_follows_the_compiled_code() {
+    fn the_hash_follows_only_the_compiled_code() {
+        let code = |project: &Path| code(project, "same");
         let first = neutral("hash-a");
         let second = neutral("hash-b");
         let same = code(&first).unwrap();
@@ -823,11 +843,22 @@ mod tests {
         std::fs::create_dir_all(script.join("target/release")).unwrap();
         std::fs::write(script.join("target/release/drift"), "built").unwrap();
         assert_eq!(code(&second).unwrap(), same, "unrelated files");
+        for folder in [&first, &second] {
+            std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+        }
+    }
 
+    /// A changed system or a linked file's contents give another hash.
+    #[test]
+    fn the_hash_follows_the_compiled_code() {
+        let code = |project: &Path| code(project, "changed");
+        let project = neutral("hash-c");
+        let same = code(&project).unwrap();
+        let script = project.join(DRIFT);
         let system = script.join("src/drift.rs");
         let text = std::fs::read_to_string(&system).unwrap();
         std::fs::write(&system, text.replace("+ 1.0", "+ 2.0")).unwrap();
-        let changed = code(&second).unwrap();
+        let changed = code(&project).unwrap();
         assert_ne!(changed, same, "a changed system");
 
         // A source file that is a link counts by what it leads to.
@@ -835,13 +866,11 @@ mod tests {
         {
             std::fs::rename(&system, script.join("drift.txt")).unwrap();
             std::os::unix::fs::symlink("../drift.txt", &system).unwrap();
-            assert_eq!(code(&second).unwrap(), changed, "a link to the same code");
+            assert_eq!(code(&project).unwrap(), changed, "a link to the same code");
             std::fs::write(script.join("drift.txt"), &text).unwrap();
-            assert_eq!(code(&second).unwrap(), same, "a link to other code");
+            assert_eq!(code(&project).unwrap(), same, "a link to other code");
         }
-        for folder in [&first, &second] {
-            std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
-        }
+        std::fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 
     /// Code that the sandbox can't name by its module isn't built: a crate that depends on another
@@ -862,7 +891,7 @@ mod tests {
         let _ = writeln!(text, "other = {{ path = {:?} }}", other);
         std::fs::write(&manifest, text).unwrap();
         lock(&project.join(DRIFT));
-        let said = code(&project).unwrap_err();
+        let said = code(&project, "path").unwrap_err();
         assert!(said.starts_with("the block `drift` doesn't cook"), "{said}");
         assert!(said.contains("depends on other"), "{said}");
         std::fs::remove_dir_all(project.parent().unwrap()).unwrap();
@@ -872,7 +901,7 @@ mod tests {
     #[test]
     fn a_block_with_only_wasm_can_not_link() {
         let folder = engine_path(RUNTIME);
-        let said = linked(&folder, &loaded(&folder), &cook()).unwrap_err();
+        let said = linked(&folder, &loaded(&folder), &Cooking::Free).unwrap_err();
         assert!(
             said.starts_with("the block `drift` brings its systems as"),
             "{said}"
@@ -1052,7 +1081,7 @@ mod tests {
             project: Some(project.to_owned()),
             out: Some(out.to_owned()),
             cargo: Some(cargo),
-            cook: Some(cook()),
+            cook: Some(Cooking::Free),
             ..Options::default()
         })
     }
@@ -1337,7 +1366,7 @@ mod tests {
                 project: Some(project.clone()),
                 out: Some(out.clone()),
                 cargo: Some(cargo_for(&scratch, name, &built)),
-                cook: Some(cook()),
+                cook: Some(Cooking::Free),
                 ..Options::default()
             })
             .ok()
@@ -1398,7 +1427,7 @@ mod tests {
             project: Some(project.to_owned()),
             out: Some(out.to_owned()),
             no_compile: true,
-            cook: Some(cook()),
+            cook: Some(Cooking::Free),
             ..Options::default()
         })
     }
@@ -1487,7 +1516,7 @@ mod tests {
             project: Some(project.clone()),
             out: Some(out.clone()),
             no_compile: true,
-            cook: Some(cook()),
+            cook: Some(Cooking::Free),
             ..Options::default()
         };
         assert_eq!(build(options).ok(), Some(DONE));
