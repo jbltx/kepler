@@ -714,3 +714,32 @@ fn a_copy_with_no_manifest_or_a_broken_one_is_refused() {
     assert!(why.contains("blocks/acid/block.toml"), "{why}");
     assert!(why.contains("with this update"), "{why}");
 }
+
+/// A path can be fine in the block and too long in the project.
+#[test]
+fn a_path_that_is_too_long_in_the_project_is_refused() {
+    let long = format!("entities/{}.yaml", "a".repeat(110));
+    let mut block_files = mist("1.0.0", true);
+    let tags = block_files.remove("entities/heat.yaml").unwrap();
+    block_files.insert(long.clone(), tags);
+    let manifest = block_files["block.toml"].replace("entities/heat.yaml", &long);
+    block_files.insert("block.toml".into(), manifest);
+    let plan = add(
+        &block(block_files),
+        &Game::new(project()),
+        &origin(),
+        &Targets::default(),
+    );
+    let why = plan.unwrap_err().to_string();
+    assert!(why.contains("128"), "{why}");
+}
+
+#[test]
+fn blocks_that_are_no_list_of_tables_are_refused() {
+    let entry = "\n[[blocks]]\nname = \"walk\"\npath = \"blocks/walk\"\n";
+    let why = refused(entry, "blocks = \"walk\"\n");
+    assert!(
+        why.contains("`blocks` has to be a list of [[blocks]]"),
+        "{why}"
+    );
+}

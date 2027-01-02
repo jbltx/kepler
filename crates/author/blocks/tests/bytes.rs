@@ -354,3 +354,46 @@ fn a_block_keeps_its_tables_in_its_folder() {
         .to_string();
     assert!(why.starts_with("figures.toml: it isn't TOML"), "{why}");
 }
+
+/// A project keeps the block's bytes in `blocks/<name>/`, also as the first block that it has. An
+/// update brings a new sound, and a picture that the project changed stays.
+#[test]
+fn a_project_takes_the_bytes_of_a_block_and_of_its_update() {
+    let root = folder("bytes-project");
+    put(
+        &root,
+        "project.toml",
+        b"name = \"cave\"\ndocuments = [\"entities\"]\n",
+    );
+    let game = Game::read(&root).unwrap();
+    let plan = add(&glow(), &game, &origin(), &Targets::default()).unwrap();
+    game.write(&root, &plan).unwrap();
+    for (name, bytes) in glow_bytes() {
+        let copy = format!("blocks/glow/{name}");
+        assert_eq!(fs::read(root.join(&copy)).unwrap(), bytes, "{copy}");
+        assert!(!root.join(&name).exists(), "{name}");
+    }
+    let project = || fs::read_to_string(root.join("project.toml")).unwrap();
+    let text = project();
+    assert!(
+        text.contains("[[blocks]]\nname = \"glow\"\npath = \"blocks/glow\"\n"),
+        "{text}"
+    );
+
+    let (sound, picture): (&[u8], &[u8]) = (
+        b"RIFF\x00\x00\x00\x00WAVEnew",
+        b"\x89PNG\r\n\x1a\nthe project's",
+    );
+    put(&root, "blocks/glow/textures/glow.png", picture);
+    let game = Game::read(&root).unwrap();
+    let newer = next(&[("sounds/hum.wav", sound)]);
+    let done = update(&newer, &game, &origin(), &BTreeMap::new());
+    let done = done.unwrap_or_else(|why| panic!("{why}"));
+    game.write(&root, &done.plan).unwrap();
+    let copy = |name: &str| fs::read(root.join("blocks/glow").join(name)).unwrap();
+    assert_eq!(copy("sounds/hum.wav"), sound);
+    assert_eq!(copy("textures/glow.png"), picture);
+    assert_eq!(copy("models/glow.glb"), GLB);
+    assert_eq!(project(), text);
+    let _ = fs::remove_dir_all(&root);
+}
