@@ -1,4 +1,5 @@
 {
+  "seed": "0000000000000007",
   "steps": [
     { "observe": "start" },
     { "expect": "player-1", "attributes": { "Health": 100 }, "without": ["Round.Won", "Round.Lost"] },

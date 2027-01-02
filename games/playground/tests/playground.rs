@@ -29,7 +29,13 @@ fn loaded() -> Project {
 fn native(project: &Project) -> Runtime {
     let script = Script::native(kepler_block_seek::SCRIPT).unwrap();
     let scripts = BTreeMap::from([("seek".to_string(), (script, 1))]);
-    Runtime::new(project, scripts, SEED).unwrap()
+    seated(Runtime::new(project, scripts, SEED).unwrap())
+}
+
+/// Seats the player of a playtest as `kepler play` does: in the first role with a seat.
+fn seated(mut runtime: Runtime) -> Runtime {
+    assert!(runtime.seat(0, Some("driver")));
+    runtime
 }
 
 /// What a playtest sees at a label.
@@ -236,7 +242,7 @@ fn the_cooked_block_plays_with_the_bits_of_native_code() {
     let wasm = || {
         let script = Script::wasm(&Engine::new(), &code).unwrap();
         let scripts = BTreeMap::from([("seek".to_string(), (script, 1))]);
-        Runtime::new(&project, scripts, SEED).unwrap()
+        seated(Runtime::new(&project, scripts, SEED).unwrap())
     };
     for playtest in ["drive.json", "seekers-reach.json"] {
         let got = play(&mut wasm(), playtest);
