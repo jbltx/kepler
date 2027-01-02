@@ -117,6 +117,13 @@ impl Picture {
         }
         controls.frame(&self.framed, elapsed);
     }
+
+    /// The camera of `controls` moves for a frame that took `elapsed`. Its own controls act first:
+    /// it must fit what it frames from where it looks in this frame, not in the last one.
+    pub fn film<G: Game>(&self, controls: &mut impl Controls<G>, elapsed: Duration) {
+        controls.drive(elapsed);
+        self.aim(controls, elapsed);
+    }
 }
 
 impl<S: Show> Player<S> {

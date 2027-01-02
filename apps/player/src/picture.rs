@@ -67,8 +67,7 @@ pub fn play<S: Show>(
         // A seat that the script takes may bring another camera.
         controls.shape(aspect);
         let picture = player.picture();
-        picture.aim(&mut controls, Duration::from_secs(1) / 60);
-        controls.drive(Duration::from_secs(1) / 60);
+        picture.film(&mut controls, Duration::from_secs(1) / 60);
         let frame = canvas.frame();
         renderer.draw_with_figures(
             gpu,

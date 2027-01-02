@@ -874,6 +874,37 @@ bindings:
         assert!((rig.value(Axis::Yaw) - 45.0).abs() < 0.01);
     }
 
+    /// A camera that turns fits what it frames from where it looks now, not a frame late: seen from
+    /// the end of a row it is near, and from the side it must be far back.
+    #[test]
+    fn a_camera_that_turns_fits_what_it_frames_in_the_same_frame() {
+        let mut project = project(true);
+        let camera = &mut project.cameras[0];
+        camera.follow = None;
+        camera.position = [0.0, 0.0, -1.0];
+        camera.frame = Some(kepler_project::Frame {
+            names: vec![],
+            distance: [1.0, 500.0],
+            margin: 1.0,
+        });
+        let mut drive = Drive::new(&project);
+        let picture = crate::player::Picture {
+            framed: vec![Vec3::new(0.0, 0.0, -20.0), Vec3::new(0.0, 0.0, 20.0)],
+            ..Default::default()
+        };
+        let far = |v: &View| (v.eye - v.target).length();
+        drive.key("Key.K", true);
+        // A quarter turn in one frame.
+        picture.film(&mut drive, Duration::from_secs(1));
+        let filmed = drive.view();
+        picture.aim(&mut drive, Duration::MAX);
+        let settled = drive.view();
+        assert!(
+            (far(&filmed) - far(&settled)).abs() < 1e-3,
+            "{filmed:?} {settled:?}"
+        );
+    }
+
     /// A camera with nothing to follow still moves by its controls.
     #[test]
     fn the_rig_moves_without_a_focus() {

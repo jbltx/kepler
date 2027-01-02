@@ -411,8 +411,7 @@ impl Open {
         let size = self.window.inner_size();
         controls.shape(size.width as f32 / size.height as f32);
         let picture = player.picture();
-        picture.aim(controls, elapsed.unwrap_or_default());
-        controls.drive(elapsed.unwrap_or_default());
+        picture.film(controls, elapsed.unwrap_or_default());
         self.settings.apply(&mut self.renderer, &self.gpu, post);
         self.renderer.draw_with_figures(
             &self.gpu,
