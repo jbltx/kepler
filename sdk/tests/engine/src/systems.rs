@@ -21,6 +21,8 @@ const PLAYED: &str = "played.answers";
 struct Players {
     tick: u32,
     random: Pcg32,
+    /// Who controls what: nothing until `SystemPlays`.
+    controlled: BTreeMap<Entity, u32>,
 }
 
 impl SystemHost for Players {
@@ -33,15 +35,8 @@ impl SystemHost for Players {
     fn random(&mut self) -> &mut Pcg32 {
         &mut self.random
     }
-    /// The second player controls entity 5, the first entity 7, the third index 3 of generation 1,
-    /// and nobody entity 6. As an `Entity`, the last comes first.
     fn controlled(&self) -> BTreeMap<Entity, u32> {
-        let again = Entity::from_bits(1 << 32 | 3);
-        BTreeMap::from([
-            (Entity::from_bits(7), 0),
-            (Entity::from_bits(5), 1),
-            (again, 2),
-        ])
+        self.controlled.clone()
     }
     fn space(&self) -> Option<Space> {
         Some(space)
@@ -186,6 +181,7 @@ pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String
     let mut players = Players {
         tick: 0,
         random: Pcg32::new(9, 3),
+        controlled: BTreeMap::new(),
     };
     for tick in 0..ticks {
         players.tick = tick;
@@ -233,6 +229,22 @@ pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String
     )
     .unwrap();
     world.add_part(PLAYED, Values(vec![]));
+    // Two players control entities of mixed generations, whose order as an `Entity` isn't that of
+    // their numbers, and a third one that is gone.
+    let mut again = world.spawn();
+    for _ in 0..3 {
+        assert!(world.despawn(again));
+        again = world.spawn();
+    }
+    let other = world.spawn();
+    let mut controlled = BTreeMap::from([(again, 0), (other, 1)]);
+    let in_order: Vec<u64> = controlled.keys().map(|e| e.to_bits()).collect();
+    let mut numbers = in_order.clone();
+    numbers.sort_unstable();
+    assert_ne!(numbers, in_order, "the generations aren't mixed");
+    assert!(!world.contains(first[0]));
+    controlled.insert(first[0], 9);
+    players.controlled = controlled;
     let result = mischief.run_system("SystemPlays", &mut world, &mut players);
     let played = world.part::<Values>(PLAYED).0.clone();
     let result = result.map_err(|f| f.to_string());

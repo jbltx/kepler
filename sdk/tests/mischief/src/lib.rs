@@ -572,11 +572,15 @@ impl kepler_sdk::System for SystemPlays {
         answers.push(yes(tick.try_ability(5, "Strike", 7)));
         answers.push(yes(tick.has_attribute(5, "Health")));
         answers.push(yes(tick.has_attribute(5, "Speed")));
-        let player = |entity| tick.player_of(entity).map_or(-1.0, f64::from);
-        answers.extend([player(5), player(6), player(1 << 32 | 3)]);
-        for (entity, player) in tick.controlled() {
-            answers.extend([entity as f64, f64::from(player)]);
-        }
+        // How many players control an entity, whether by the lowest number first, whether
+        // `player_of` finds each, and the player of an entity that no world has.
+        let listed = tick.controlled();
+        answers.push(listed.len() as f64);
+        answers.push(yes(listed.windows(2).all(|w| w[0].0 < w[1].0)));
+        answers.push(yes(listed
+            .iter()
+            .all(|(e, p)| tick.player_of(*e) == Some(*p))));
+        answers.push(tick.player_of(u64::MAX).map_or(-1.0, f64::from));
         tick.set_resource("played.answers", &answers);
     }
 }

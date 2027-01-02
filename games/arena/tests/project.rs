@@ -340,6 +340,71 @@ fn the_cooked_blocks_play_with_the_bits_of_native_code() {
         walk_beside_a_despawned_goblin(cooked()),
         walk_beside_a_despawned_goblin(native())
     );
+    let drift = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/sim/runtime/tests/project/blocks/drift/systems/drift/Cargo.toml");
+    let drift = cook.cook(&drift).unwrap();
+    let drift = cook.store().get(drift.hash).unwrap().unwrap();
+    let wasm = |block: &str| {
+        let found = code.iter().find(|(name, _)| *name == block);
+        let code = found.map_or(&drift, |(_, code)| code);
+        Script::wasm(&Engine::new(), code).unwrap()
+    };
+    assert_eq!(walk_after_a_drop(wasm), walk_after_a_drop(native_script));
+}
+
+/// Arena with the drift block of the runtime's tests, whose `Drop` despawns `goblin-1` in the
+/// first tick, right before the walk.
+fn dropping() -> Project {
+    let mut project = loaded();
+    let drift =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project");
+    let drift = kepler_project::load(&drift).unwrap_or_else(|p| panic!("{p:#?}"));
+    let mut block = drift.blocks[0].clone();
+    block.systems = vec!["Drop".into()];
+    project.blocks.push(block);
+    project.tick.push(kepler_project::SystemRef {
+        block: "drift".into(),
+        system: "Drop".into(),
+    });
+    let walk = kepler_project::Step::System(0);
+    assert_eq!(project.tick[0].system, "Walk");
+    let at = project.order.iter().position(|step| *step == walk).unwrap();
+    let drop = kepler_project::Step::System(project.tick.len() - 1);
+    project.order.insert(at, drop);
+    let start = project
+        .starts
+        .iter_mut()
+        .find(|s| s.placement == "goblin-1");
+    let start = start.unwrap();
+    start.components.insert("drift_drop".into(), vec![1.0]);
+    project
+}
+
+/// Runs [`dropping`] with the blocks' systems from `script`, player 1 controlling `goblin-1`, and
+/// the hero walking right. Where the hero stands after.
+fn walk_after_a_drop(script: impl Fn(&str) -> Script) -> [f32; 3] {
+    let names = BLOCKS.map(|(block, _)| block).into_iter().chain(["drift"]);
+    let scripts = names.map(|block| (block.to_owned(), (script(block), 1)));
+    let mut runtime = seated(Runtime::new(&dropping(), scripts.collect(), SEED).unwrap());
+    assert!(runtime.seat(1, Some("goblin-mind")));
+    let goblin = runtime.entity("goblin-1").unwrap();
+    play(&mut runtime, "move-right.json");
+    assert!(!runtime.world().contains(goblin));
+    place(&runtime, "player-1")
+}
+
+/// A system despawns the goblin that player 1 controls, and the walk runs in the same tick: it
+/// doesn't see the goblin, and walks the hero.
+#[test]
+fn the_walk_runs_after_a_despawn_in_the_same_tick() {
+    let [x, _, _] = walk_after_a_drop(native_script);
+    assert!((x - 5.0).abs() < 0.2, "{x}");
+}
+
+fn native_script(block: &str) -> Script {
+    let found = BLOCKS.iter().find(|(name, _)| *name == block);
+    let script = found.map_or(kepler_runtime_test_drift::SCRIPT, |(_, script)| *script);
+    Script::native(script).unwrap()
 }
 
 /// Despawns the goblin that player 1 controls, then walks the hero right: the walk fails on no

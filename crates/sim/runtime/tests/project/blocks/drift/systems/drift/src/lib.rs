@@ -5,11 +5,12 @@
 //! its handle. `Shun` takes a warmed body out of the regions and keeps it out, for the test of
 //! regions in wasm. `Strike` tries an ability of each body on the others, for the test of abilities
 //! in wasm. `Pace` counts by a component that the project gives at the start. `Owner` writes who
-//! controls each entity that a player controls.
+//! controls each entity that a player controls. `Drop` despawns what the project marks.
 
 #![no_std]
 
 mod drift;
+mod drop;
 mod owner;
 mod pace;
 mod score;
@@ -19,6 +20,7 @@ mod twice;
 mod warm;
 
 use drift::Drift;
+use drop::Drop;
 use owner::Owner;
 use pace::Pace;
 use score::Score;
@@ -36,4 +38,5 @@ kepler_sdk::script! {
     system "Strike" = Strike;
     system "Pace" = Pace;
     system "Owner" = Owner;
+    system "Drop" = Drop;
 }

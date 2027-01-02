@@ -339,7 +339,7 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert_eq!(
         cooked.names,
         [
-            "Drift", "Owner", "Pace", "Score", "Shun", "Strike", "Twice", "Warm"
+            "Drift", "Drop", "Owner", "Pace", "Score", "Shun", "Strike", "Twice", "Warm"
         ]
     );
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
@@ -407,6 +407,12 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let hashes = own(&mut owned);
     assert!(owned.take_failures().is_empty());
     assert_eq!(hashes, own(&mut start(&owning())));
+
+    // `Drop` despawns an entity that a player controls, and `Owner` asks in the same tick.
+    let mut dropped = wasm(&dropping());
+    let hashes = drop_and_own(&mut dropped);
+    assert_eq!(dropped.take_failures(), Vec::<String>::new());
+    assert_eq!(hashes, drop_and_own(&mut start(&dropping())));
 }
 
 /// The project of `tests/strike`, with `Strike` of the drift block as its only system.
@@ -460,6 +466,54 @@ fn own(runtime: &mut Runtime) -> Vec<u64> {
     runtime.tick().unwrap();
     hashes.push(runtime.world().hash().unwrap());
     hashes
+}
+
+/// [`owning`] with `Drop` before `Owner` in the tick, and `slow` marked to drop.
+fn dropping() -> Project {
+    let mut project = owning();
+    project.blocks[0].systems.push("Drop".into());
+    project.tick.insert(
+        0,
+        kepler_project::SystemRef {
+            block: "drift".into(),
+            system: "Drop".into(),
+        },
+    );
+    project.order.push(Step::System(1));
+    project.starts = vec![kepler_project::Start {
+        scene: "Row".into(),
+        placement: "slow".into(),
+        components: BTreeMap::from([("drift_drop".into(), vec![1.0])]),
+    }];
+    project
+}
+
+/// Seats players 1 and 2 as pilots before the first tick, which drops the entity of player 1, and
+/// the hash after each of 3 ticks.
+fn drop_and_own(runtime: &mut Runtime) -> Vec<u64> {
+    assert!(runtime.seat(1, Some("pilot")));
+    assert!(runtime.seat(2, Some("pilot")));
+    (0..3)
+        .map(|_| {
+            runtime.tick().unwrap();
+            runtime.world().hash().unwrap()
+        })
+        .collect()
+}
+
+/// A system that asks after another one despawned an entity in the same tick doesn't get it.
+#[test]
+fn an_entity_despawned_in_the_tick_is_nobodys_for_the_next_system() {
+    let mut runtime = start(&dropping());
+    let (slow, fast) = (
+        runtime.entity("slow").unwrap(),
+        runtime.entity("fast").unwrap(),
+    );
+    drop_and_own(&mut runtime);
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert!(!runtime.world().contains(slow));
+    assert_eq!(owner(&runtime, "fast"), Some(vec![2.0]));
+    assert_eq!(runtime.player_of(fast), Some(2));
 }
 
 /// An entity that a system despawned is nobody's, and the other seat keeps its entity, also after a

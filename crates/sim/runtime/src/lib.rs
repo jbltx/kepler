@@ -780,6 +780,7 @@ impl Runtime {
             // No roles: nobody holds one.
             return true;
         }
+        let before = self.seat_entities();
         let mut seated = self.world.resource_mut::<Seated>();
         if seated.0.len() <= index {
             seated.0.resize(index + 1, None);
@@ -795,12 +796,24 @@ impl Runtime {
             // the player may send.
             return true;
         }
-        // The edges of the last role end with it: the new one sees held actions as pressed now,
-        // and never the release of a press it didn't get.
-        if let Some(on) = self.world.resource_mut::<On>().0.get_mut(index) {
-            on.clear();
+        // The edges of the last role end with it, and those of each player whose entity changed
+        // with it, such as a holder who moves on when a numbered one joins: the new entity sees
+        // held actions as pressed now, and never the release of a press it didn't get.
+        let after = self.seat_entities();
+        let mut on = self.world.resource_mut::<On>();
+        for (held, player) in on.0.iter_mut().zip(0..) {
+            if player == index || before.get(player) != after.get(player) {
+                held.clear();
+            }
         }
         true
+    }
+
+    /// The entity of each player's seat, as [`Runtime::seat_entity`] says.
+    fn seat_entities(&self) -> Vec<Option<Entity>> {
+        (0..MAX_PLAYERS)
+            .map(|player| self.seat_entity(player))
+            .collect()
     }
 
     /// Takes an input of a run: actions as [`Game::input`] takes them, a seat as [`Runtime::seat`]

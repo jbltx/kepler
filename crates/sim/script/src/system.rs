@@ -242,12 +242,15 @@ impl Tick {
     /// For each entity that a player controls, 8 bytes of the entity and 4 of the player, by the
     /// entity's number as a script has it, the lowest first. Not by the order of [`Entity`], which
     /// goes by index before generation: a script searches the list by its number. Pays for the
-    /// bytes before it makes them, as [`Tick::entities`] does.
+    /// bytes before it makes them, as [`Tick::entities`] does. An entity that the world no longer
+    /// has, such as one that a system despawned earlier in the tick, is left out.
     pub fn controlled(&mut self, budget: &mut Budget) -> Result<Vec<u8>, Error> {
-        budget.pay(self.controlled.len().saturating_mul(12))?;
+        let world = &self.world;
         let mut pairs: Vec<(u64, u32)> = (self.controlled.iter())
+            .filter(|(entity, _)| world.contains(**entity))
             .map(|(entity, player)| (entity.to_bits(), *player))
             .collect();
+        budget.pay(pairs.len().saturating_mul(12))?;
         pairs.sort_unstable();
         let pair = |(entity, player): (u64, u32)| {
             let mut bytes = entity.to_le_bytes().to_vec();
@@ -385,15 +388,28 @@ mod tests {
 
     #[test]
     fn the_controlled_entities_pay_before_they_copy() {
-        let mut tick = tick(World::new(), vec![]);
-        // Index 0 of generation 1 comes first as an `Entity`, last by its number.
-        let [mine, theirs, again] = [4, 3, 1 << 32].map(kepler_ecs::Entity::from_bits);
-        tick.controlled = BTreeMap::from([(mine, 0), (theirs, 2), (again, 5)]);
+        let mut world = World::new();
+        let spawned: Vec<_> = (0..5).map(|_| world.spawn()).collect();
+        assert!(world.despawn(spawned[2]));
+        assert!(world.despawn(spawned[0]));
+        // Index 0 of a later generation comes first as an `Entity`, last by its number.
+        let again = world.spawn();
+        assert_eq!(again.to_bits() as u32, 0);
+        assert!(again.to_bits() > spawned[4].to_bits());
+        let [mine, theirs] = [spawned[4], spawned[3]];
+        let mut tick = tick(world, vec![]);
+        // The despawned one is left out.
+        let gone = spawned[2];
+        tick.controlled = BTreeMap::from([(mine, 0), (theirs, 2), (again, 5), (gone, 7)]);
         let mut budget = Budget::default();
         let bytes = tick.controlled(&mut budget).unwrap();
-        assert_eq!(bytes[..12], [3, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]);
-        assert_eq!(bytes[12..24], [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(bytes[24..], [0, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0]);
+        let pair = |entity: kepler_ecs::Entity, player: u32| {
+            let mut bytes = entity.to_bits().to_le_bytes().to_vec();
+            bytes.extend(player.to_le_bytes());
+            bytes
+        };
+        let expected = [pair(theirs, 2), pair(mine, 0), pair(again, 5)].concat();
+        assert_eq!(bytes, expected);
         // One byte short of 12 for each of the three.
         let mut budget = Budget::default();
         budget.pay(MAX_BYTES - 2 * ITEM_COST - 35).unwrap();

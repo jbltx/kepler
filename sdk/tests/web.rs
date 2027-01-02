@@ -379,33 +379,16 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     assert!(native.lines().any(|l| l == line), "{native}");
     // Each answer from UGAS came back whole. The fake UGAS of the test engine gives them.
     let played = [
-        11.0,
-        -6.0,
-        10.0,
-        1.0, // attribute, base, tag count, has tag
-        9.0,
-        -1.0,
-        3.0, // the handle of one applied, one refused, removed
-        1.0,
-        1.0,
-        0.0, // granted, revoked, none to revoke
-        6.0,
-        1.0,
-        0.0,
-        1.0, // regions left, kept out, not let in, let in
-        1.0,
-        0.0, // an ability started on one target, not on another
-        1.0,
-        0.0, // an attribute the entity has, and one it lacks
-        1.0,
-        -1.0,
-        2.0, // player 1 controls one entity, nobody the next, player 2 a later generation
-        5.0,
-        1.0,
-        7.0,
-        0.0,
-        4294967299.0,
-        2.0, // all that players control, the lowest number first
+        11.0, -6.0, 10.0, 1.0, // attribute, base, tag count, has tag
+        9.0, -1.0, 3.0, // the handle of one applied, one refused, removed
+        1.0, 1.0, 0.0, // granted, revoked, none to revoke
+        6.0, 1.0, 0.0, 1.0, // regions left, kept out, not let in, let in
+        1.0, 0.0, // an ability started on one target, not on another
+        1.0, 0.0,  // an attribute the entity has, and one it lacks
+        2.0,  // two entities that players control, and none that is gone
+        1.0,  // the lowest number first, though their generations are mixed
+        1.0,  // `player_of` finds each
+        -1.0, // nobody controls an entity that no world has
     ];
     let line = format!("SystemPlays: Ok(()), answers: {played:?}");
     assert!(native.lines().any(|l| l == line), "{native}");

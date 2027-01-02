@@ -22,6 +22,8 @@ kepler-arena-block-perception = { path = "blocks/perception/systems/perception" 
 kepler-arena-block-reach = { path = "blocks/reach/systems/reach" }
 kepler-arena-block-rounds = { path = "blocks/rounds/systems/rounds" }
 kepler-arena-block-walk = { path = "blocks/walk/systems/walk" }
+# A system that despawns what a test marks, to test the walk after a despawn in the same tick.
+kepler-runtime-test-drift = { path = "../../crates/sim/runtime/tests/project/blocks/drift/systems/drift" }
 kepler-anim = { workspace = true }
 # `tests/blocks.rs` updates arena's copies of the blocks as `kepler block update` does.
 kepler-blocks = { workspace = true }

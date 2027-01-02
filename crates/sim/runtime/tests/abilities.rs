@@ -332,6 +332,40 @@ fn without_roles_that_control_the_entity_is_that_of_the_player_index() {
     assert_eq!(runtime.player_of(runtime.entity("free").unwrap()), None);
 }
 
+/// A holder who moves on to another entity when a numbered holder joins starts its edges again: the
+/// release of a press on the first entity activates nothing on the second.
+#[test]
+fn a_holder_who_moves_on_starts_the_edges_again() {
+    let mut runtime = native(&numbered(Some(2)));
+    let (mine, free) = (runtime.entity("mine"), runtime.entity("free"));
+    assert!(runtime.seat(0, Some("pilot")));
+    assert_eq!(runtime.seat_entity(0), mine);
+    runtime.input(&press(0, &["Let"])).unwrap();
+    runtime.tick().unwrap();
+    assert!(runtime.seat(1, Some("pilot")));
+    assert_eq!(runtime.seat_entity(0), free, "it moved on");
+    runtime.tick().unwrap();
+    assert_eq!(count(&runtime, "free", "Lets"), 0.0);
+    assert_eq!(count(&runtime, "mine", "Lets"), 0.0);
+}
+
+/// Nothing fires on an entity that a system despawned, also the release of a press it got.
+#[test]
+fn nothing_fires_on_a_despawned_entity() {
+    let mut runtime = native(&by_role());
+    let mine = runtime.entity("mine").unwrap();
+    assert!(runtime.seat(0, Some("pilot")));
+    runtime.input(&press(0, &["Let"])).unwrap();
+    runtime.tick().unwrap();
+    assert!(runtime.world_mut().despawn(mine));
+    runtime.tick().unwrap();
+    runtime.input(&press(0, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert_eq!(counts(&runtime, "free"), [3.0, 0.0, 0.0, 0.0]);
+    assert_eq!(runtime.seat_entity(0), None);
+}
+
 /// Where input goes by `playerIndex`, a seat changes no edge: an action held across it is let go as
 /// usual.
 #[test]

@@ -1730,6 +1730,7 @@ dependencies = [
  "kepler-protocol",
  "kepler-replay",
  "kepler-runtime",
+ "kepler-runtime-test-drift",
  "kepler-script",
  "kepler-sdk",
  "kepler-ugas",
