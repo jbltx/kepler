@@ -1,0 +1,7 @@
+kind: InputAction
+name: Zap
+valueType: Digital
+---
+kind: InputAction
+name: Boost
+valueType: Digital

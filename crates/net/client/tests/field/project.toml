@@ -1,0 +1,51 @@
+# A neutral project for the net tests over kepler-runtime. Player 0 controls a ball whose abilities
+# its input actions activate: `Zap`, which its role may send, and `Boost`, which no role may. Bodies
+# fall from high up, and some cross a region on their way down, which raises their `Speed` while
+# they are inside. So the snapshots hold UGAS, physics and regions that change during the round.
+name = "net-field"
+documents = ["entities"]
+input = ["input"]
+
+[[roles]]
+name = "pilot"
+seats = 1
+actions = ["Zap"]
+
+[[roles]]
+name = "watcher"
+
+[[bodies]]
+placement = "ball"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+# Through the region at once, then out of it below.
+[[bodies]]
+placement = "quick"
+shape = "box"
+half = [0.5, 0.5, 0.5]
+motion = "dynamic"
+velocity = [3, 0, 0]
+
+# Into the region after 3 s, from the left.
+[[bodies]]
+placement = "slow"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+velocity = [2, 0, 0]
+
+# Into the region after 1.5 s, from the right.
+[[bodies]]
+placement = "back"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+velocity = [-4, 0, 0]
+
+[[bodies]]
+placement = "floor"
+shape = "box"
+half = [40, 5, 40]
+motion = "static"

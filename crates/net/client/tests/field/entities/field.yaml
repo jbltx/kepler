@@ -1,0 +1,123 @@
+kind: TagRegistry
+tags:
+  - tag: Cooldown.Zap
+    description: Zap is on cooldown
+    allowMultiple: false
+---
+kind: AttributeSet
+name: ThingSet
+attributes:
+  - name: Speed
+    defaultBaseValue: 1.0
+  - name: Energy
+    defaultBaseValue: 100.0
+  - name: Zaps
+    defaultBaseValue: 0.0
+  - name: Boosts
+    defaultBaseValue: 0.0
+---
+kind: GameplayEffect
+name: Warmth
+durationPolicy: Infinite
+modifiers:
+  - attribute: Speed
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayEffect
+name: Spend
+durationPolicy: Instant
+modifiers:
+  - attribute: Energy
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -1.0
+---
+kind: GameplayEffect
+name: Rest
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 0.5
+grantedTags:
+  - Cooldown.Zap
+---
+kind: GameplayEffect
+name: Zapped
+durationPolicy: Instant
+modifiers:
+  - attribute: Zaps
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayEffect
+name: Boosted
+durationPolicy: Infinite
+modifiers:
+  - attribute: Boosts
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayAbility
+name: ZapAbility
+cost: Spend
+cooldown: Rest
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Zapped
+---
+kind: GameplayAbility
+name: BoostAbility
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Boosted
+---
+kind: GameplayController
+name: Pilot
+attributeSets:
+  - name: ThingSet
+abilities:
+  - abilityClass: ZapAbility
+    inputId: Zap
+  - abilityClass: BoostAbility
+    inputId: Boost
+---
+kind: GameplayController
+name: Thing
+attributeSets:
+  - name: ThingSet
+---
+kind: Scene
+name: Field
+placements:
+  - controller: Pilot
+    instanceId: ball
+    playerIndex: 0
+    position: [0, 0, 0]
+  - controller: Thing
+    instanceId: quick
+    position: [2, 0, 0]
+  - controller: Thing
+    instanceId: slow
+    position: [-3, 40, 0]
+  - controller: Thing
+    instanceId: back
+    position: [11, 60, 0]
+  - controller: Thing
+    instanceId: floor
+    position: [0, -85, 0]
+regions:
+  - name: Warm
+    shape: Box
+    origin: [4, 0, 0]
+    halfExtents: [1, 70, 1]
+    appliedEffects: [Warmth]

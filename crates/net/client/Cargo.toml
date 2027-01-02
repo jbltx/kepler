@@ -22,3 +22,8 @@ kepler-testgame = { workspace = true }
 kepler-delta = { workspace = true }
 kepler-netsim = { workspace = true }
 kepler-server = { workspace = true }
+# A project of no game over the net, in `tests/field.rs`.
+kepler-physics = { workspace = true }
+kepler-project = { workspace = true }
+kepler-runtime = { path = "../../sim/runtime" }
+kepler-ugas = { workspace = true }
