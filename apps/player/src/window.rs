@@ -3,7 +3,7 @@ use crate::file;
 use crate::{
     Result,
     calm::Calm,
-    cues::Told,
+    cues::{How, Told},
     hud::Hud,
     keys,
     orbit::Orbit,
@@ -760,26 +760,17 @@ fn sound(
     if let Some(heard) = heard {
         audio.place(heard);
     }
-    for Told {
-        id,
-        mut cue,
-        is_taken_back,
-    } in cues
-    {
-        if is_taken_back {
-            if !audio.sounds().loops(&cue.tag, &cue.effect) {
-                audio.fade(id);
-                continue;
+    for Told { id, cue, how } in cues {
+        match (how, audio.sounds().loops(&cue.tag, &cue.effect)) {
+            (How::Began, false) => audio.hear(&cue, id),
+            (How::TakenBack, false) => audio.fade(id),
+            (How::GoesOn, true) => {
+                held.hear(audio.sounds(), &cue);
+                audio.hear(&cue, id);
             }
-            // The loop ends that never started, or goes on that never ended.
-            cue.kind = match cue.kind {
-                Kind::Add => Kind::Remove,
-                Kind::Remove => Kind::Add,
-                Kind::Execute => continue,
-            };
+            // A loop follows what goes on, and a sound that plays once what begins.
+            (How::Began | How::TakenBack, true) | (How::GoesOn, false) => {}
         }
-        held.hear(audio.sounds(), &cue);
-        audio.hear(&cue, id);
     }
 }
 
@@ -871,42 +862,41 @@ mod tests {
             seconds: 0.1,
         };
         let mut audio = Written::default();
-        let told = |id, kind, is_taken_back| Told {
+        let told = |id, kind, how| Told {
             id,
             cue: Cue::new("GameplayCue.Some.Thing", "Some", kind).from(7),
-            is_taken_back,
+            how,
         };
         let mut held = Held::default();
-        let once = told(1, Kind::Execute, false);
+        let once = told(1, Kind::Execute, How::Began);
         sound(&mut audio, &mut held, true, Some(&heard), vec![once]);
         assert_eq!(audio.1, ["quiet", "place [7]", "hear Execute 1"]);
 
-        // What never happened fades out, and a loop turns back to what it was.
-        let back = [Kind::Execute, Kind::Add].map(|kind| told(1, kind, true));
+        // All that an `Add` tells, and its end. What never happened fades out.
+        let all = || {
+            vec![
+                told(2, Kind::Add, How::Began),
+                told(3, Kind::Add, How::GoesOn),
+                told(2, Kind::Add, How::TakenBack),
+            ]
+        };
+        let end = told(4, Kind::Remove, How::GoesOn);
         audio.1.clear();
-        sound(&mut audio, &mut held, false, None, back.to_vec());
-        assert_eq!(audio.1, ["fade 1", "fade 1"]);
+        sound(&mut audio, &mut held, false, None, all());
+        sound(&mut audio, &mut held, false, None, vec![end.clone()]);
+        assert_eq!(audio.1, ["hear Add 2", "fade 2"]);
+        // A loop follows only what goes on.
         audio.1.clear();
         audio.0 = Sounds::new(
             "[[sound]]\ntag = \"GameplayCue.Some.Thing\"\nfile = \"thing.wav\"\n\
              placeholder = \"drone\"\nlooping = true\n",
         )
         .unwrap();
-        for (kind, is_taken_back, loops) in [
-            (Kind::Add, false, 1),
-            (Kind::Remove, false, 0),
-            (Kind::Remove, true, 1),
-            (Kind::Add, true, 0),
-            (Kind::Execute, true, 0),
-        ] {
-            let told = vec![told(2, kind, is_taken_back)];
-            sound(&mut audio, &mut held, false, None, told);
-            assert_eq!(held.0.len(), loops);
-        }
-        assert_eq!(
-            audio.1,
-            ["hear Add 2", "hear Remove 2", "hear Add 2", "hear Remove 2"]
-        );
+        sound(&mut audio, &mut held, false, None, all());
+        assert_eq!(held.0.len(), 1);
+        sound(&mut audio, &mut held, false, None, vec![end]);
+        assert!(held.0.is_empty());
+        assert_eq!(audio.1, ["hear Add 3", "hear Remove 4"]);
     }
 
     /// Thousands of status changes, and the window gets a new title only when it pauses or goes on.

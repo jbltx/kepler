@@ -30,6 +30,6 @@ audio.hear(&Cue::new("GameplayCue.Unit.Damage", "GE_Damage", Kind::Execute));
 
 An entry for one effect comes before the one for any effect with its tag. A sound with `looping = true` plays from the cue's `Add` until the last effect that holds it is gone. A sound without its file yet plays a placeholder made in code.
 
-The player tells each cue once. In a run that guesses, peer to peer or ahead of a server, a tick can run again. A cue with the same tick, entity and content then doesn't play again, one that never happened fades out, and one that only the corrected run has starts late. For a caller with the same need, `Audio::hear_as` names the sound of a cue with a number, and `Audio::fade` fades it out.
+The player tells each cue once. In a run that guesses, peer to peer or ahead of a server, a tick can run again. A cue with the same tick, entity and content then doesn't play again, one that never happened fades out, and one that only the corrected run has starts late. A loop follows what its entity shows now, so it also starts for a player who joined after the cue's `Add`, and never goes on after the entity is gone. For a caller with the same need, `Audio::hear_as` names the sound of a cue with a number, and `Audio::fade` fades it out.
 
 Sounds are WAV files. A browser starts audio only after a click or a key, so the player opens its sound at the first input.

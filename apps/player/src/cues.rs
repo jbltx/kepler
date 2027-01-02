@@ -2,22 +2,34 @@
 //!
 //! A run that guesses, with [peers](crate::peers) or ahead of a [server](crate::join), runs ticks
 //! again with what really happened. So a cue can come twice, never have happened, or come late. One
-//! rule covers them all: a [`Log`] has the cues of the last ticks as the run has them now, and
-//! [`Cues`] compares it with what it told before.
+//! rule covers them all: [`Cues`] compares what the run has now with what it told before. What began
+//! in the last ticks is in a [`Log`], and what goes on is in the world itself.
 
 use crate::player::WINDOW;
-use kepler_audio::Cue;
+use kepler_audio::{Cue, Kind};
 use kepler_ecs::{Entity, World};
 use kepler_ugas::{CueKind, EffectId, Event, EventKind, TagId, Time};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// A cue that the person gets to know of, or that never happened after all.
+/// What the person gets to know of a cue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Told {
     /// The same number names the cue when it is taken back.
     pub id: u64,
     pub cue: Cue,
-    pub is_taken_back: bool,
+    pub how: How,
+}
+
+/// A cue with an `Add` both [begins](How::Began) and [goes on](How::GoesOn): a sound that plays once
+/// follows the first, and a loop the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// It happened: an `Execute` or an `Add`.
+    Began,
+    /// What began never happened after all.
+    TakenBack,
+    /// An entity shows it from now on with an `Add`, and no longer with a `Remove`.
+    GoesOn,
 }
 
 /// What makes two cues of one tick the same. Not the handle of the effect or its level: the person
@@ -64,49 +76,25 @@ impl Log {
             .extend(cues.map(|e| (if e.at <= start { before } else { tick }, *e)));
     }
 
-    /// The cues that the run has now. A snapshot has only the events of its own tick, so a wrong
-    /// guess in a tick before it can't be seen in them. But what an entity shows now can: the last
-    /// `Add` or `Remove` of a cue must agree with it, and each one before with the next.
-    fn cues(&self, world: &World) -> Vec<(u64, Key)> {
-        let mut shows: Vec<((Entity, TagId), Option<bool>)> = vec![];
-        let mut cues = vec![];
-        for (tick, event) in self.0.iter().rev() {
-            let Some(key) = key(event) else {
-                continue;
-            };
-            if key.kind != CueKind::Execute {
-                let of = (key.target, key.tag);
-                let at = shows.iter().position(|(other, _)| *other == of);
-                let at = at.unwrap_or_else(|| {
-                    let view = kepler_ugas::view(world, key.target);
-                    let is_on = |view: kepler_ugas::View<'_>| {
-                        view.active_cues().iter().any(|cue| cue.tag == key.tag)
-                    };
-                    shows.push((of, view.map(is_on)));
-                    shows.len() - 1
-                });
-                // One that is gone says nothing of its last cues.
-                if let Some(is_on) = &mut shows[at].1 {
-                    if *is_on != (key.kind == CueKind::Add) {
-                        continue;
-                    }
-                    *is_on = !*is_on;
-                }
-            }
-            cues.push((*tick, key));
-        }
-        cues.reverse();
-        cues
+    /// What began in each tick, in order. The end of a cue isn't here: [`Cues`] sees in the world
+    /// what goes on.
+    fn cues(&self) -> impl Iterator<Item = (u64, Key)> {
+        let cues = self.0.iter().filter_map(|(tick, e)| Some((*tick, key(e)?)));
+        cues.filter(|(_, key)| key.kind != CueKind::Remove)
     }
 }
 
-/// What the person was told of the last [`WINDOW`] ticks. Older ones are settled.
+/// What the person was told.
 #[derive(Default)]
 pub struct Cues {
+    /// What began in the last [`WINDOW`] ticks. Older ones are settled.
     told: BTreeMap<u64, Vec<(Key, u64)>>,
+    /// The cues that go on, as the person knows them: as many as entities show, however long ago
+    /// they began.
+    on: BTreeMap<(Entity, TagId), Cue>,
     next: u64,
     news: Vec<Told>,
-    /// Whether another run than before shows: what it told before now is nothing new.
+    /// Whether another run than before shows: what began before now is nothing new.
     is_other: bool,
 }
 
@@ -114,6 +102,7 @@ impl Cues {
     /// Another run shows from now on.
     pub fn forget(&mut self) {
         self.told.clear();
+        self.on.clear();
         self.news.clear();
         self.is_other = true;
     }
@@ -123,15 +112,21 @@ impl Cues {
         std::mem::take(&mut self.news)
     }
 
-    /// Compares the cues of the run with those told: new ones are told, late if the tick ran again,
-    /// and those that are gone are taken back.
-    pub fn listen(&mut self, log: &Log, world: &World) {
+    /// Compares what the run has now with what was told. `placed` are the entities that may show a
+    /// cue that began where this run couldn't see it, such as before a join.
+    pub fn listen(&mut self, log: &Log, world: &World, placed: &[Entity]) {
+        self.began(log, world);
+        self.goes_on(log, world, placed);
+    }
+
+    /// New cues are told, late if the tick ran again, and those that are gone are taken back.
+    fn began(&mut self, log: &Log, world: &World) {
         let now = world.tick();
         let is_other = std::mem::take(&mut self.is_other);
         let mut before = self.told.split_off(&now.saturating_sub(WINDOW));
         self.told.clear();
         let mut new = vec![];
-        for (tick, key) in log.cues(world) {
+        for (tick, key) in log.cues() {
             let same = before.get_mut(&tick).and_then(|told| {
                 let at = told.iter().position(|(other, _)| *other == key)?;
                 Some(told.remove(at).1)
@@ -146,38 +141,83 @@ impl Cues {
             });
             self.told.entry(tick).or_default().push((key, id));
         }
-        let gone = before.into_values().flatten();
-        // Nobody heard of those yet.
-        let gone = gone.filter(|(_, id)| {
-            let at = self.news.iter().position(|told| told.id == *id);
-            at.map(|at| self.news.remove(at)).is_none()
-        });
-        let (ends, rest): (Vec<_>, Vec<_>) = gone.partition(|(key, _)| key.kind == CueKind::Remove);
-        // What goes on first and what ends last, so that a loop whose start only moved to another
-        // tick never stops in between.
-        let content = kepler_ugas::content_of(world);
-        for (cues, is_taken_back) in [(ends, true), (new, false), (rest, true)] {
+        let gone: Vec<_> = before.into_values().flatten().collect();
+        for (cues, how) in [(gone, How::TakenBack), (new, How::Began)] {
             for (key, id) in cues {
-                let Some(effect) = content.effect(key.effect) else {
+                // Nobody heard of it yet.
+                if let Some(at) = self.news.iter().position(|told| told.id == id) {
+                    self.news.remove(at);
                     continue;
-                };
-                let Some(tag) = effect.cues.iter().find(|cue| cue.id() == key.tag) else {
-                    continue;
-                };
+                }
                 let kind = match key.kind {
-                    CueKind::Execute => kepler_audio::Kind::Execute,
-                    CueKind::Add => kepler_audio::Kind::Add,
-                    CueKind::Remove => kepler_audio::Kind::Remove,
+                    CueKind::Add => Kind::Add,
+                    _ => Kind::Execute,
                 };
-                let cue = Cue::new(tag.name(), &effect.name, kind).from(key.target.to_bits());
-                self.news.push(Told {
-                    id,
-                    cue,
-                    is_taken_back,
-                });
+                if let Some(cue) = cue(world, key.target, (key.effect, key.tag), kind) {
+                    self.news.push(Told { id, cue, how });
+                }
             }
         }
     }
+
+    /// A cue that goes on starts once an entity shows it, and ends once it doesn't, or is gone. What
+    /// entities show is state, so this is right after any jump, also when nobody saw the events.
+    fn goes_on(&mut self, log: &Log, world: &World, placed: &[Entity]) {
+        let of_log = log.cues().map(|(_, key)| key.target);
+        let known = self.on.keys().map(|(entity, _)| *entity);
+        let entities: BTreeSet<Entity> =
+            of_log.chain(known).chain(placed.iter().copied()).collect();
+        let mut before = std::mem::take(&mut self.on);
+        for entity in entities {
+            let Some(view) = kepler_ugas::view(world, entity) else {
+                continue;
+            };
+            for active in view.active_cues() {
+                let of = (entity, active.tag);
+                let cue = before.remove(&of).or_else(|| {
+                    let cue = cue(world, entity, (active.effect, active.tag), Kind::Add)?;
+                    self.tell_on(cue.clone());
+                    Some(cue)
+                });
+                self.on.extend(cue.map(|cue| (of, cue)));
+            }
+        }
+        // The ends come last: a loop that only goes over to another entity doesn't stop in between.
+        for cue in before.into_values() {
+            self.tell_on(Cue {
+                kind: Kind::Remove,
+                ..cue
+            });
+        }
+    }
+
+    fn tell_on(&mut self, cue: Cue) {
+        // A start and an end that nobody heard of yet are nothing, in any order.
+        let undone = self.news.iter().position(|told| {
+            told.how == How::GoesOn
+                && told.cue.kind != cue.kind
+                && (&told.cue.tag, &told.cue.effect, told.cue.from)
+                    == (&cue.tag, &cue.effect, cue.from)
+        });
+        if let Some(at) = undone {
+            self.news.remove(at);
+            return;
+        }
+        self.next += 1;
+        self.news.push(Told {
+            id: self.next,
+            cue,
+            how: How::GoesOn,
+        });
+    }
+}
+
+/// The cue `tag` of `effect`, from `entity`. `None` if the content lacks it.
+fn cue(world: &World, entity: Entity, (effect, tag): (EffectId, TagId), kind: Kind) -> Option<Cue> {
+    let content = kepler_ugas::content_of(world);
+    let effect = content.effect(effect)?;
+    let tag = effect.cues.iter().find(|cue| cue.id() == tag)?;
+    Some(Cue::new(tag.name(), &effect.name, kind).from(entity.to_bits()))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -270,18 +310,34 @@ tasks:
         vec![Actions { player: 0, values }.into()]
     }
 
-    /// What was told and never taken back, sorted, and how many were taken back.
+    /// What was told and never taken back, how many were taken back, and what goes on.
     #[derive(Default)]
-    struct Ear(BTreeMap<u64, Cue>, usize);
+    struct Ear(BTreeMap<u64, Cue>, usize, Vec<Cue>);
 
     impl Ear {
         fn hear(&mut self, told: Vec<Told>) {
             for told in told {
-                if told.is_taken_back {
-                    assert_eq!(self.0.remove(&told.id), Some(told.cue), "told before");
-                    self.1 += 1;
-                } else {
-                    assert_eq!(self.0.insert(told.id, told.cue), None, "told once");
+                match (told.how, told.cue.kind) {
+                    (How::Began, _) => {
+                        assert_eq!(self.0.insert(told.id, told.cue), None, "told once");
+                    }
+                    (How::TakenBack, _) => {
+                        assert_eq!(self.0.remove(&told.id), Some(told.cue), "told before");
+                        self.1 += 1;
+                    }
+                    (How::GoesOn, Kind::Add) => {
+                        assert!(!self.2.contains(&told.cue), "it starts once");
+                        self.2.push(told.cue);
+                    }
+                    (How::GoesOn, kind) => {
+                        assert_eq!(kind, Kind::Remove);
+                        let add = Cue {
+                            kind: Kind::Add,
+                            ..told.cue
+                        };
+                        let at = self.2.iter().position(|cue| *cue == add);
+                        self.2.remove(at.expect("it started"));
+                    }
                 }
             }
         }
@@ -290,17 +346,6 @@ tasks:
             let mut cues: Vec<_> = self.0.values().map(|cue| format!("{cue:?}")).collect();
             cues.sort();
             cues
-        }
-
-        /// How often the glow goes on now: once or not at all.
-        fn glows(&self) -> i32 {
-            let glows = self.0.values().filter(|cue| cue.tag.ends_with("Glow"));
-            let one = |cue: &Cue| match cue.kind {
-                kepler_audio::Kind::Add => 1,
-                kepler_audio::Kind::Remove => -1,
-                kepler_audio::Kind::Execute => 0,
-            };
-            glows.map(one).sum()
         }
     }
 
@@ -331,7 +376,7 @@ tasks:
                 player.advance(Duration::from_micros(TICK)).unwrap();
                 ear.hear(player.heard());
                 let game = player.game();
-                assert_eq!(ear.glows(), i32::from(glows(game)), "at {at}");
+                assert_eq!(ear.2.len(), usize::from(glows(game)), "at {at}");
                 assert!(
                     game.log()
                         .0
@@ -406,9 +451,113 @@ tasks:
         // The last tick of the same state is news to who sees it as another run.
         show.forget();
         show.see(&game);
-        let news = show.heard();
-        assert_eq!(news.len(), 1, "{news:?}");
-        assert!(!news[0].is_taken_back);
+        let news: Vec<How> = show.heard().iter().map(|told| told.how).collect();
+        assert_eq!(news, [How::Began, How::GoesOn]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A loop that began longer ago than the log goes back ends with the next state, also if the
+    /// ticks around its end were never seen, or its entity is gone. And who sees a state in the
+    /// middle of it, without its start, hears it.
+    #[test]
+    fn a_long_loop_follows_what_the_entity_shows() {
+        let folder = humming("hum-long");
+        for is_despawned in [false, true] {
+            let mut theirs = show_of(&folder);
+            let mut host = theirs.start();
+            let seat = kepler_runtime::Seat {
+                seat: 0,
+                role: Some("pilot".into()),
+            };
+            host.input(&Input::Seat(seat)).unwrap();
+            host.input(&hum(true)[0]).unwrap();
+            // One sees each state from the start, and the other only comes after the window.
+            let watch = || {
+                let mut show = show_of(&folder);
+                let game = show.start();
+                (show, game, Ear::default())
+            };
+            let see = |(show, game, ear): &mut (_, Played, Ear), host: &Played| {
+                let show: &mut crate::project::ProjectShow = show;
+                let state = host.world().save().unwrap();
+                game.world_mut().load(&state).unwrap();
+                show.loaded(game);
+                show.see(game);
+                ear.hear(show.heard());
+            };
+            let (mut first, mut late) = (watch(), watch());
+            for _ in 0..2 * WINDOW {
+                host.tick().unwrap();
+                see(&mut first, &host);
+                assert_eq!(first.2.2.len(), 1);
+            }
+            assert!(
+                first
+                    .1
+                    .log()
+                    .cues()
+                    .all(|(_, key)| key.kind != CueKind::Add),
+                "its start is long gone"
+            );
+            // It glows for a while after the last hum, so no event names the entity any more.
+            host.input(&hum(false)[0]).unwrap();
+            for _ in 0..2 {
+                host.tick().unwrap();
+            }
+            see(&mut late, &host);
+            assert_eq!(late.1.log().0.len(), 0);
+            assert_eq!(late.2.2, first.2.2, "it goes on for both");
+            assert_eq!(late.2.2.len(), 1);
+
+            // Nobody sees the next states.
+            for _ in 0..20 {
+                host.tick().unwrap();
+            }
+            if is_despawned {
+                // While it glows again.
+                host.input(&hum(true)[0]).unwrap();
+                host.tick().unwrap();
+                let thing = host.runtime().entity("thing-1").unwrap();
+                host.world_mut().despawn(thing);
+            }
+            for watcher in [&mut first, &mut late] {
+                see(watcher, &host);
+                assert_eq!(watcher.2.2, [], "it ended, despawned: {is_despawned}");
+                assert!(watcher.0.cues().on.is_empty());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Several ticks can run before anybody asks for the news: what started and ended in between is
+    /// nothing, and what ended and started goes on.
+    #[test]
+    fn a_loop_that_ends_unheard_never_starts() {
+        let folder = humming("hum-unheard");
+        let mut show = show_of(&folder);
+        let mut game = show.start();
+        let seat = kepler_runtime::Seat {
+            seat: 0,
+            role: Some("pilot".into()),
+        };
+        game.input(&Input::Seat(seat)).unwrap();
+        show.see(&game);
+        let mut run = |presses: &[(bool, u32)]| {
+            for &(is_held, ticks) in presses {
+                game.input(&hum(is_held)[0]).unwrap();
+                for _ in 0..ticks {
+                    game.tick().unwrap();
+                    show.see(&game);
+                }
+            }
+            let news = show.heard().into_iter();
+            let loops = news.filter(|told| told.how == How::GoesOn);
+            loops.map(|told| told.cue.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&[(true, 3), (false, 20)]), []);
+        assert_eq!(run(&[(true, 3)]), [Kind::Add]);
+        assert_eq!(run(&[(false, 20), (true, 3)]), []);
+        assert_eq!(run(&[(false, 20)]), [Kind::Remove]);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -461,7 +610,7 @@ tasks:
             }
             player.advance(Duration::from_micros(TICK)).unwrap();
             told.hear(player.heard());
-            assert_eq!(told.glows(), i32::from(glows(player.game())), "at {tick}");
+            assert_eq!(told.2.len(), usize::from(glows(player.game())), "at {tick}");
         }
         assert!(player.ticks() >= host.next(), "it predicts");
         (told, truth)

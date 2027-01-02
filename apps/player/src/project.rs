@@ -747,8 +747,9 @@ impl Show for ProjectShow {
     }
 
     fn see_shown(&mut self, runtime: &Played, shown: &BTreeMap<Entity, Place>) -> Vec<Seen> {
-        self.cues.listen(&runtime.log, runtime.world());
+        let log = &runtime.log;
         let runtime = runtime.runtime();
+        (self.cues).listen(log, runtime.world(), runtime.placements());
         let physics = runtime.world().part::<Physics>(Physics::NAME);
         let focus = self.focus(runtime);
         let mut seen = vec![];
@@ -956,6 +957,7 @@ fn shape(shape: Shape) -> kepler_render::Shape {
 pub(crate) mod tests {
     use super::disk::{cook_folder, cooked, open_with};
     use super::*;
+    use crate::cues::How;
     use kepler_audio::{Cue, Kind};
     use kepler_content::Disk;
     use std::path::{Path, PathBuf};
@@ -1956,9 +1958,14 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
             heard.extend(show.heard());
         }
         let warm = |kind| Cue::new("GameplayCue.Field.Warm", "Warmth", kind).from(pushed);
-        assert!(heard.iter().all(|told| !told.is_taken_back));
-        let heard: Vec<Cue> = heard.into_iter().map(|told| told.cue).collect();
-        assert_eq!(heard, [warm(Kind::Add), warm(Kind::Remove)]);
+        let heard: Vec<_> = heard.into_iter().map(|told| (told.how, told.cue)).collect();
+        let add = warm(Kind::Add);
+        let expected = [
+            (How::Began, add.clone()),
+            (How::GoesOn, add),
+            (How::GoesOn, warm(Kind::Remove)),
+        ];
+        assert_eq!(heard, expected);
         // A start forgets what the last game had still to say.
         show.see(&runtime);
         show.start();
