@@ -15,7 +15,7 @@ impl Values {
         self.numbers.insert(name.into(), value);
     }
 
-    /// A value that the game doesn't have now, such as the Mana of somebody without any.
+    /// A value that the game doesn't have now, such as the Energy of somebody without any.
     pub fn clear_number(&mut self, name: &str) {
         self.numbers.remove(name);
     }

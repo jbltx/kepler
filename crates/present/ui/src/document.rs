@@ -568,7 +568,7 @@ mod tests {
         let found = problems(&screen(
             r##"{ "children": [
                 { "text": "{helth}" },
-                { "bar": "mana", "max": 0 },
+                { "bar": "energy", "max": 0 },
                 { "text": "a", "colour": "#fff" },
                 { "text": "a", "bar": "health" },
                 { "text": "a", "size": 1000, "color": "red", "when": "lost" },
@@ -599,7 +599,7 @@ mod tests {
             assert!(found[i].1.contains(part), "{}: {}", found[i].0, found[i].1);
         };
         says(0, "no value `helth`. Values: `health`, `maxHealth`");
-        says(1, "\"mana\" isn't a value");
+        says(1, "\"energy\" isn't a value");
         says(3, "this node has no `colour`. It can have");
         says(4, "only one of them");
         says(5, "from 4 to 256");

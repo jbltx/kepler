@@ -53,10 +53,10 @@ impl Store {
         self
     }
 
-    /// The place of a player of a game, such as `arena` and 0. On a Mac the file is
-    /// `~/Library/Application Support/Kepler/arena/keys-0.json`, on Windows under `%APPDATA%`, and
+    /// The place of a player of a game, such as `yard` and 0. On a Mac the file is
+    /// `~/Library/Application Support/Kepler/yard/keys-0.json`, on Windows under `%APPDATA%`, and
     /// elsewhere under `$XDG_CONFIG_HOME` or `~/.config`. In a browser it is the `localStorage` key
-    /// `kepler/arena/keys-0`.
+    /// `kepler/yard/keys-0`.
     ///
     /// The game is one folder name, whatever it holds: each character but an ASCII letter, a digit,
     /// `-` and `_` is written as `%` and its hex bytes, so `../x` or `/x` never leaves the folder.
@@ -216,30 +216,30 @@ mod tests {
     #[test]
     fn the_text_comes_back_in_the_next_run() {
         let folder = std::env::temp_dir().join(format!("kepler-keys-{}", std::process::id()));
-        let store = Store::in_folder(&folder, "arena", 1);
+        let store = Store::in_folder(&folder, "yard", 1);
         assert_eq!(store.read(), None, "nothing yet");
         store.write("one").unwrap();
         store.write("two").unwrap();
-        let again = Store::in_folder(&folder, "arena", 1);
+        let again = Store::in_folder(&folder, "yard", 1);
         assert_eq!(again.read().as_deref(), Some("two"));
         assert_eq!(
-            Store::in_folder(&folder, "arena", 0).read(),
+            Store::in_folder(&folder, "yard", 0).read(),
             None,
             "each player has its own"
         );
-        let path = folder.join("arena").join("keys-1.json");
+        let path = folder.join("yard").join("keys-1.json");
         assert_eq!(again.path(), Some(path.as_path()));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn the_file_is_in_the_config_folder_of_the_user() {
-        let path = Store::new("arena", 0)
+        let path = Store::new("yard", 0)
             .path()
             .map(std::path::Path::to_path_buf);
         if let Some(path) = path {
             assert!(
-                path.ends_with("Kepler/arena/keys-0.json"),
+                path.ends_with("Kepler/yard/keys-0.json"),
                 "{}",
                 path.display()
             );
@@ -278,7 +278,7 @@ mod tests {
                 "{game:?}"
             );
         }
-        assert_eq!(component("arena-2_b"), "arena-2_b");
+        assert_eq!(component("yard-2_b"), "yard-2_b");
         assert_eq!(component("../x"), "%2E%2E%2Fx");
         // Two games never share a folder, even one that looks escaped already.
         assert_ne!(component("a/b"), component("a%2Fb"));
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn two_writes_at_once_both_end_whole() {
         let folder = std::env::temp_dir().join(format!("kepler-keys-race-{}", std::process::id()));
-        let store = Store::in_folder(&folder, "arena", 0);
+        let store = Store::in_folder(&folder, "yard", 0);
         let path = store.path().unwrap().to_path_buf();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // Temporary files of other writes are there already: this one never touches them.
@@ -332,7 +332,7 @@ mod tests {
     fn a_folder_that_is_a_file_is_an_error() {
         let file = std::env::temp_dir().join(format!("kepler-keys-file-{}", std::process::id()));
         std::fs::write(&file, "").unwrap();
-        let why = Store::in_folder(&file, "arena", 0).write("x").unwrap_err();
+        let why = Store::in_folder(&file, "yard", 0).write("x").unwrap_err();
         assert!(why.contains("can't keep the keys"), "{why}");
         std::fs::remove_file(file).unwrap();
     }

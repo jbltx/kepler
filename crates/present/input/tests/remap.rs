@@ -3,16 +3,16 @@
 use kepler_content::{Format, Kind, check_as};
 use kepler_input::{Conflict, Device, DeviceInput, Mapper, Mapping, Mode, Refusal, Slot};
 
-const SHOOTER_PC: &str =
+const ONFOOT_PC: &str =
     include_str!("../../../../gates/ugas/genres/shooter/entities/input_mapping_onfoot_pc.yaml");
-const SHOOTER_PAD: &str = include_str!(
+const ONFOOT_PAD: &str = include_str!(
     "../../../../gates/ugas/genres/shooter/entities/input_mapping_onfoot_gamepad.yaml"
 );
 const STRATEGY_PC: &str =
     include_str!("../../../../gates/ugas/genres/strategy/entities/input_mapping_command_pc.yaml");
 
 /// For every platform: Jump on Space here too, and a chord.
-const SHOOTER_ALL: &str = "
+const ONFOOT_ALL: &str = "
 actionSet: OnFoot
 bindings:
   - action: Jump
@@ -33,11 +33,8 @@ fn mappings(texts: &[&str]) -> Vec<Mapping> {
     texts.iter().map(read).collect()
 }
 
-fn shooter() -> Mapper {
-    Mapper::new(
-        mappings(&[SHOOTER_PC, SHOOTER_PAD, SHOOTER_ALL]),
-        Some("PC"),
-    )
+fn onfoot() -> Mapper {
+    Mapper::new(mappings(&[ONFOOT_PC, ONFOOT_PAD, ONFOOT_ALL]), Some("PC"))
 }
 
 fn strategy() -> Mapper {
@@ -57,7 +54,7 @@ fn inputs(mapper: &Mapper, set: &str, action: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn a_remap_changes_every_binding_of_the_action_that_applies() {
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let done = mapper.remap_binding(
         "OnFoot",
         "Jump",
@@ -73,12 +70,12 @@ fn a_remap_changes_every_binding_of_the_action_that_applies() {
 
     // The gamepad mapping doesn't apply on a PC, and doesn't change.
     let pad = &mapper.mappings()[1];
-    assert_eq!(pad.bindings, mappings(&[SHOOTER_PAD])[0].bindings);
+    assert_eq!(pad.bindings, mappings(&[ONFOOT_PAD])[0].bindings);
 }
 
 #[test]
 fn the_mapping_of_another_platform_never_matches() {
-    let mut mapper = Mapper::new(mappings(&[SHOOTER_PC, SHOOTER_PAD]), Some("Console"));
+    let mut mapper = Mapper::new(mappings(&[ONFOOT_PC, ONFOOT_PAD]), Some("Console"));
     let done = mapper.remap_binding(
         "OnFoot",
         "Jump",
@@ -132,7 +129,7 @@ fn a_side_of_a_composite_is_a_slot() {
 
 #[test]
 fn a_slot_of_a_chord_changes_alone() {
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let done = mapper.remap_binding(
         "OnFoot",
         "Crouch",
@@ -152,7 +149,7 @@ fn the_first_refusal_wins_and_a_refused_call_changes_nothing() {
     let cases: [(Mapper, &str, &str, &str, &str, Mode, Refusal); 7] = [
         // A wrong new input, and an old one that nothing has.
         (
-            shooter(),
+            onfoot(),
             "OnFoot",
             "Jump",
             "Key.Q",
@@ -162,7 +159,7 @@ fn the_first_refusal_wins_and_a_refused_call_changes_nothing() {
         ),
         // Nothing has the old input, and the new one has two components.
         (
-            shooter(),
+            onfoot(),
             "OnFoot",
             "Jump",
             "Key.Q",
@@ -171,7 +168,7 @@ fn the_first_refusal_wins_and_a_refused_call_changes_nothing() {
             Refusal::NoMatch,
         ),
         (
-            shooter(),
+            onfoot(),
             "OnFoot",
             "Dance",
             "Key.Space",
@@ -180,7 +177,7 @@ fn the_first_refusal_wins_and_a_refused_call_changes_nothing() {
             Refusal::NoMatch,
         ),
         (
-            shooter(),
+            onfoot(),
             "Driving",
             "Jump",
             "Key.Space",
@@ -189,7 +186,7 @@ fn the_first_refusal_wins_and_a_refused_call_changes_nothing() {
             Refusal::NoMatch,
         ),
         (
-            shooter(),
+            onfoot(),
             "OnFoot",
             "Look",
             "Mouse.Axis.X",
@@ -233,8 +230,8 @@ fn the_first_refusal_wins_and_a_refused_call_changes_nothing() {
 fn a_swap_is_refused_before_a_duplicate() {
     // Walk may not give up LeftCtrl, and Crouch would have it twice.
     let walk = "  - action: Walk\n    isRebindable: false\n    inputs:\n      - { device: Keyboard, input: Key.LeftCtrl }\n";
-    let locked = format!("{SHOOTER_ALL}{walk}");
-    let mut mapper = Mapper::new(mappings(&[SHOOTER_PC, &locked]), Some("PC"));
+    let locked = format!("{ONFOOT_ALL}{walk}");
+    let mut mapper = Mapper::new(mappings(&[ONFOOT_PC, &locked]), Some("PC"));
     let (old, new) = (key("Key.C"), key("Key.LeftCtrl"));
     let done = mapper.remap_binding("OnFoot", "Crouch", &old, &new, Mode::Swap);
     assert_eq!(done, Err(Refusal::SwapNotRebindable));
@@ -244,7 +241,7 @@ fn a_swap_is_refused_before_a_duplicate() {
 
 #[test]
 fn report_lists_the_others_and_leaves_them() {
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let done = mapper.remap_binding(
         "OnFoot",
         "Jump",
@@ -279,7 +276,7 @@ fn report_lists_a_binding_that_may_not_change_too() {
 
 #[test]
 fn swap_gives_the_others_the_old_input() {
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let done = mapper.remap_binding(
         "OnFoot",
         "Jump",
@@ -296,7 +293,7 @@ fn swap_gives_the_others_the_old_input() {
 
 #[test]
 fn a_remap_of_a_remap_keeps_the_authored_slot() {
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let mut remap = |old, new| {
         let done = mapper.remap_binding("OnFoot", "Reload", &key(old), &key(new), Mode::Report);
         done.unwrap().changed
@@ -322,7 +319,7 @@ fn a_remap_of_a_remap_keeps_the_authored_slot() {
 
 #[test]
 fn the_same_input_again_changes_nothing() {
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let done = mapper.remap_binding(
         "OnFoot",
         "Jump",
@@ -335,7 +332,7 @@ fn the_same_input_again_changes_nothing() {
 
 #[test]
 fn a_reset_forgets_the_remaps_of_one_set() {
-    let mut mapper = Mapper::new(mappings(&[SHOOTER_PC, STRATEGY_PC]), Some("PC"));
+    let mut mapper = Mapper::new(mappings(&[ONFOOT_PC, STRATEGY_PC]), Some("PC"));
     let jump = mapper.remap_binding(
         "OnFoot",
         "Jump",
@@ -361,7 +358,7 @@ fn a_reset_forgets_the_remaps_of_one_set() {
 
 #[test]
 fn saved_remaps_come_back_and_name_the_slot_by_what_it_holds() {
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let swap = mapper.remap_binding(
         "OnFoot",
         "Jump",
@@ -374,7 +371,7 @@ fn saved_remaps_come_back_and_name_the_slot_by_what_it_holds() {
     assert!(text.contains("\"authored\""), "{text}");
 
     // Another order of bindings, and one more above, as a newer version of the game could have.
-    let mut moved = mappings(&[SHOOTER_PC, SHOOTER_PAD, SHOOTER_ALL]);
+    let mut moved = mappings(&[ONFOOT_PC, ONFOOT_PAD, ONFOOT_ALL]);
     moved[0].bindings.reverse();
     moved[2].bindings.swap(0, 1);
     let mut again = Mapper::new(moved, Some("PC"));
@@ -389,7 +386,7 @@ fn saved_remaps_come_back_and_name_the_slot_by_what_it_holds() {
 fn saved_remaps_of_a_chord_come_back_in_any_order() {
     // LeftCtrl+C becomes X+LeftCtrl. The saved C→LeftCtrl comes first, while LeftCtrl is still
     // in the chord: only together do the remaps fit.
-    let mut mapper = shooter();
+    let mut mapper = onfoot();
     let first = mapper.remap_binding(
         "OnFoot",
         "Crouch",
@@ -412,7 +409,7 @@ fn saved_remaps_of_a_chord_come_back_in_any_order() {
     );
     let text = mapper.save_mappings();
 
-    let mut again = shooter();
+    let mut again = onfoot();
     assert_eq!(again.load_mappings(&text).len(), 2);
     assert_eq!(
         inputs(&again, "OnFoot", "Crouch"),

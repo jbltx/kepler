@@ -67,7 +67,7 @@ fn bloom_spreads_light_around_a_bright_pixel_and_leaves_dim_light() {
     let Some(gpu) = gpu() else { return };
     let size = [128, 64];
     let scene = image(size, |x, y| {
-        // A small bright thing, such as a fireball far away.
+        // A small bright thing, such as a spark far away.
         let v = if (62..66).contains(&x) && (30..34).contains(&y) {
             20.0
         } else {

@@ -1,4 +1,4 @@
-//! A text with values in it, such as `"Mana {mana} of {maxMana}"`.
+//! A text with values in it, such as `"Energy {energy} of {maxEnergy}"`.
 
 use std::fmt::Write;
 
@@ -109,13 +109,13 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> Result<Template, String> {
-        Template::parse(text, |name| ["health", "mana"].contains(&name))
+        Template::parse(text, |name| ["health", "energy"].contains(&name))
     }
 
     fn value(name: &str) -> Option<f64> {
         match name {
             "health" => Some(72.46),
-            "mana" => Some(-0.04),
+            "energy" => Some(-0.04),
             _ => None,
         }
     }
@@ -125,7 +125,7 @@ mod tests {
         let fill = |text| parse(text).unwrap().fill(value);
         assert_eq!(fill("Health {health} left"), "Health 72 left");
         assert_eq!(fill("{health:1}{health:3}"), "72.572.460");
-        assert_eq!(fill("{mana} {mana:1}"), "0 0.0");
+        assert_eq!(fill("{energy} {energy:1}"), "0 0.0");
         assert_eq!(fill("{{health}} }}"), "{health} }");
         assert_eq!(fill(""), "");
         assert_eq!(

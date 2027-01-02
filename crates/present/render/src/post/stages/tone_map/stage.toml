@@ -1,5 +1,5 @@
 # Maps light of any brightness to what a screen shows, 0 to 1, with the ACES filmic curve. Light
-# above 1 rolls off instead of being cut, so the fireball keeps its shape.
+# above 1 rolls off instead of being cut, so the spark keeps its shape.
 
 budget = 0.5
 

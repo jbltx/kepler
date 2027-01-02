@@ -1,5 +1,5 @@
 //! The API of a controls menu, and the action sets while the game runs, with the documents of the
-//! vendored shooter genre and small ones of our own.
+//! vendored UGAS genre in `gates/ugas` and small ones of our own.
 
 use kepler_content::{Document, Format, Kind, check_as};
 use kepler_input::{
@@ -8,7 +8,7 @@ use kepler_input::{
 };
 
 const GENRE: &str = "../../../gates/ugas/genres/shooter/entities";
-const SHOOTER: [(Kind, &str); 5] = [
+const ONFOOT: [(Kind, &str); 5] = [
     (
         Kind::InputActionSet,
         include_str!("../../../../gates/ugas/genres/shooter/entities/input_action_set_onfoot.yaml"),
@@ -114,7 +114,7 @@ fn documents(texts: &[(Kind, &str)]) -> Vec<Document> {
 }
 
 fn controls(platform: &str) -> Controls {
-    let mut all = documents(&SHOOTER);
+    let mut all = documents(&ONFOOT);
     all.extend(documents(&OURS));
     Controls::new(Documents::read(&all), Some(platform))
 }
@@ -679,24 +679,20 @@ fn prompts_name_each_input_for_its_pad_and_system() {
 #[test]
 fn each_part_of_the_settings_has_its_file_and_a_limit() {
     let folder = std::env::temp_dir().join(format!("kepler-settings-{}", std::process::id()));
-    let keys = Store::in_folder(&folder, "arena", 0);
-    let graphics = Store::part_in_folder(&folder, "arena", 0, "graphics");
+    let keys = Store::in_folder(&folder, "yard", 0);
+    let graphics = Store::part_in_folder(&folder, "yard", 0, "graphics");
     keys.write("keys").unwrap();
     graphics.write("high").unwrap();
     assert_eq!(keys.read().as_deref(), Some("keys"));
     assert_eq!(graphics.read().as_deref(), Some("high"));
     let path = graphics.path().unwrap();
-    assert!(
-        path.ends_with("arena/graphics-0.json"),
-        "{}",
-        path.display()
-    );
-    let escaped = Store::part_in_folder(&folder, "arena", 0, "../keys");
+    assert!(path.ends_with("yard/graphics-0.json"), "{}", path.display());
+    let escaped = Store::part_in_folder(&folder, "yard", 0, "../keys");
     assert!(
         escaped
             .path()
             .unwrap()
-            .ends_with("arena/%2E%2E%2Fkeys-0.json")
+            .ends_with("yard/%2E%2E%2Fkeys-0.json")
     );
 
     // Settings over the platform's limit are refused, and never read.
@@ -805,7 +801,7 @@ name: Drawn
 type: ResponseCurve
 params: { curveType: Custom }
 ";
-    let mut all = documents(&SHOOTER);
+    let mut all = documents(&ONFOOT);
     all.extend(documents(&[(Kind::InputModifier, text)]));
     let controls = Controls::new(Documents::read(&all), Some("PC"));
     let modify = |name| controls.modifier(name).unwrap();
