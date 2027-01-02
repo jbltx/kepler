@@ -1899,6 +1899,8 @@ dependencies = [
  "kepler-project",
  "kepler-replay",
  "kepler-runtime",
+ "kepler-runtime-test-drift",
+ "kepler-script",
  "kepler-server",
  "kepler-testgame",
  "kepler-ugas",

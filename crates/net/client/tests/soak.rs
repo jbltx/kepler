@@ -157,13 +157,13 @@ impl Seat {
     }
 }
 
-/// The counters at one moment.
+/// The counters at one moment. A sample's soak that includes this file fills them itself.
 #[derive(Clone, Copy, Debug, Default)]
-struct Counters {
-    live: i64,
-    allocations: u64,
-    allocated: u64,
-    packets: u64,
+pub struct Counters {
+    pub live: i64,
+    pub allocations: u64,
+    pub allocated: u64,
+    pub packets: u64,
 }
 
 impl Counters {
@@ -327,7 +327,7 @@ fn played(progress: Progress, rounds: usize) -> Vec<String> {
 }
 
 /// The problems of a run: each names the measure and both numbers.
-fn problems(starts: &[Counters], round: u64, limits: &Value) -> Vec<String> {
+pub fn problems(starts: &[Counters], round: u64, limits: &Value) -> Vec<String> {
     let warm = limit(limits, "warm-up rounds") as usize;
     let window = limit(limits, "rounds per window") as usize;
     assert!(

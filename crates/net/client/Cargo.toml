@@ -26,4 +26,8 @@ kepler-server = { workspace = true }
 kepler-physics = { workspace = true }
 kepler-project = { workspace = true }
 kepler-runtime = { path = "../../sim/runtime" }
+# `tests/project_soak.rs`: the neutral project of `kepler-runtime`'s tests, with its block's system
+# as native code.
+kepler-runtime-test-drift = { path = "../../sim/runtime/tests/project/blocks/drift/systems/drift" }
+kepler-script = { workspace = true }
 kepler-ugas = { workspace = true }
