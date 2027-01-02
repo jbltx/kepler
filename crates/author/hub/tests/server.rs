@@ -564,11 +564,12 @@ fn a_file_with_tokens_that_others_can_read_opens_nothing() {
     let project = project_of_two();
     let address = serve(&project.root, Limits::default());
     let ada = token(&project, "ada");
-    let mut socket = enter(address, &ada).unwrap();
     let file = project.root.join(TOKENS);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    // An open connection ends after a grace of 10 s. Without the wait, two tests check it:
+    // `a_file_that_cant_be_read_ends_open_connections_only_after_a_while` in `tokens`, with a
+    // clock of its own, and `a_withdrawn_token_ends_its_open_connections`.
     assert_eq!(enter(address, &ada).map(drop), Err(401));
-    assert!(socket.read().is_err());
 
     let other = project_of_two();
     let start = || Server::start(&other.root, Limits::default(), None).err();
