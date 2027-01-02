@@ -29,6 +29,13 @@ fn features(folder: &str) -> &'static str {
     }
 }
 
+/// Whether the tests of a crate build its runtime for a browser, whose C++ needs the wasi-sdk.
+/// `sdk/tests/runtime.rs` looks for it in `WASI_SDK_PATH`, or in the cache that a machine of CI
+/// doesn't have.
+fn needs_wasi_sdk(folder: &str) -> bool {
+    folder == "sdk"
+}
+
 const FLAGS: &str = "-fsanitize=address -fno-omit-frame-pointer";
 
 /// The program that turns the addresses of a report into function names.
@@ -106,6 +113,8 @@ pub fn run() -> Result {
         Path::is_file,
     )?;
     println!("symbolizer: {}", symbolizer.display());
+    // Also before it: the first run downloads it.
+    let wasi_sdk = crate::tools::wasi_sdk()?;
     // The tests of `sdk` build scripts for wasm32, with the same toolchain.
     planted::install(&[], &["wasm32-unknown-unknown"])?;
     catches_planted_bugs(&symbolizer)?;
@@ -124,6 +133,9 @@ pub fn run() -> Result {
             "LSAN_OPTIONS",
             format!("suppressions={}", accepted.display()),
         );
+        if needs_wasi_sdk(crate_folder) {
+            test.env("WASI_SDK_PATH", &wasi_sdk);
+        }
         show_command(&mut test).map_err(|e| {
             format!(
                 "{e}\nThe tests of {crate_folder} failed with the sanitizers. A report of \
@@ -275,6 +287,12 @@ mod tests {
                 .join(LEAKS),
         );
         suppressions(&ours.unwrap()).unwrap();
+    }
+
+    #[test]
+    fn only_the_tests_of_sdk_get_the_wasi_sdk() {
+        let given: Vec<_> = CRATES.iter().filter(|c| needs_wasi_sdk(c)).collect();
+        assert_eq!(given, [&"sdk"]);
     }
 
     #[test]
