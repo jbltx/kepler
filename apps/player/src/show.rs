@@ -3,10 +3,13 @@ use kepler_audio::Cue;
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Vec3};
 use kepler_render::{Thing, View};
-use kepler_replay::{Game, Header};
+use kepler_replay::Game;
 use kepler_ui::{Tag, Values};
 use std::collections::BTreeMap;
 use std::time::Duration;
+
+/// The bytes of a replay, and the hash of the state at its end.
+pub type Taped = Result<(Vec<u8>, u64), Box<dyn std::error::Error>>;
 
 /// How a game looks. It only ever reads the game, so a picture can't change the state.
 pub trait Show {
@@ -15,9 +18,13 @@ pub trait Show {
     /// The game at tick 0, the same each time. What this showed before is over.
     fn start(&mut self) -> Self::Game;
 
-    /// Another game at tick 0, and what a replay of it depends on. `None` if nothing can read such a
-    /// replay.
-    fn record(&self) -> Option<(Self::Game, Header)> {
+    /// The replay of a run to `ticks` with these inputs, each before its tick, and the hash of the
+    /// state at its end. `None` if nothing can read a replay of this.
+    fn replay(
+        &self,
+        _inputs: &BTreeMap<u64, Vec<<Self::Game as Game>::Input>>,
+        _ticks: u64,
+    ) -> Option<Taped> {
         None
     }
 

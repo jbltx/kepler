@@ -10,12 +10,9 @@ use crate::{
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Figure, Thing};
-use kepler_replay::{Game, Recorder};
+use kepler_replay::Game;
 use std::{collections::BTreeMap, time::Duration};
 use web_time::Instant;
-
-/// Ten seconds between two snapshots, so that `kepler replay` and the editor go to any tick soon.
-const EVERY: u64 = 600;
 
 /// The most ticks that a frame predicts, so that a player that fell behind the server catches up
 /// over a few frames rather than in one long one. As [`kepler_client::Config::DEFAULT`].
@@ -710,21 +707,13 @@ impl<S: Show> Player<S> {
         if self.is_owned() {
             return Err("the host writes the replay of a live run".into());
         }
-        let (game, header) = self.show.record().ok_or("this game writes no replay")?;
-        let mut recorder = Recorder::new(game, header, EVERY);
         // Those of the current tick come later: the next tick applies them.
-        for (tick, inputs) in self.inputs.range(..self.ticks()) {
-            recorder.advance(tick - recorder.tick())?;
-            for input in inputs {
-                recorder.input(input.clone()).map_err(|e| e.to_string())?;
-            }
-        }
-        recorder.advance(self.ticks() - recorder.tick())?;
-        let (replay, game) = recorder.finish()?;
-        if game.world().hash()? != self.hash()? {
+        let replay = self.show.replay(&self.inputs, self.ticks());
+        let (bytes, end) = replay.ok_or("this game writes no replay")??;
+        if end != self.hash()? {
             return Err("the run is another one when it plays again, so there is no replay".into());
         }
-        Ok(replay.to_bytes()?)
+        Ok(bytes)
     }
 
     pub fn status(&self) -> String {

@@ -687,6 +687,73 @@ bindings:
         assert_eq!(keys_of(&player, &drive), "");
     }
 
+    /// A server whose run is at a state, for one who drives or one who only watches.
+    struct Ended {
+        state: Option<Vec<u8>>,
+        watches: bool,
+        over: Option<String>,
+    }
+
+    impl crate::join::Server<Input> for Ended {
+        fn send(&mut self, _: Vec<Input>, _: Option<u64>) -> Option<u64> {
+            None
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.state.take()
+        }
+
+        fn over(&self) -> Option<String> {
+            self.over.clone()
+        }
+
+        fn watches(&self) -> bool {
+            self.watches
+        }
+    }
+
+    /// The project's own screens can't know who may start a server's run again, so the player says
+    /// it, over what the camera follows and in the title.
+    #[test]
+    fn the_end_of_a_servers_run_says_what_comes_next() {
+        use crate::player::{NEW_ROUND, WAITING};
+        let joined = |ticks: u64, watches: bool, over: Option<&str>| {
+            let mut show = crate::project::tests::show(true);
+            let mut game = show.start();
+            for _ in 0..ticks {
+                game.tick().unwrap();
+            }
+            let state = game.world().save().unwrap();
+            let server = Ended {
+                state: Some(state),
+                watches,
+                over: over.map(str::to_owned),
+            };
+            let mut player = Player::joined(show, Box::new(server));
+            if over.is_none() {
+                assert_eq!(player.status(), "waiting for the server");
+            }
+            player.advance(Duration::from_micros(16_667)).unwrap();
+            player
+        };
+        let said = |player: &Player<_>| player.picture().tags.len();
+
+        let going_on = joined(5, false, None);
+        assert_eq!(going_on.round_end(), None);
+        assert_eq!(going_on.status(), "drift-field");
+
+        let drives = joined(20, false, None);
+        assert_eq!(drives.round_end(), Some(format!("reached · {NEW_ROUND}")));
+        assert!(drives.status().ends_with(NEW_ROUND), "{}", drives.status());
+        let watches = joined(20, true, None);
+        assert_eq!(watches.round_end(), Some(format!("reached · {WAITING}")));
+        assert_eq!(said(&watches), said(&going_on) + 1);
+
+        // Nothing starts again once the server is gone.
+        let gone = joined(20, false, Some("the server went away"));
+        assert_eq!(gone.round_end(), None);
+    }
+
     /// A server of a project that gave a seat, or none yet.
     struct Seated(Option<(u32, String)>);
 

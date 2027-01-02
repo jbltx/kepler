@@ -9,7 +9,7 @@ mod region;
 
 use crate::figure::Posed;
 use crate::presented::{Models, Table};
-use crate::show::{Place, Seen, Show};
+use crate::show::{Place, Seen, Show, Taped};
 use doing::{Puppet, shown_velocity};
 use kepler_audio::{Cue, Kind};
 use kepler_content::{Files, Placement};
@@ -18,7 +18,7 @@ use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
 use kepler_project::{Motion, Project, Role, Shape};
 use kepler_render::{Material, Thing};
-use kepler_replay::Game;
+use kepler_replay::{Game, Recorder};
 use kepler_runtime::{Actions, Input, OUTCOME, Runtime, Seat, Session};
 use kepler_script::{Script, Values as Resource};
 use kepler_ugas::Anchor;
@@ -61,6 +61,9 @@ pub struct Played {
     /// the ticks run again hold what they held then, not what is held now.
     history: BTreeMap<u64, BTreeMap<u32, Actions>>,
 }
+
+/// Ten seconds between two snapshots, so that `kepler replay` and the editor go to any tick soon.
+const EVERY: u64 = 600;
 
 /// How many ticks of [`Played::history`] stay, far more than a prediction runs ahead of the
 /// server's newest snapshot.
@@ -137,6 +140,31 @@ impl Game for Played {
 
     fn world_mut(&mut self) -> &mut kepler_ecs::World {
         self.runtime.world_mut()
+    }
+}
+
+/// The runtime of a project for a replay, whose ticks each have all their actions.
+struct Tape(Runtime);
+
+impl Game for Tape {
+    const NAME: &'static str = Runtime::NAME;
+    type Input = Input;
+    type Error = kepler_runtime::Error;
+
+    fn input(&mut self, input: &Input) -> Result<(), Self::Error> {
+        self.0.apply(input)
+    }
+
+    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.0.tick()
+    }
+
+    fn world(&self) -> &kepler_ecs::World {
+        self.0.world()
+    }
+
+    fn world_mut(&mut self) -> &mut kepler_ecs::World {
+        self.0.world_mut()
     }
 }
 
@@ -605,16 +633,58 @@ fn resources(runtime: &Runtime) -> Vec<String> {
         .collect()
 }
 
+impl ProjectShow {
+    /// The project at tick 0.
+    fn fresh(&self) -> Runtime {
+        // `new` started it once with these scripts, and a start depends on nothing else.
+        let scripts = (self.scripts)().expect("the scripts made the project start before");
+        Runtime::new(&self.project, scripts, self.seed).expect("the project started before")
+    }
+}
+
 impl Show for ProjectShow {
     type Game = Played;
 
     fn start(&mut self) -> Played {
         self.forget();
-        // `new` started it once with these scripts, and a start depends on nothing else.
-        let scripts = (self.scripts)().expect("the scripts made the project start before");
-        Played::new(
-            Runtime::new(&self.project, scripts, self.seed).expect("the project started before"),
-        )
+        Played::new(self.fresh())
+    }
+
+    /// The player sends an input when a key changes, and a replay holds each tick's actions, so the
+    /// held ones go into it at each tick.
+    fn replay(&self, inputs: &BTreeMap<u64, Vec<Input>>, ticks: u64) -> Option<Taped> {
+        let write = || {
+            let runtime = self.fresh();
+            let header = runtime.header();
+            let mut recorder = Recorder::new(Tape(runtime), header, EVERY);
+            let mut held: BTreeMap<u32, Actions> = BTreeMap::new();
+            if ticks > 0
+                && let Some(seat) = self.sit()
+            {
+                recorder.input(seat).map_err(|e| e.to_string())?;
+            }
+            for tick in 0..ticks {
+                for input in inputs.get(&tick).into_iter().flatten() {
+                    match input {
+                        Input::Actions(actions) => {
+                            held.insert(actions.player, actions.clone());
+                        }
+                        Input::Seat(seat) => {
+                            held.remove(&seat.seat);
+                            recorder.input(input.clone()).map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                for actions in held.values() {
+                    let input = actions.clone().into();
+                    recorder.input(input).map_err(|e| e.to_string())?;
+                }
+                recorder.advance(1)?;
+            }
+            let (replay, game) = recorder.finish()?;
+            Ok((replay.to_bytes()?, game.world().hash()?))
+        };
+        Some(write())
     }
 
     fn sit(&self) -> Option<Input> {
@@ -850,7 +920,7 @@ fn shape(shape: Shape) -> kepler_render::Shape {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::disk::{cook_folder, cooked, open_with};
     use super::*;
     use kepler_content::Disk;
@@ -864,7 +934,7 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project")
     }
 
-    fn show(scoring: bool) -> ProjectShow {
+    pub(crate) fn show(scoring: bool) -> ProjectShow {
         let mut project =
             kepler_project::load(&folder()).unwrap_or_else(|problems| panic!("{problems:#?}"));
         if scoring {
@@ -1672,6 +1742,40 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
         game.world_mut().load(&before).unwrap();
         game.tick().unwrap();
         assert!(game.held.is_empty(), "{:?}", game.held);
+    }
+
+    /// A key goes down and up again: the replay has what it did at each tick, as one reads it who
+    /// knows nothing of held keys.
+    #[test]
+    fn a_replay_of_a_project_ends_with_the_same_state() {
+        use crate::player::Player;
+        use kepler_replay::Replay;
+        use std::time::Duration;
+        let push = |value: f64| Actions {
+            player: 0,
+            values: BTreeMap::from([("Push".to_owned(), value)]),
+        };
+        let mut player = Player::new(show(false));
+        let tick = Duration::from_micros(16_667);
+        for i in 0..40 {
+            match i {
+                10 => player.input(vec![push(1.0).into()]),
+                25 => player.input(vec![push(0.0).into()]),
+                _ => {}
+            }
+            player.advance(tick).unwrap();
+        }
+        let bytes = player.replay().unwrap();
+        let replay = Replay::<Input>::from_bytes(&bytes).unwrap();
+        let fresh = || Tape(show(false).fresh());
+        let end = kepler_replay::play(&replay, fresh(), fresh).unwrap();
+        assert_eq!(end.world().hash().unwrap(), player.hash().unwrap());
+        // The key did something.
+        let idle = (0..40).fold(show(false).start(), |mut game, _| {
+            game.tick().unwrap();
+            game
+        });
+        assert_ne!(idle.world().hash().unwrap(), player.hash().unwrap());
     }
 
     /// With no outcome, the show says nothing of one, and its screens see no flag.
