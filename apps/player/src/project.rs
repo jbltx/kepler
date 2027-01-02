@@ -949,7 +949,10 @@ mod tests {
         runtime.tick().unwrap();
         let focus = |show: &mut ProjectShow| -> Vec<Entity> {
             let seen = show.see(&runtime);
-            seen.iter().filter(|s| s.is_focus).map(|s| s.key.0).collect()
+            seen.iter()
+                .filter(|s| s.is_focus)
+                .map(|s| s.key.0)
+                .collect()
         };
         let entity = |name| runtime.runtime().entity(name).unwrap();
         assert_eq!(focus(&mut show), [entity("thing-1")], "the first role's");
