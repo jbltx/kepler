@@ -2309,12 +2309,12 @@ dependencies = [
 name = "kepler-scenes"
 version = "0.0.0"
 dependencies = [
- "kepler-arena",
  "kepler-content",
  "kepler-ecs",
  "kepler-math",
  "kepler-physics",
  "kepler-project",
+ "kepler-protocol",
  "kepler-replay",
  "kepler-runtime",
  "kepler-runtime-test-drift",

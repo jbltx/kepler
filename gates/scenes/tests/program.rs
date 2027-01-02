@@ -38,7 +38,7 @@ fn writes_each_hash_and_snapshots_that_go_on() {
         let file = folder.join(format!("queries-{tick}.snapshot"));
         if let Ok(snapshot) = fs::read(file) {
             let mut scene = Scene::empty("queries");
-            scene.world_mut().load(&snapshot).unwrap();
+            scene.load(&snapshot).unwrap();
             assert_eq!(scene.tick().unwrap(), *expected, "from tick {tick}");
             snapshots += 1;
         }

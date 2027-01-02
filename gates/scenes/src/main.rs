@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if tick % every == every / 2 + 2 {
             fs::write(
                 folder.join(format!("{name}-{tick}.snapshot")),
-                scene.world().save()?,
+                scene.save()?,
             )?;
         }
         hashes.extend(scene.tick()?.to_le_bytes());

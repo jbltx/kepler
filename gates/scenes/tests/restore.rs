@@ -10,18 +10,15 @@ fn scenes_restore_anywhere() {
         let every = if ticks < 1000 { 23 } else { 107 };
         for tick in 0..ticks {
             if tick % every == 0 {
-                saves.push((
-                    usize::try_from(tick).unwrap(),
-                    scene.world().save().unwrap(),
-                ));
+                saves.push((usize::try_from(tick).unwrap(), scene.save().unwrap()));
             }
             hashes.push(scene.tick().unwrap());
         }
         for (tick, save) in saves.iter().rev() {
             let mut fresh = Scene::empty(name);
             for scene in [&mut scene, &mut fresh] {
-                scene.world_mut().load(save).unwrap();
-                assert_eq!(&scene.world().save().unwrap(), save);
+                scene.load(save).unwrap();
+                assert_eq!(&scene.save().unwrap(), save);
                 for (i, expected) in hashes.iter().enumerate().skip(*tick).take(250) {
                     let got = scene.tick().unwrap();
                     assert_eq!(got, *expected, "{name}: restored at {tick}, differs at {i}");

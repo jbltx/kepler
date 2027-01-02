@@ -11,12 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-kepler-arena = { workspace = true }
 kepler-content = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
 kepler-project = { workspace = true }
+kepler-protocol = { workspace = true }
 kepler-replay = { workspace = true }
 kepler-runtime = { path = "../../crates/sim/runtime" }
 kepler-script = { workspace = true }

@@ -32,10 +32,7 @@ pub unsafe extern "C" fn run(
         Scene::new(name)
     } else {
         let mut scene = Scene::empty(name);
-        scene
-            .world_mut()
-            .load(snapshot)
-            .expect("a snapshot of this scene");
+        scene.load(snapshot).expect("a snapshot of this scene");
         scene
     };
     let hashes: Vec<u64> = (0..ticks)

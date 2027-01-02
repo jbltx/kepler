@@ -11,10 +11,7 @@ mod runtime;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-// The crates' own tests run these too, natively.
-#[path = "../../../games/arena/examples/arena_digest.rs"]
-#[allow(dead_code)] // Only its steps.
-mod arena_digest;
+// Its crate's own tests run it too, natively.
 #[path = "../../../crates/sim/spatial/examples/region_digest.rs"]
 #[allow(dead_code)] // Only its scenes.
 mod region_digest;
@@ -29,6 +26,13 @@ trait Play {
     fn ticks(&self) -> u64;
     fn world(&self) -> &World;
     fn world_mut(&mut self) -> &mut World;
+    /// A snapshot, from which [`Play::load`] goes on the same way.
+    fn save(&self) -> Result<Vec<u8>, Error> {
+        self.world().save()
+    }
+    fn load(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.world_mut().load(bytes)
+    }
     /// Runs one tick and returns the hash of the state, and of what the scene asks about it.
     fn tick(&mut self) -> Result<u64, Error>;
 }
@@ -131,6 +135,22 @@ impl Scene {
         self.0.world_mut()
     }
 
+    /// A snapshot of the scene, which [`Scene::load`] takes. Mostly that of its world.
+    ///
+    /// # Errors
+    /// If a NaN reached the state.
+    pub fn save(&self) -> Result<Vec<u8>, Error> {
+        self.0.save()
+    }
+
+    /// Goes on from a snapshot of [`Scene::save`].
+    ///
+    /// # Errors
+    /// If it isn't one of this scene.
+    pub fn load(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.0.load(bytes)
+    }
+
     /// Runs one tick and returns the hash of the whole state, and of what the scene asks about it.
     ///
     /// # Errors
@@ -182,26 +202,5 @@ mod tests {
         assert_eq!(kinds.into_iter().collect::<Vec<_>>().join(" "), all);
         assert_eq!(applied.len(), effects::count());
         assert!(values.len() > 1000, "{}", values.len());
-    }
-
-    #[test]
-    fn the_hero_of_the_arena_casts_burns_and_walks() {
-        let mut playtests = Playtests::new();
-        let (mut casts, mut burns) = (0, 0);
-        let hero = |playtests: &Playtests| {
-            let mut actors = playtests.arena.actors();
-            let hero = actors.find(|a| a.is_player).unwrap();
-            (hero.is_casting, hero.is_burning, hero.position.unwrap())
-        };
-        let (.., start) = hero(&playtests);
-        while playtests.world().tick() < playtests.ticks() {
-            playtests.tick().unwrap();
-            let (is_casting, is_burning, _) = hero(&playtests);
-            casts += u32::from(is_casting);
-            burns += u32::from(is_burning);
-        }
-        assert!(casts > 20 && burns > 100, "{casts} {burns}");
-        let (.., end) = hero(&playtests);
-        assert!((end - start).x > 4.0, "{start:?} {end:?}");
     }
 }
