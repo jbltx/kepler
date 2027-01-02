@@ -724,6 +724,63 @@ pub(crate) mod tests {
         assert!(a[..all] == b[..all] && a[..all] == c[..all]);
     }
 
+    /// The camera of the second player's role frames two things. It does from the first frame on,
+    /// while the run still waits, and goes along as they move, also in a guess.
+    #[test]
+    fn a_shared_run_is_filmed_with_the_framing_camera_of_the_seat() {
+        use crate::drive::tests::{project, show};
+        let mut project = project(true);
+        project.cameras.push(kepler_project::Camera {
+            name: "both".into(),
+            follow: None,
+            frame: Some(kepler_project::Frame {
+                names: vec!["thing-1".into(), "thing-2".into()],
+                distance: [2.0, 100.0],
+                margin: 1.0,
+            }),
+            controls: vec![],
+            ..project.cameras[0].clone()
+        });
+        let helper = project.roles.iter_mut().find(|role| role.name == "helper");
+        helper.unwrap().camera = Some("both".into());
+        let mut net = Net::new(Impairments::NONE);
+        let mut player = |me| {
+            let mut show = show(project.clone());
+            let mut drive = Drive::new(show.project());
+            let shared = Shared::new(&mut show, net.connect(), ROOM, (me, 2)).unwrap();
+            let player = Player::owned(show, Some(Owner::Peers(Box::new(shared))));
+            crate::window::seat(&player, &mut drive, &mut None);
+            crate::window::arrive(&player, &mut drive);
+            (player, drive)
+        };
+        let ((mut a, _), (mut b, mut drive)) = (player(0), player(1));
+        // The pilot has the first camera, which follows one.
+        assert!(a.picture().framed.is_empty() && a.picture().focus.is_some());
+        let middle = |player: &Player<ProjectShow>| {
+            let framed = player.picture().framed;
+            assert_eq!(framed.len(), 2, "{framed:?}");
+            framed[0].lerp(framed[1], 0.5)
+        };
+        assert_eq!(b.ticks(), 0);
+        let start = middle(&b);
+        assert!((drive.view().target - start).length() < 1e-3);
+        for _ in 0..60 {
+            net.tick();
+            frame(&mut a);
+            frame(&mut b);
+            let picture = b.picture();
+            picture.film(&mut drive, Duration::from_micros(TICK));
+        }
+        assert!(b.ticks() > 40);
+        let end = middle(&b);
+        // One of them falls. The camera eases after it, and comes to rest right at the middle.
+        let target = drive.view().target;
+        let (left, way) = ((target - end).length(), (start - end).length());
+        assert!(way > 1.0 && left < 0.8 * way, "{target:?} {end:?}");
+        b.picture().aim(&mut drive, Duration::MAX);
+        assert!((drive.view().target - end).length() < 1e-3);
+    }
+
     #[test]
     fn a_player_alone_in_the_count_runs_at_once() {
         let mut net = Net::new(Impairments::NONE);

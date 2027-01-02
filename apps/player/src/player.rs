@@ -169,16 +169,22 @@ impl<S: Show> Player<S> {
     }
 
     /// Shows a run that somebody else owns, or plays its own without an owner.
-    pub fn owned(show: S, owner: Option<Owner<S::Game>>) -> Self {
+    pub fn owned(mut show: S, owner: Option<Owner<S::Game>>) -> Self {
         match owner {
             Some(Owner::Host(link)) => Self::live(show, link),
             Some(Owner::Server(server)) => Self::joined(show, server),
-            Some(Owner::Peers(peers)) => Self {
-                now: vec![],
-                peers: Some(peers),
-                ..Self::new(show)
+            Some(Owner::Peers(peers)) => {
+                // The seats are given already, so the picture is that of the seat's camera, also
+                // while the run waits for its start.
+                let (viewer, role) = peers.seat().unzip();
+                show.seat(viewer, role.as_deref());
+                Self {
+                    now: vec![],
+                    peers: Some(peers),
+                    ..Self::new(show)
+                }
+                .seen()
             }
-            .seen(),
             None => Self::new(show),
         }
     }
