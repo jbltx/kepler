@@ -151,7 +151,7 @@ impl Seat {
     }
 }
 
-/// What the runtime keeps at the start of a round.
+/// What the runtime keeps at the start of a round, once the server played its restart.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Start {
     /// The entities of the server's world, then of each client's.
@@ -188,6 +188,29 @@ struct Run {
     check: Check,
     joined: u64,
     won: u64,
+    /// The restarts that the server played.
+    restarts: u64,
+    /// The samples that the check saw while a round was over, or the hero out of its region:
+    /// there should be none.
+    finished: u64,
+}
+
+/// Ticks after a restart until the world is the new round's: the regions run before the block
+/// systems, so the hero enters its region again in the tick after the restart.
+const SETTLED: u64 = 2;
+
+/// Whether the hero is in its region, which adds 1 to its `Size`.
+fn warm(runtime: &Runtime) -> bool {
+    let hero = runtime.entity("hero").unwrap();
+    let view = kepler_ugas::view(runtime.world(), hero).unwrap();
+    view.current(kepler_ugas::AttributeId::of("Size"))
+        .is_some_and(|size| size > 1.0)
+}
+
+/// The round of the rounds block, from 1.
+fn round(runtime: &Runtime) -> u64 {
+    let clock = runtime.values("rounds_clock").unwrap_or_default();
+    clock.first().map_or(0, |round| *round as u64)
 }
 
 fn play(rounds: u64) -> Run {
@@ -211,17 +234,16 @@ fn play(rounds: u64) -> Run {
         check: Check::default(),
         joined: 0,
         won: 0,
+        restarts: 0,
+        finished: 0,
     };
     let mut outcome = None;
+    let mut played = 1;
+    let mut sample_at = None;
 
-    // One tick more than the rounds, so that the last start is measured too.
-    for step in 0..=WAIT + rounds * ROUND {
+    // A round more after the last restart, so that the round it starts ends too.
+    for step in 0..WAIT + (rounds + 1) * ROUND {
         let time = step * TICK;
-        if step >= WAIT && (step - WAIT).is_multiple_of(ROUND) {
-            // No print here: the test harness keeps what a test prints until it ends, on this
-            // thread's heap, so a print per round would grow the heap that the check measures.
-            run.check.see(Start::now(&host, &seats));
-        }
         for seat in &mut seats {
             seat.network.advance_to(time);
             let link = &mut seat.network.endpoint(Side::A);
@@ -239,6 +261,20 @@ fn play(rounds: u64) -> Run {
             run.won += u64::from(now.as_deref() == Some(&FOES_WON[..]));
             outcome = now;
         }
+        // Once the server played a restart, and the new round settled: the world as the restart
+        // left it, with the hero back in its region.
+        if round(host.game()) > played {
+            played = round(host.game());
+            run.restarts += 1;
+            sample_at = Some(step + SETTLED);
+        }
+        if sample_at == Some(step) {
+            let over = outcome.as_ref().is_some_and(|o| !o.is_empty());
+            run.finished += u64::from(over || !warm(host.game()));
+            // No print here: the test harness keeps what a test prints until it ends, on this
+            // thread's heap, so a print per round would grow the heap that the check measures.
+            run.check.see(Start::now(&host, &seats));
+        }
         for seat in &mut seats {
             if host.players().any(|p| p == seat.player) {
                 host.send(seat.player, &mut seat.network.endpoint(Side::A))
@@ -252,10 +288,10 @@ fn play(rounds: u64) -> Run {
             let link = &mut seat.network.endpoint(Side::B);
             let predictor = &mut seat.predictor;
             predictor.receive(link, now).unwrap();
-            // The first client restarts each round at its end, the other watches.
+            // The first client restarts each round at its end, `rounds` times. The other watches.
             if i == 0 && predictor.confirmed().is_some() {
                 let tick = predictor.tick();
-                while given < tick.saturating_sub(WAIT) {
+                while given < tick.saturating_sub(WAIT).min(rounds * ROUND) {
                     if given % ROUND == ROUND - 1 {
                         predictor.input(restart()).unwrap();
                     }
@@ -374,9 +410,17 @@ fn rounds_over_the_net_keep_no_more_across_restarts() {
     let rounds = std::env::var(ROUNDS_VAR).map_or(ROUNDS, |r| r.parse().expect(ROUNDS_VAR));
     let run = play(rounds);
     assert_eq!(run.joined, 2, "both clients join");
-    // Each round ends with the hero down, and the restart starts the next one.
-    // The first round ends before the first restart, and the last restart comes at the end.
-    assert_eq!(run.won, rounds, "the foes won {} rounds", run.won);
+    // Each restart starts a round, and each round ends with the hero down: the first one too.
+    assert_eq!(
+        run.restarts, rounds,
+        "the server played {} restarts",
+        run.restarts
+    );
+    assert_eq!(run.won, rounds + 1, "the foes won {} rounds", run.won);
+    assert_eq!(
+        run.finished, 0,
+        "samples of a round over, or the hero out of its region"
+    );
     for (when, start) in run.check.kept() {
         println!("testbed soak: the round start {when}: {start:?}");
     }
