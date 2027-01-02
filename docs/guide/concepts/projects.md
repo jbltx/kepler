@@ -18,6 +18,7 @@ my-game/
   entities/           UGAS documents and scenes
   input/              InputAction, InputActionSet, InputMapping and InputModifier documents
   blocks/motion/      a block: block.toml, its documents and its code
+  blocks/.origin/     each block as it came, for `kepler block update`
   ui/                 screens
   sounds.toml         the sound table
   states.toml         the animation states
@@ -82,7 +83,7 @@ Every path is relative to the project, with `/` in between, and without `.`, `..
 
 ### Blocks and the tick
 
-Each block has a unique `name`, a folder with a `block.toml`, and the systems that its code holds. The `block.toml` must be one that `kepler-blocks` reads, and declare the same `name`. A block with systems needs its `code`. The loader checks that the file is there; `kepler-script` reads it when the game runs.
+Each block has a unique `name`, a folder with a `block.toml`, and the systems that its code holds. `kepler block add` writes the entry, see [Blocks](blocks.md). The `block.toml` must be one that `kepler-blocks` reads, and declare the same `name`. A block with systems needs its `code`. The loader checks that the file is there; `kepler-script` reads it when the game runs.
 
 `code` is a wasm module, or the `Cargo.toml` of the block's script crate. `kepler play` and `kepler serve-game` cook such a crate with `kepler-cook` each time they read the project, in a folder of the user's cache, one per project: `$XDG_CACHE_HOME/kepler/cooked`, else `~/.cache/kepler/cooked`, or `%LOCALAPPDATA%\kepler\cooked` on Windows. `KEPLER_CACHE` names another cache folder. The engine owns that folder, never the project, as cook empties part of it. Cargo rebuilds only what changed, so a second cook is quick, and what runs is always the crate as it is now. So a project keeps no built wasm in git.
 
