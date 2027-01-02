@@ -23,6 +23,8 @@ kepler-arena-block-reach = { path = "blocks/reach/systems/reach" }
 kepler-arena-block-rounds = { path = "blocks/rounds/systems/rounds" }
 kepler-arena-block-walk = { path = "blocks/walk/systems/walk" }
 kepler-anim = { workspace = true }
+# `tests/blocks.rs` updates arena's copies of the blocks as `kepler block update` does.
+kepler-blocks = { workspace = true }
 kepler-cook = { workspace = true }
 kepler-physics = { workspace = true }
 # `cargo xtask anim` measures the markers of arena's models with the player's `--marks`.

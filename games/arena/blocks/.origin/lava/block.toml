@@ -1,0 +1,25 @@
+name = "lava"
+version = "1.1.0"
+about = "Ground that burns whoever stands on it, until they leave."
+license = "MIT"
+adds = [
+    "entities/lava_burn_effect.yaml",
+    "entities/lava_tags.yaml",
+    "models/lava.glb",
+    "playtests/walk-into-lava.json",
+]
+
+[needs]
+attributes = ["Health"]
+
+[[insert]]
+into = "scene"
+list = "regions"
+
+[insert.value]
+name = "LavaPit"
+shape = "Sphere"
+origin = [0, 0, 10]
+radius = 4
+appliedEffects = ["LavaBurnEffect"]
+grantedTags = ["Zone.Hazard.Fire"]

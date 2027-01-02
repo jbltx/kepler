@@ -1,0 +1,76 @@
+# What the block applies. Keep KnockedOutEffect, RoundWonEffect and RoundLostEffect Infinite and
+# without stacking, and let only the block remove them. Keep RoundWonCueEffect and
+# RoundLostCueEffect Instant, so that each cue is told once. See KB.md.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Round.Won
+    description: The unit's team won the round
+    allowMultiple: false
+  - tag: Round.Lost
+    description: The unit's team didn't win the round
+    allowMultiple: false
+  - tag: GameplayCue.Round.Won
+    description: Tells that the unit's team won the round
+    allowMultiple: false
+  - tag: GameplayCue.Round.Lost
+    description: Tells that the unit's team didn't win the round
+    allowMultiple: false
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: KnockedOutEffect
+durationPolicy: Infinite
+grantedTags:
+  - State.Dead
+metadata:
+  displayName: Knocked out
+  description: Down until the unit stands up again
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: StandUpEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: Health
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 100.0
+metadata:
+  displayName: Stand up
+  description: What a unit has when it stands up again, and at the start of a round
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundWonEffect
+durationPolicy: Infinite
+grantedTags:
+  - Round.Won
+metadata:
+  displayName: Round won
+  description: The unit's team is the last one left
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundLostEffect
+durationPolicy: Infinite
+grantedTags:
+  - Round.Lost
+metadata:
+  displayName: Round lost
+  description: Another team is the last one left, or none is
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundWonCueEffect
+durationPolicy: Instant
+gameplayCues:
+  - GameplayCue.Round.Won
+metadata:
+  displayName: Round won, told
+  description: Changes nothing. Its cue is for whoever shows the game, such as a sound
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundLostCueEffect
+durationPolicy: Instant
+gameplayCues:
+  - GameplayCue.Round.Lost
+metadata:
+  displayName: Round lost, told
+  description: Changes nothing. Its cue is for whoever shows the game, such as a sound

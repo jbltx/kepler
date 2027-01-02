@@ -1,0 +1,16 @@
+name = "walk"
+version = "1.0.0"
+about = "A player walks a unit with two axis actions, forward and right, at the speed of one of its attributes."
+license = "MIT"
+adds = [
+    "entities/walk_actions.yaml",
+    "entities/walk_attribute_set.yaml",
+    "systems/walk/Cargo.toml",
+    "systems/walk/src/lib.rs",
+    "systems/walk/src/walk.rs",
+]
+
+[[system]]
+name = "Walk"
+crate = "walk"
+reads = { components = ["walk_driver", "walk_facing"] }

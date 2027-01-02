@@ -1,0 +1,17 @@
+# What an observer holds for each one it sees: one instance each. Keep it Infinite and without
+# stacking, and let only the block remove it. See KB.md.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: State.Perceiving
+    description: Sees somebody of another side
+    allowMultiple: true
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: PerceivingEffect
+durationPolicy: Infinite
+grantedTags:
+  - State.Perceiving
+metadata:
+  displayName: Perceiving
+  description: Sees somebody of another side

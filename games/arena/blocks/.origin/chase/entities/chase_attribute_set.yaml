@@ -1,0 +1,20 @@
+# How an agent chases. Give this set to the controller of each agent that chases.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: ChaseAttributeSet
+attributes:
+  - name: ChaseSpeed
+    defaultBaseValue: 3.0
+    category: Statistic
+    metadata:
+      displayName: Chase speed
+      description: How fast the agent walks towards whom it chases, in metres per second
+  - name: ChaseReach
+    defaultBaseValue: 1.5
+    category: Statistic
+    metadata:
+      displayName: Chase reach
+      description: How near the agent comes to whom it chases, in metres along the ground
+metadata:
+  displayName: Chase
+  description: How an agent walks towards whom it perceives

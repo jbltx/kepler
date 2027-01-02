@@ -1,0 +1,15 @@
+# How a driven unit walks. Give this set to the controller of each unit that a player or a session
+# may drive.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: MindAttributeSet
+attributes:
+  - name: MindSpeed
+    defaultBaseValue: 3.0
+    category: Statistic
+    metadata:
+      displayName: Walk speed
+      description: How fast a driven unit walks the way it was told, in metres per second
+metadata:
+  displayName: Mind
+  description: How a unit walks when a player or a session drives it

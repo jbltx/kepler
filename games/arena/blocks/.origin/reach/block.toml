@@ -1,0 +1,15 @@
+name = "reach"
+version = "1.0.0"
+about = "An agent that the chase brings within reach of somebody tries its ability on them."
+license = "MIT"
+adds = [
+    "entities/reach_ability.yaml",
+    "systems/reach/Cargo.toml",
+    "systems/reach/src/lib.rs",
+    "systems/reach/src/reach.rs",
+]
+
+[[system]]
+name = "Reach"
+crate = "reach"
+reads = { components = ["chase_reached"] }
