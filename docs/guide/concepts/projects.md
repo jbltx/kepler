@@ -215,6 +215,33 @@ The model sits at the region's origin and is stretched over it: what the model h
 
 The colours, the pictures and the glow (`emissiveFactor`) are those of the glTF materials. The model plays the clip of the rest state of `states.toml`, if it has it.
 
+### Marks
+
+A `[[mark]]` shows something with an entity besides its figure, such as its name over it or a disc under it. The entries are in the same file as the figures, so a block can bring its own.
+
+```toml
+[[mark]]
+controller = "Mover"              # or instance = "mover-1", or tag = "State.Moving"
+screen = "ui/over-mover.json"     # a screen document over the entity
+offset = [0, 1.5, 0]              # from the middle of the body
+
+[[mark]]
+tag = "State.Chosen"
+model = "models/ring.glb"         # or a model, among presentation.models
+scale = 0.6                       # 1 if left out
+offset = [0, -0.85, 0]
+```
+
+| Field | Means |
+|---|---|
+| `instance`, `controller` or `tag` | What it goes with, with exactly one of them, as for a figure. A mark never takes the place of a figure or of another mark: each one that matches is shown. One with a `tag` comes and goes with the tag |
+| `screen` | A [screen document](../areas/ui.md), drawn with its bottom middle at the point of the mark. In it, [`own/...`](#screens) is the entity that it is over, whoever watches. It keeps its size at any distance, and fades while something stands in front of it |
+| `model` | A file as the figure's `model`, in the clip of the rest state. It can be flat. A bit above the floor, so that the floor doesn't hide it |
+| `scale` | More than 0, only for a model |
+| `offset` | `[x, y, z]` in metres, from the middle of the body, along the axes of the world. A mark stays upright, however the entity turns |
+
+A screen that is over entities isn't one of `presentation.screens`: those are over the whole picture. An entity that nothing draws has no marks.
+
 ## Animation states
 
 `presentation.states` names a TOML file that says what each model plays. The first state whose `when` holds wins, else the one that `rest` names.
@@ -279,6 +306,7 @@ Planted feet are held where they touch the ground, in any state. Nothing of this
 | Name | Is |
 |---|---|
 | The name of a resource, such as `drift.offset` | The first number of this resource of a block's system |
+| `own/instance` | The instance name of the person's own entity, which only a text can show |
 | `own/<attribute>` | The Current Value of an attribute of the person's own entity |
 | `own/<attribute>/max` | Its upper bound now, for an attribute with a `max` |
 | `own/<ability>/cooldown` | How many seconds of the ability's cooldown are left. 0 without one |
@@ -299,7 +327,7 @@ Planted feet are held where they touch the ground, in any state. Nothing of this
 
 The own entity is the first placement of the scenes that the role of the person's seat `controls`. Without a server, that is the first role. Exactly one of the five flags of an ability holds for an entity that has it. With several grants of it, one that runs makes it `active`, and one that the entity can pay for makes it `ready`.
 
-Someone who watches, or whose role controls nothing, has no own entity: each `own` flag is off, and each `own` number shows as `-`. Put `"when": "own"` on a box to hide it from them. An attribute or ability that the own entity lacks shows the same way.
+Someone who watches, or whose role controls nothing, has no own entity: each `own` flag is off, and each `own` number shows as `-`. In a screen of a [mark](#marks), the own entity is the one that the mark goes with. Put `"when": "own"` on a box to hide it from who has none. An attribute or ability that the own entity lacks shows the same way.
 
 ```json
 { "when": "own", "children": [
@@ -342,7 +370,7 @@ Each camera has a unique `name`. `follow` is a placement instance or a controlle
 
 A block's folder can hold its own `sounds.toml`, `states.toml`, `figures.toml` and `cameras.toml`, in the same form as the project's. Each path in them is relative to the block's folder, so a block's figure draws a model of the block, and its sound plays a file of the block. A block's model needs no place in `presentation.models`.
 
-The engine reads one table of each, so the loader joins each block's table with the project's own, in the order of `[[blocks]]`. `Project::sound_table` and `Project::state_table` hold the joined text, with each sound file relative to the project. `Project::figures` and `Project::cameras` hold the entries of all of them.
+The engine reads one table of each, so the loader joins each block's table with the project's own, in the order of `[[blocks]]`. `Project::sound_table` and `Project::state_table` hold the joined text, with each sound file relative to the project. `Project::figures`, `Project::marks` and `Project::cameras` hold the entries of all of them.
 
 A name that two tables define is a problem that names both files, and neither wins: a sound for the same tag and effect, a state, a figure for the same instance, controller or tag, a camera, or a key at the top such as `rest`.
 

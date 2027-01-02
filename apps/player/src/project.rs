@@ -3,7 +3,8 @@
 //! names, and the session says how often the world started again and how it ended.
 
 mod doing;
-mod own;
+mod facts;
+mod mark;
 mod region;
 
 use crate::figure::Posed;
@@ -11,7 +12,7 @@ use crate::presented::{Models, Table};
 use crate::show::{Place, Seen, Show};
 use doing::{Puppet, shown_velocity};
 use kepler_audio::{Cue, Kind};
-use kepler_content::Files;
+use kepler_content::{Files, Placement};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
@@ -20,7 +21,7 @@ use kepler_render::{Material, Thing};
 use kepler_replay::Game;
 use kepler_runtime::{Actions, Input, OUTCOME, Runtime, Seat, Session};
 use kepler_script::{Script, Values as Resource};
-use kepler_ugas::{Anchor, ControllerId};
+use kepler_ugas::Anchor;
 use kepler_ui::{Names, Screen, Values};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -147,10 +148,12 @@ pub struct ProjectShow {
     seed: u64,
     /// The resources that the project's systems declare, whose first value a screen can name.
     resources: Vec<String>,
-    /// What a screen can name of the person's own entity.
-    own: own::Own,
+    /// What a screen can name of an entity.
+    facts: facts::Facts,
     /// What draws each figure of the figure map. `None` draws each body as its shape.
     models: Option<Models>,
+    /// The screen of each mark of the figure map that shows one.
+    overs: Vec<Option<mark::Over>>,
     /// What each entity that a model draws does.
     puppets: BTreeMap<Entity, Puppet>,
     /// The cues since the last [`heard`](Show::heard).
@@ -171,9 +174,10 @@ impl ProjectShow {
         let runtime = Runtime::new(&project, scripts()?, seed)
             .map_err(|e| format!("the project can't start: {e}"))?;
         let resources = resources(&runtime);
-        let own = own::Own::new(&project.game);
+        let facts = facts::Facts::new(&project.game);
         let mut seen = BTreeSet::new();
-        for name in resources.iter().cloned().chain(own.numbers()) {
+        let named = resources.iter().cloned().chain(facts.numbers());
+        for name in named.chain(facts.texts()) {
             if !seen.insert(name.clone()) {
                 return Err(format!(
                     "two values of the screens are named {name}: rename one of them"
@@ -185,8 +189,9 @@ impl ProjectShow {
             scripts,
             seed,
             resources,
-            own,
+            facts,
             models: None,
+            overs: vec![],
             puppets: BTreeMap::new(),
             heard: vec![],
             events: vec![],
@@ -304,7 +309,7 @@ impl ProjectShow {
     }
 
     /// The numbers and flags that the project's screens may name: each resource that a system
-    /// declares, by its own name, the session's, and those of the person's own entity.
+    /// declares, by its own name, the session's, and those of an entity.
     pub fn names(&self) -> (Vec<String>, Vec<String>) {
         let mut numbers = self.resources.clone();
         for name in Session::NUMBERS {
@@ -312,9 +317,9 @@ impl ProjectShow {
                 numbers.push((*name).to_owned());
             }
         }
-        numbers.extend(self.own.numbers());
+        numbers.extend(self.facts.numbers());
         let mut flags = vec![OUTCOME.to_owned(), MINE.to_owned()];
-        flags.extend(self.own.flags());
+        flags.extend(self.facts.flags());
         (numbers, flags)
     }
 
@@ -326,10 +331,12 @@ impl ProjectShow {
         let (numbers, flags) = self.names();
         let numbers: Vec<&str> = numbers.iter().map(String::as_str).collect();
         let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+        let texts_of = self.facts.texts();
+        let words: Vec<&str> = texts_of.iter().map(String::as_str).collect();
         let names = Names {
             numbers: &numbers,
             flags: &flags,
-            texts: &[],
+            texts: &words,
         };
         crate::hud::read(texts, "", &names)
     }
@@ -371,10 +378,10 @@ impl ProjectShow {
         }
     }
 
-    /// The person's own entity, with its configuration: the first placement that the seat's role
+    /// The person's own entity, with its placement: the first placement that the seat's role
     /// controls, in the order of the scenes. `None` while they watch, or if the role controls
     /// nothing.
-    fn own(&self, runtime: &Runtime) -> Option<(Entity, ControllerId)> {
+    fn own(&self, runtime: &Runtime) -> Option<(Entity, &Placement)> {
         self.viewer?;
         let controls = &self.seat_role()?.controls;
         (self.project.game.scenes.iter())
@@ -384,7 +391,25 @@ impl ProjectShow {
                 let mut names = controls.iter();
                 names.any(|name| p.instance.as_ref() == Some(name) || p.controller == *name)
             })
-            .map(|(p, &entity)| (entity, p.config))
+            .map(|(p, &entity)| (entity, p))
+    }
+
+    /// What every screen may show now: the resources and the session.
+    fn common_values(&self, runtime: &Runtime) -> Values {
+        let mut values = Values::default();
+        for name in &self.resources {
+            if let Some(first) = runtime.values(name).and_then(|v| v.first().copied()) {
+                values.set_number(name, first);
+            }
+        }
+        let session = runtime.session();
+        for (name, number) in session.numbers() {
+            values.set_number(name, number);
+        }
+        let flags = session.flags(self.viewer);
+        values.set_flag(OUTCOME, flags.iter().any(|f| f == OUTCOME));
+        values.set_flag(MINE, flags.iter().any(|f| f == MINE));
+        values
     }
 
     /// Where the placement `instance` is when it has no body: at its anchor, turned as it was
@@ -544,21 +569,28 @@ pub fn shown_in(
 ) -> Result<(ProjectShow, Vec<Screen>, Table), String> {
     let mut texts = vec![];
     for path in &project.presentation.screens {
-        let file = folder.join(path);
-        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-        let bytes = files.read_whole(&file, MOST_CODE).map_err(|e| failed(&e))?;
-        let text = String::from_utf8(bytes).map_err(|e| failed(&e))?;
+        let text = screen_text(files, folder, path)?;
         texts.push((path.to_string_lossy().into_owned(), text));
     }
     let models = Models::load_in(files, &project, folder)?;
     let table = Table::load_in(files, &project, folder)?;
-    let show = ProjectShow::new(project, scripts, seed)?.with_models(models);
+    let show = ProjectShow::new(project, scripts, seed)?
+        .with_models(models)
+        .with_marks(files, folder)?;
     let texts: Vec<(&str, &str)> = texts
         .iter()
         .map(|(n, t)| (n.as_str(), t.as_str()))
         .collect();
     let screens = show.screens(&texts)?;
     Ok((show, screens, table))
+}
+
+/// The text of a screen document.
+fn screen_text(files: &dyn Files, folder: &Path, path: &Path) -> Result<String, String> {
+    let file = folder.join(path);
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    let bytes = files.read_whole(&file, MOST_CODE).map_err(|e| failed(&e))?;
+    String::from_utf8(bytes).map_err(|e| failed(&e))
 }
 
 /// The names of the world's resources that block systems declare, in the world's order.
@@ -727,6 +759,7 @@ impl Show for ProjectShow {
                 one.figure = Some(figure);
             }
         }
+        self.mark(runtime, &mut seen);
         if let Some(models) = &self.models {
             seen.extend(region::seen(&self.project, models, runtime.world().tick()));
         }
@@ -787,22 +820,10 @@ impl Show for ProjectShow {
 
     fn values(&self, runtime: &Played) -> Values {
         let runtime = runtime.runtime();
-        let mut values = Values::default();
-        for name in &self.resources {
-            if let Some(first) = runtime.values(name).and_then(|v| v.first().copied()) {
-                values.set_number(name, first);
-            }
-        }
-        let session = runtime.session();
-        for (name, number) in session.numbers() {
-            values.set_number(name, number);
-        }
-        let flags = session.flags(self.viewer);
-        values.set_flag(OUTCOME, flags.iter().any(|f| f == OUTCOME));
-        values.set_flag(MINE, flags.iter().any(|f| f == MINE));
-        if let Some((entity, controller)) = self.own(runtime) {
-            self.own
-                .show(runtime.world(), entity, controller, &mut values);
+        let mut values = self.common_values(runtime);
+        if let Some((entity, placement)) = self.own(runtime) {
+            self.facts
+                .show(runtime.world(), entity, placement, &mut values);
         }
         values
     }
@@ -1128,6 +1149,84 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
         });
         // `skinned` gives the vertices of the model, which `scale` makes bigger.
         assert_eq!(most.map(|x| x * drawn.scale), [1.0, 50.0, 1.0]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The marks of the figure map are shown with each entity that they name, whoever watches: a
+    /// screen with the values of that entity, and a model that stays upright.
+    #[test]
+    fn a_mark_is_shown_with_each_entity_that_it_names() {
+        let folder = owned("marks");
+        for (file, text) in [
+            ("models/thing.gltf", OCTAHEDRON),
+            (
+                "figures.toml",
+                "[[mark]]\ncontroller = \"Dasher\"\nscreen = \"ui/over.json\"\noffset = [0, 2, 0]\n\
+                 [[mark]]\ninstance = \"thing-2\"\nscreen = \"ui/over.json\"\n\
+                 [[mark]]\ntag = \"State.Able\"\nmodel = \"models/thing.gltf\"\nscale = 3\n\
+                 offset = [0, -1, 0]\n",
+            ),
+            (
+                "ui/over.json",
+                r#"{"kind": "Screen", "name": "Over", "root": {"children": [
+                    {"text": "{own/instance} {own/Energy}"},
+                    {"text": "able", "when": "own/State.Able"}]}}"#,
+            ),
+        ] {
+            let file = folder.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let manifest = folder.join("project.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let look =
+            "\n[presentation]\nmodels = [\"models\"]\nfigures = \"figures.toml\"\n\n[[roles]]";
+        std::fs::write(&manifest, text.replacen("\n[[roles]]", look, 1)).unwrap();
+
+        let mut show = show_of(&folder).with_marks(&Disk, &folder).unwrap();
+        let mut game = show.start();
+        game.tick().unwrap();
+        let one = game.runtime().entity("thing-1").unwrap();
+        let two = game.runtime().entity("thing-2").unwrap();
+        for player in [Some(0), None] {
+            show.seat(player, None);
+            let seen = show.see(&game);
+            let over: Vec<_> = (seen.iter())
+                .flat_map(|s| s.tags.iter().map(move |t| (s.key.0, t.at, texts(&t.shown))))
+                .collect();
+            let (up, here) = (Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO);
+            let texts = |all: &[&str]| all.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+            assert_eq!(
+                over,
+                [
+                    (one, up, texts(&["thing-1 50", "able"])),
+                    (two, here, texts(&["thing-2 -"])),
+                ],
+                "{player:?}"
+            );
+            let marks: Vec<_> = seen.iter().filter(|s| s.key.1 > 0).collect();
+            let [mark] = marks[..] else {
+                panic!("{} models", marks.len());
+            };
+            assert_eq!(mark.key.0, one);
+            let body = seen.iter().find(|s| s.key == (one, 0)).unwrap();
+            assert_eq!(mark.thing.at.position, body.thing.at.position);
+            assert_eq!(mark.thing.at.rotation, Quat::IDENTITY);
+            let posed = mark.figure.as_ref().unwrap();
+            assert_eq!(
+                (posed.scale, posed.offset),
+                (3.0, Vec3::new(0.0, -1.0, 0.0))
+            );
+        }
+
+        let over = folder.join("ui/over.json");
+        let text = std::fs::read_to_string(&over).unwrap();
+        std::fs::write(&over, text.replace("own/Energy", "own/Enrgy")).unwrap();
+        let refused = show_of(&folder).with_marks(&Disk, &folder).err().unwrap();
+        assert!(
+            refused.contains("ui/over.json#/root/children/0/text") && refused.contains("own/Enrgy"),
+            "{refused}"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -14,7 +14,7 @@ use std::{
 };
 
 use kepler_content::{Disk, Entry, Files};
-use kepler_project::Project;
+use kepler_project::{Project, Shows};
 
 use crate::{play::Failure, play::wrong, project::Folder};
 
@@ -111,7 +111,12 @@ fn presented(files: &Watched, folder: &Path, project: &Project) -> Result<(), St
     let failed = |path: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     // The loader looked at each model and marker file itself, but not at what a model names.
     let models = (project.figures.iter())
-        .flat_map(|figure| iter::once(&figure.model).chain(figure.extra.iter().map(|e| &e.model)));
+        .flat_map(|figure| iter::once(&figure.model).chain(figure.extra.iter().map(|e| &e.model)))
+        .chain((project.marks.iter()).filter_map(|mark| match &mark.shows {
+            Shows::Model { model, .. } => Some(model),
+            // A screen names no file, and the loader looked at it.
+            Shows::Screen(_) => None,
+        }));
     for model in models {
         let path = folder.join(model);
         let bytes = files.read_whole(&path, MOST_BYTES);
@@ -310,7 +315,7 @@ mod tests {
         (serde_json::to_vec(&text).unwrap(), bin)
     }
 
-    /// A figure's clips from other files and its marker files are there too, with the files that
+    /// A figure's clips from other files, its marker files and what the marks show are there too, with the files that
     /// such a clip's model names.
     #[test]
     fn a_page_gets_the_extra_clips_and_the_markers_of_a_figure() {
@@ -326,8 +331,11 @@ mod tests {
             "[[figure]]\ncontroller = \"Thing\"\nmodel = \"models/a.glb\"\n\
                  markers = \"models/a.json\"\n\
                  [[figure.extra]]\nclip = \"go\"\nmodel = \"models/b.gltf\"\n\
-                 markers = \"models/b.json\"\n",
+                 markers = \"models/b.json\"\n\
+                 [[mark]]\ncontroller = \"Thing\"\nmodel = \"models/c.gltf\"\n\
+                 [[mark]]\ncontroller = \"Thing\"\nscreen = \"ui/over.json\"\n",
         );
+        project.write("ui/over.json", "{}");
         for file in ["a.glb", "unused.glb"] {
             fs::write(
                 project.0.join("models").join(file),
@@ -338,6 +346,9 @@ mod tests {
         let (gltf, data) = split("b.bin");
         fs::write(project.0.join("models/b.gltf"), gltf).unwrap();
         fs::write(project.0.join("models/b.bin"), data).unwrap();
+        let (gltf, data) = split("c.bin");
+        fs::write(project.0.join("models/c.gltf"), gltf).unwrap();
+        fs::write(project.0.join("models/c.bin"), data).unwrap();
         project.write("models/a.json", "{}");
         project.write("models/b.json", "{}");
         let code = Folder::read(&project.0).map_err(|e| e.1).unwrap();
@@ -349,8 +360,11 @@ mod tests {
             "models/b.bin",
             "models/b.gltf",
             "models/b.json",
+            "models/c.bin",
+            "models/c.gltf",
         ];
         assert_eq!(models, want);
+        assert!(files.contains_key("ui/over.json"));
     }
 
     /// The player ignores it too.

@@ -437,6 +437,57 @@ fn a_figure_names_a_real_entity_model_and_state() {
         })),
         ["figures.toml: figure[1].controller: another figure draws the controller Mover"]
     );
+    let mark = |name: &str, entry: &str| {
+        shown(&broken(name, |root| {
+            let path = root.join("figures.toml");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, format!("{text}\n[[mark]]\n{entry}\n")).unwrap();
+        }))
+    };
+    for (i, (entry, why)) in [
+        (
+            "screen = \"project.toml\"",
+            "mark[0]: says what it goes with, with exactly one of instance, controller or tag",
+        ),
+        (
+            "controller = \"Mover\"",
+            "mark[0]: says what it shows with exactly one of model or screen",
+        ),
+        (
+            "controller = \"Nobody\"\nscreen = \"project.toml\"",
+            "mark[0].controller: no controller is named Nobody",
+        ),
+        (
+            "controller = \"Mover\"\nscreen = \"project.toml\"\nscale = 2",
+            "mark[0].scale: is only for a model",
+        ),
+        (
+            "controller = \"Mover\"\nmodel = \"models/mover.gltf\"\nscale = 0",
+            "mark[0].scale: is 0, but must be more than 0",
+        ),
+        (
+            "controller = \"Mover\"\nmodel = \"project.toml\"",
+            "mark[0].model: project.toml isn't one of presentation.models",
+        ),
+        (
+            "controller = \"Mover\"\nscreen = \"project.toml\"\noffset = [0, inf, 0]",
+            "mark[0].offset: must hold finite numbers",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let found = mark(&format!("mark-{i}"), entry);
+        assert_eq!(found, [format!("figures.toml: {why}")]);
+    }
+    let missing = mark(
+        "mark-missing",
+        "controller = \"Mover\"\nscreen = \"ui/no.json\"",
+    );
+    assert!(
+        missing.len() == 1 && missing[0].starts_with("figures.toml: mark[0].screen: "),
+        "{missing:?}"
+    );
     // Without states, a figure can't pick clips for them.
     assert_eq!(
         refused("figure-without-states", "states = \"states.toml\"\n", ""),

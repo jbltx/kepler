@@ -1,24 +1,28 @@
-//! What the screens of a project may show of the person's own entity, the one that the role of
-//! their seat controls: its attributes, its tags and its abilities, as `own/<name>`. The names come
-//! from the project's documents, so a screen that names another one is refused when it is read.
+//! What a screen may show of an entity: its instance name, its attributes, its tags and its
+//! abilities, as `own/<name>`. For a screen over the frame, that entity is the one that the role of
+//! the person's seat controls; for a screen over an entity, that one. The names come from the
+//! project's documents, so a screen that names another one is refused when it is read.
 
-use kepler_content::{Game, Kind};
+use kepler_content::{Game, Kind, Placement};
 use kepler_ecs::{Entity, World};
 use kepler_ugas::content::{AbilityDef, Bound};
 use kepler_ugas::{AbilityId, AttributeId, ControllerId, EffectSpec, Grant, TagId, Time, View};
 use kepler_ui::Values;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The flag of a person who has an entity, and what each name of it begins with.
+/// The flag of a screen that has an entity, and what each name of it begins with.
 const OWN: &str = "own";
 
 /// What an ability does now. Exactly one holds for each ability that the entity has, over all its
 /// grants of it.
 const STATES: [&str; 5] = ["active", "cooling", "blocked", "short", "ready"];
 
-/// The names of a project's documents that its screens may show of the person's own entity.
-#[derive(Debug, Default)]
-pub struct Own {
+/// The instance name of the placement.
+const INSTANCE: &str = "instance";
+
+/// The names of a project's documents that its screens may show of an entity.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
     attributes: BTreeSet<String>,
     tags: BTreeSet<String>,
     abilities: BTreeSet<String>,
@@ -26,28 +30,52 @@ pub struct Own {
     most: BTreeMap<ControllerId, BTreeMap<String, Bound>>,
 }
 
-impl Own {
+impl Facts {
     pub fn new(game: &Game) -> Self {
-        let mut own = Self::default();
+        let mut facts = Self::default();
         for controller in &game.definitions.controllers {
-            let most = own.most.entry(ControllerId::of(&controller.name));
+            let most = facts.most.entry(ControllerId::of(&controller.name));
             let most = most.or_default();
             for attribute in controller.attribute_sets.iter().flat_map(|s| &s.attributes) {
-                own.attributes.insert(attribute.name.clone());
+                facts.attributes.insert(attribute.name.clone());
                 if let Some(bound) = attribute.max {
                     most.insert(attribute.name.clone(), bound);
                 }
             }
         }
-        own.tags = (game.documents.iter())
+        facts.tags = (game.documents.iter())
             .filter(|d| d.kind == Kind::GameplayTag)
             .filter_map(|d| d.value.as_map()?.get("tags")?.as_list())
             .flatten()
             .filter_map(|t| Some(t.as_map()?.get("tag")?.as_text()?.to_owned()))
             .collect();
         let abilities = game.definitions.abilities.iter();
-        own.abilities = abilities.map(|a| a.name.clone()).collect();
-        own
+        facts.abilities = abilities.map(|a| a.name.clone()).collect();
+        facts
+    }
+
+    /// Only those of `names`, which a screen reads: nothing else is worked out for it.
+    pub fn only(&self, names: &BTreeSet<&str>) -> Self {
+        // `own/<name>`, and what comes after it, such as `own/<name>/max`.
+        let has = |name: &String| {
+            names.iter().any(|read| {
+                let rest = read.strip_prefix(OWN).and_then(|r| r.strip_prefix('/'));
+                let rest = rest.and_then(|rest| rest.strip_prefix(name.as_str()));
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        let some = |all: &BTreeSet<String>| all.iter().filter(|name| has(name)).cloned().collect();
+        Self {
+            attributes: some(&self.attributes),
+            tags: some(&self.tags),
+            abilities: some(&self.abilities),
+            most: self.most.clone(),
+        }
+    }
+
+    /// The words that a screen may name.
+    pub fn texts(&self) -> Vec<String> {
+        vec![format!("{OWN}/{INSTANCE}")]
     }
 
     /// The numbers that a screen may name.
@@ -72,20 +100,17 @@ impl Own {
             .collect()
     }
 
-    /// Fills in what `entity` has now. `controller` is its configuration. What it lacks has no
+    /// Fills in what `entity` has now. `placement` is where it comes from. What it lacks has no
     /// value, and its flags are off.
-    pub fn show(
-        &self,
-        world: &World,
-        entity: Entity,
-        controller: ControllerId,
-        values: &mut Values,
-    ) {
+    pub fn show(&self, world: &World, entity: Entity, placement: &Placement, values: &mut Values) {
         let Some(view) = kepler_ugas::view(world, entity) else {
             return;
         };
         values.set_flag(OWN, true);
-        let most = self.most.get(&controller);
+        if let Some(instance) = &placement.instance {
+            values.set_text(&format!("{OWN}/{INSTANCE}"), instance);
+        }
+        let most = self.most.get(&placement.config);
         for name in &self.attributes {
             let Some(now) = view.current(AttributeId::of(name)) else {
                 continue;

@@ -6,7 +6,7 @@ use crate::figure::{Character, HIPS};
 use kepler_anim::{Model, States};
 use kepler_audio::Sounds;
 use kepler_content::Files;
-use kepler_project::{Extra, Project};
+use kepler_project::{Extra, Project, Shows};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,6 +17,8 @@ const RESTING: &str = "rest = \"rest\"\n[[state]]\nname = \"rest\"\n";
 #[derive(Clone, Debug)]
 pub struct Models {
     pub characters: Vec<Arc<Character>>,
+    /// The model of each of [`Project::marks`], in its order. `None` for one that shows a screen.
+    pub marks: Vec<Option<Arc<Character>>>,
 }
 
 impl Models {
@@ -45,7 +47,19 @@ impl Models {
             }
             characters.push(Arc::new(character));
         }
-        Ok(Self { characters })
+        let states = States::new(text)?;
+        let mut marks = vec![];
+        for mark in &project.marks {
+            let Shows::Model { model: path, .. } = &mark.shows else {
+                marks.push(None);
+                continue;
+            };
+            let model = model(files, folder, path)?;
+            let character = Character::of_model(model, None, &states)
+                .map_err(|e| format!("{}: {e}", folder.join(path).display()))?;
+            marks.push(Some(Arc::new(character)));
+        }
+        Ok(Self { characters, marks })
     }
 }
 

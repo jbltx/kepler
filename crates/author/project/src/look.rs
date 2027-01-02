@@ -33,6 +33,28 @@ pub struct Figure {
     pub clips: BTreeMap<String, Vec<String>>,
 }
 
+/// Something shown with the entities that match, besides their figure: under them, over them or
+/// around them. Each one that matches is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    /// Never a region.
+    pub with: Drawn,
+    pub shows: Shows,
+    /// From the middle of the body, in metres, along the axes of the world: a mark stays upright,
+    /// however the entity turns.
+    pub offset: [f32; 3],
+}
+
+/// What a [`Mark`] shows. The files are relative to the project.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shows {
+    /// A model, as [`Figure::model`], in the clip of the rest state, this much bigger than it is
+    /// written.
+    Model { model: PathBuf, scale: f32 },
+    /// A screen document with the values of the entity, over the point of the mark.
+    Screen(PathBuf),
+}
+
 /// Where a [`Figure`] faces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -188,6 +210,21 @@ impl Axis {
 struct FiguresFile {
     #[serde(default)]
     figure: Vec<FigureEntry>,
+    #[serde(default)]
+    mark: Vec<MarkEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkEntry {
+    instance: Option<String>,
+    controller: Option<String>,
+    tag: Option<String>,
+    model: Option<String>,
+    screen: Option<String>,
+    scale: Option<f32>,
+    #[serde(default)]
+    offset: [f32; 3],
 }
 
 #[derive(Deserialize)]
@@ -372,25 +409,26 @@ pub(crate) fn check(
     read: Read<'_>,
     names: &Names<'_>,
     problems: &mut Vec<Problem>,
-) -> (Vec<Figure>, Vec<Camera>) {
+) -> (Vec<Figure>, Vec<Mark>, Vec<Camera>) {
     for (file, states) in &read.whens {
         check_whens(file, states, names, problems);
     }
     // What each file draws or names, so that another one can't as well.
     let mut drawn = BTreeMap::new();
-    let mut figures = vec![];
+    let (mut figures, mut marks) = (vec![], vec![]);
     for (file, block, found) in &read.figures {
         let one = (file.as_str(), block.as_deref());
         figures.extend(check_figures(
             one, found, &read, names, &mut drawn, problems,
         ));
+        marks.extend(check_marks(one, found, &read, names, problems));
     }
     let mut seen = BTreeMap::new();
     let mut cameras = vec![];
     for (file, found) in &read.cameras {
         cameras.extend(check_cameras(file, found, names, &mut seen, problems));
     }
-    (figures, cameras)
+    (figures, marks, cameras)
 }
 
 /// The message for a name that a table shares with another one, or with another entry of its own.
@@ -438,9 +476,28 @@ fn check_whens(file: &str, states: &StatesFile, names: &Names<'_>, problems: &mu
     }
 }
 
-/// The path of a file that a figure names, if it is there: one of `presentation.models`, or of its
-/// block's own folder, and then relative to that.
+/// The path of a model file that a figure names, if it is there: one of `presentation.models`, or
+/// of its block's own folder, and then relative to that.
 fn figure_file(
+    path: &str,
+    field: &str,
+    block: Option<&Path>,
+    read: &Read<'_>,
+    add: &mut impl FnMut(String, String),
+) -> Option<PathBuf> {
+    let file = own_file(path, field, block, read, add)?;
+    if block.is_none() && !read.models.iter().any(|m| file.starts_with(m)) {
+        add(
+            field.into(),
+            format!("{path} isn't one of presentation.models"),
+        );
+    }
+    Some(file)
+}
+
+/// The path of a file that a figure map names, if it is there: of the project, or of the block's
+/// own folder, and then relative to that.
+fn own_file(
     path: &str,
     field: &str,
     block: Option<&Path>,
@@ -468,14 +525,115 @@ fn figure_file(
     for problem in local.0 {
         add(problem.field, problem.message);
     }
-    let is_listed = block.is_some() || read.models.iter().any(|m| file.starts_with(m));
-    if there.is_some() && !is_listed {
+    there.map(|_| file)
+}
+
+/// Checks what an entry of `field` names it by: with exactly one of the keys of `picks`, each with
+/// what it holds. `None` if it isn't one of them.
+fn picked<'n>(
+    field: &str,
+    picks: &[(&'static str, &'n Option<String>)],
+    what: &str,
+    names: &Names<'_>,
+    add: &mut impl FnMut(String, String),
+) -> Option<(&'static str, &'n str, bool)> {
+    let mut given = (picks.iter()).filter_map(|(key, name)| Some((*key, name.as_deref()?)));
+    let (Some((key, name)), None) = (given.next(), given.next()) else {
+        let keys: Vec<&str> = picks.iter().map(|(key, _)| *key).collect();
+        let (last, first) = keys.split_last()?;
+        let keys = format!("{} or {last}", first.join(", "));
+        add(field.into(), format!("{what} with exactly one of {keys}"));
+        return None;
+    };
+    let (known, missing) = match key {
+        "instance" => (names.instances, "no placement instance is named"),
+        "controller" => (names.controllers, "no controller is named"),
+        "region" => (names.regions, "no region is named"),
+        _ => (names.tags, "no tag is named"),
+    };
+    let is_known = known.contains(name);
+    if !is_known {
+        add(format!("{field}.{key}"), format!("{missing} {name}"));
+    }
+    Some((key, name, is_known))
+}
+
+fn drawn_by(key: &str, name: &str) -> Drawn {
+    let name = name.to_owned();
+    match key {
+        "instance" => Drawn::Instance(name),
+        "controller" => Drawn::Controller(name),
+        "region" => Drawn::Region(name),
+        _ => Drawn::Tag(name),
+    }
+}
+
+fn check_scale(scale: f32, field: &str, add: &mut impl FnMut(String, String)) {
+    if !(scale.is_finite() && scale > 0.0) {
         add(
-            field.into(),
-            format!("{path} isn't one of presentation.models"),
+            format!("{field}.scale"),
+            format!("is {scale}, but must be more than 0"),
         );
     }
-    there.map(|_| file)
+}
+
+fn check_marks(
+    (file, block): (&str, Option<&Path>),
+    marks: &FiguresFile,
+    read: &Read<'_>,
+    names: &Names<'_>,
+    problems: &mut Vec<Problem>,
+) -> Vec<Mark> {
+    let mut add = |field: String, message: String| {
+        problems.push(Problem {
+            file: file.into(),
+            field,
+            message,
+        });
+    };
+    let mut found = vec![];
+    for (i, entry) in marks.mark.iter().enumerate() {
+        let field = format!("mark[{i}]");
+        let picks = [
+            ("instance", &entry.instance),
+            ("controller", &entry.controller),
+            ("tag", &entry.tag),
+        ];
+        let pick = picked(&field, &picks, "says what it goes with,", names, &mut add);
+        if entry.offset.iter().any(|v| !v.is_finite()) {
+            add(format!("{field}.offset"), "must hold finite numbers".into());
+        }
+        let shows = match (&entry.model, &entry.screen) {
+            (Some(model), None) => {
+                let scale = entry.scale.unwrap_or(1.0);
+                check_scale(scale, &field, &mut add);
+                figure_file(model, &format!("{field}.model"), block, read, &mut add)
+                    .map(|model| Shows::Model { model, scale })
+            }
+            (None, Some(screen)) => {
+                if entry.scale.is_some() {
+                    add(format!("{field}.scale"), "is only for a model".into());
+                }
+                own_file(screen, &format!("{field}.screen"), block, read, &mut add)
+                    .map(Shows::Screen)
+            }
+            _ => {
+                add(
+                    field,
+                    "says what it shows with exactly one of model or screen".into(),
+                );
+                None
+            }
+        };
+        if let (Some((key, name, _)), Some(shows)) = (pick, shows) {
+            found.push(Mark {
+                with: drawn_by(key, name),
+                shows,
+                offset: entry.offset,
+            });
+        }
+    }
+    found
 }
 
 fn check_figures<'n>(
@@ -497,50 +655,25 @@ fn check_figures<'n>(
     for (i, entry) in figures.figure.iter().enumerate() {
         let field = format!("figure[{i}]");
         let picks = [
-            (
-                "instance",
-                &entry.instance,
-                names.instances,
-                "no placement instance is named",
-            ),
-            (
-                "controller",
-                &entry.controller,
-                names.controllers,
-                "no controller is named",
-            ),
-            ("tag", &entry.tag, names.tags, "no tag is named"),
-            ("region", &entry.region, names.regions, "no region is named"),
+            ("instance", &entry.instance),
+            ("controller", &entry.controller),
+            ("tag", &entry.tag),
+            ("region", &entry.region),
         ];
-        let given: Vec<_> = picks.iter().filter(|p| p.1.is_some()).collect();
-        let draws = match given.as_slice() {
-            [(key, Some(name), known, missing)] => {
-                if !known.contains(name.as_str()) {
-                    add(format!("{field}.{key}"), format!("{missing} {name}"));
-                } else if let Some(other) = drawn.get(&(*key, name.as_str())) {
-                    let same = format!("another figure draws the {key} {name}");
-                    let what = format!("a figure of the {key} {name}");
-                    add(format!("{field}.{key}"), again(what, file, other, &same));
-                } else {
-                    drawn.insert((*key, name.as_str()), file.to_owned());
-                }
-                let name = name.clone();
-                match *key {
-                    "instance" => Drawn::Instance(name),
-                    "controller" => Drawn::Controller(name),
-                    "region" => Drawn::Region(name),
-                    _ => Drawn::Tag(name),
-                }
-            }
-            _ => {
-                add(
-                    field.clone(),
-                    "names what it draws with exactly one of instance, controller, tag or region"
-                        .into(),
-                );
-                continue;
-            }
+        let pick = picked(&field, &picks, "names what it draws", names, &mut add);
+        let Some((key, name, is_known)) = pick else {
+            continue;
         };
+        if is_known {
+            if let Some(other) = drawn.get(&(key, name)) {
+                let same = format!("another figure draws the {key} {name}");
+                let what = format!("a figure of the {key} {name}");
+                add(format!("{field}.{key}"), again(what, file, other, &same));
+            } else {
+                drawn.insert((key, name), file.to_owned());
+            }
+        }
+        let draws = drawn_by(key, name);
         let mut file_of = |path: &str, field: String| {
             figure_file(path, &field, block, read, &mut add).unwrap_or_default()
         };
@@ -569,12 +702,7 @@ fn check_figures<'n>(
         if entry.offset.iter().any(|v| !v.is_finite()) {
             add(format!("{field}.offset"), "must hold finite numbers".into());
         }
-        if !(entry.scale.is_finite() && entry.scale > 0.0) {
-            add(
-                format!("{field}.scale"),
-                format!("is {}, but must be more than 0", entry.scale),
-            );
-        }
+        check_scale(entry.scale, &field, &mut add);
         for (state, clips) in &entry.clips {
             let at = format!("{field}.clips.{state}");
             match &read.states {

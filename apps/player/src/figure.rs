@@ -91,7 +91,13 @@ impl Character {
     /// If the engine can't read `glb` or `markers`, or `glb` has no triangles.
     pub fn new(glb: &[u8], markers: Option<&str>, states: &States) -> Result<Self, String> {
         let model = Model::from_glb(glb).map_err(|e| e.to_string())?;
-        Self::of_model(model, markers, states)
+        let character = Self::of_model(model, markers, states)?;
+        // `scale` fits it to a body by its height. A project gives the scale of its models itself,
+        // so those can be flat.
+        if character.height <= 0.0 {
+            return Err("the model has no height".into());
+        }
+        Ok(character)
     }
 
     /// As [`Character::new`], for a model that is read already, such as from a `.gltf` file.
@@ -113,8 +119,8 @@ impl Character {
         }
         let (low, high) = model.bounds().ok_or("the model has no triangles")?;
         let height = high.y - low.y;
-        if height <= 0.0 || !height.is_finite() {
-            return Err("the model has no height".into());
+        if !height.is_finite() {
+            return Err("the model has no finite height".into());
         }
         let mut character = Self {
             clips,
@@ -453,6 +459,22 @@ pub struct Posed {
 pub const PLAIN: Vec3 = Vec3::new(1.0, 1.0, 1.0);
 
 impl Posed {
+    /// A model of no character, in the clip of the rest state.
+    pub fn resting(character: Arc<Character>, scale: f32, offset: Vec3, tick: u64) -> Self {
+        let rest = character.clips.states().rest();
+        let mut animator = Animator::new(rest, 0);
+        animator.update(rest, tick);
+        Self {
+            character,
+            animator,
+            tick,
+            scale,
+            stretch: PLAIN,
+            offset,
+            ik: Ik::default(),
+        }
+    }
+
     /// Its parts, `part` of the way from the tick before to this one, as the rest of the picture.
     pub fn figures(&self, at: Transform, part: f32) -> Vec<Figure> {
         let at = Transform {

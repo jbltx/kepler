@@ -11,7 +11,7 @@ mod look;
 mod paths;
 mod tables;
 
-pub use look::{Axis, Camera, Control, Drawn, Extra, Faces, Figure, Turns, figure_of};
+pub use look::{Axis, Camera, Control, Drawn, Extra, Faces, Figure, Mark, Shows, Turns, figure_of};
 
 use file::{BodyEntry, File, MotionName, ShapeName, StartEntry, Taker};
 use kepler_content::{Disk, Files, Game, Kind};
@@ -52,6 +52,8 @@ pub struct Project {
     pub roles: Vec<Role>,
     /// What draws the entities, from `presentation.figures`.
     pub figures: Vec<Figure>,
+    /// What is shown with the entities besides, from the same files.
+    pub marks: Vec<Mark>,
     /// From `presentation.cameras`, in the order of the file.
     pub cameras: Vec<Camera>,
     /// The sound table of `presentation.sounds` joined with those of the blocks, as one
@@ -369,7 +371,7 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
     let roles = roles(&file, &game, &mut problems);
     let bodies = bodies(&file.bodies, &game, &mut problems);
     let starts = starts(file.starts, &game, &mut problems);
-    let (figures, cameras) = seen(look, &game, &mut problems);
+    let (figures, marks, cameras) = seen(look, &game, &mut problems);
     if !problems.0.is_empty() {
         return Err(problems.0);
     }
@@ -385,6 +387,7 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
         presentation,
         roles,
         figures,
+        marks,
         cameras,
         sound_table,
         state_table,
@@ -791,7 +794,11 @@ fn instances(game: &Game) -> BTreeSet<&str> {
 }
 
 /// Checks the figure map and the camera rigs against the documents.
-fn seen(look: look::Read<'_>, game: &Game, problems: &mut Problems) -> (Vec<Figure>, Vec<Camera>) {
+fn seen(
+    look: look::Read<'_>,
+    game: &Game,
+    problems: &mut Problems,
+) -> (Vec<Figure>, Vec<Mark>, Vec<Camera>) {
     let instances = instances(game);
     let controllers = named(game, Kind::GameplayController);
     let entities = instances.union(&controllers).copied().collect();
