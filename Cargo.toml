@@ -144,3 +144,26 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 opt-level = "s"
+
+# They only run while the page loads, not in a frame, so they are as small as they get: 70 KB less
+# gzipped.
+[profile.web.package.kepler-content]
+opt-level = "z"
+
+[profile.web.package.kepler-project]
+opt-level = "z"
+
+[profile.web.package.naga]
+opt-level = "z"
+
+[profile.web.package.serde_json]
+opt-level = "z"
+
+[profile.web.package.toml]
+opt-level = "z"
+
+[profile.web.package.wasmparser]
+opt-level = "z"
+
+[profile.web.package.winnow]
+opt-level = "z"
