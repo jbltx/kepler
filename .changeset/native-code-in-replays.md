@@ -2,6 +2,6 @@
 default: patch
 ---
 
-# A replay tells versions of a block's native code apart
+# A native player names its blocks' code in replays as the wasm sandbox does
 
-`kepler build` puts a fingerprint of each block's script crate in the player it makes, and the replay header names the code by it. A replay of other code is refused, as in the wasm player. `kepler_player::Natives` entries now carry that fingerprint: `(block, script, fingerprint)`.
+`kepler build` cooks each block's script crate as `kepler play` does, and writes the hash of its module in the player it makes. The replay header names the code by that hash, as in the wasm sandbox: a replay of other code is refused, and a replay of the same code plays in both. A block whose crate doesn't cook isn't built. `kepler_player::Natives` entries now carry that hash: `(block, script, hash)`.

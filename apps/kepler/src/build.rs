@@ -50,6 +50,8 @@ struct Options {
     no_compile: bool,
     /// The cargo to run, else `$CARGO` or `cargo`. Tests set it; no flag does.
     cargo: Option<PathBuf>,
+    /// The folder to cook in, else the one of `kepler play`. Tests set it; no flag does.
+    cook: Option<PathBuf>,
 }
 
 fn parse(args: &mut Parser) -> Result<Options, Failure> {
@@ -89,7 +91,11 @@ fn build(options: Options) -> Result<u8, Failure> {
         .unwrap_or_else(|| Path::new("build").join(&name));
     // The folder the writes land in: `a/missing/..` is `a`, once `missing` exists.
     let out = resolved(&out).map_err(failed)?;
-    let blocks = linked(&folder, &project).map_err(failed)?;
+    let cook = match options.cook {
+        Some(cook) => cook,
+        None => crate::project::cook_folder(&folder).map_err(|f| failed(f.1))?,
+    };
+    let blocks = linked(&folder, &project, &cook).map_err(failed)?;
     let earlier = earlier_build(&folder, &out).map_err(failed)?;
     remove_build(&out, &earlier).map_err(failed)?;
     // The earlier player went too: it was linked for other data.
@@ -128,12 +134,18 @@ struct Linked {
     path: PathBuf,
     /// Its name in the generated crate, a Rust name unlike any package name: unique per folder.
     alias: String,
-    /// The [`fingerprint`] of its folder, which names this code in the header of a replay.
-    source: u64,
+    /// The hash of its module as `kepler play` cooks it, which names this code in the header of a
+    /// replay, as in the wasm sandbox. It follows what the compiler read, and nothing else.
+    code: u64,
 }
 
-/// The script crate of each block of `project` with systems, in the project's order.
-fn linked(folder: &Path, project: &kepler_project::Project) -> Result<Vec<Linked>, String> {
+/// The script crate of each block of `project` with systems, in the project's order, cooked in
+/// `cook`. A crate that doesn't cook is refused: the sandbox couldn't play it either.
+fn linked(
+    folder: &Path,
+    project: &kepler_project::Project,
+    cook: &Path,
+) -> Result<Vec<Linked>, String> {
     let mut blocks = vec![];
     for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
         let Some(code) = &block.code else {
@@ -157,18 +169,19 @@ fn linked(folder: &Path, project: &kepler_project::Project) -> Result<Vec<Linked
             .ok_or_else(|| format!("{}: no [package] name", manifest.display()))?;
         let path = std::fs::canonicalize(manifest.parent().unwrap_or(Path::new(".")))
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        let source = fingerprint(&path)?;
-        let next = Linked::new(&block.name, package, path, source, &blocks);
+        let module = crate::project::cooked(&manifest, cook, &block.name).map_err(|f| f.1)?;
+        let code = xxhash_rust::xxh3::xxh3_64(&module);
+        let next = Linked::new(&block.name, package, path, code, &blocks);
         blocks.push(next);
     }
     Ok(blocks)
 }
 
 impl Linked {
-    /// The block `block` with the script crate `package` in `path`, whose fingerprint is
-    /// `source`, after `blocks`: the same alias as a block of `blocks` with that crate, else a new
+    /// The block `block` with the script crate `package` in `path`, whose module hashes to
+    /// `code`, after `blocks`: the same alias as a block of `blocks` with that crate, else a new
     /// one.
-    fn new(block: &str, package: String, path: PathBuf, source: u64, blocks: &[Linked]) -> Self {
+    fn new(block: &str, package: String, path: PathBuf, code: u64, blocks: &[Linked]) -> Self {
         let alias = blocks
             .iter()
             .find(|b| b.path == path)
@@ -178,58 +191,9 @@ impl Linked {
             package,
             path,
             alias,
-            source,
+            code,
         }
     }
-}
-
-/// A fingerprint of the script crate in `folder`: of the path and the bytes of each file in it,
-/// but for its `target` folder. Other code gives another, and the same code in another folder the
-/// same. A link is taken for the path it names, so a loop of links ends.
-fn fingerprint(folder: &Path) -> Result<u64, String> {
-    use sha2::Digest as _;
-    fn walk(folder: &Path, relative: &str, hasher: &mut sha2::Sha256) -> Result<(), String> {
-        let failed = |e: std::io::Error| format!("{}: {e}", folder.display());
-        let mut entries = std::fs::read_dir(folder)
-            .map_err(failed)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failed)?;
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if relative.is_empty() && name == "target" {
-                continue;
-            }
-            let path = entry.path();
-            let inner = format!("{relative}{name}");
-            let kind = entry.file_type().map_err(failed)?;
-            let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-            // Each part says its kind and length, so that no two trees give the same bytes.
-            let mut part = |kind: u8, bytes: &[u8]| {
-                hasher.update([kind]);
-                hasher.update((inner.len() as u64).to_le_bytes());
-                hasher.update(inner.as_bytes());
-                hasher.update((bytes.len() as u64).to_le_bytes());
-                hasher.update(bytes);
-            };
-            if kind.is_symlink() {
-                let target = std::fs::read_link(&path).map_err(failed)?;
-                part(b'l', target.as_os_str().as_encoded_bytes());
-            } else if kind.is_dir() {
-                part(b'd', &[]);
-                walk(&path, &format!("{inner}/"), hasher)?;
-            } else {
-                part(b'f', &std::fs::read(&path).map_err(failed)?);
-            }
-        }
-        Ok(())
-    }
-    let mut hasher = sha2::Sha256::new();
-    walk(folder, "", &mut hasher)?;
-    let digest = hasher.finalize();
-    let mut first = [0; 8];
-    first.copy_from_slice(&digest[..8]);
-    Ok(u64::from_le_bytes(first))
 }
 
 /// A dependency name for `package` that no crate of `blocks` has. It is a Rust name and never a
@@ -543,7 +507,7 @@ fn main_rs(blocks: &[Linked]) -> String {
         let _ = writeln!(
             text,
             "    ({:?}, {}::SCRIPT, {:#018x}),",
-            block.block, block.alias, block.source
+            block.block, block.alias, block.code
         );
     }
     text.push_str(
@@ -765,7 +729,40 @@ mod tests {
         let text = std::fs::read_to_string(&manifest).unwrap();
         let text = text.replace("blocks/drift/drift.wasm", &format!("{DRIFT}/Cargo.toml"));
         std::fs::write(&manifest, text).unwrap();
+        // Out of the engine's workspace, the crate needs one of its own to cook.
+        let script = project.join(DRIFT);
+        let sdk = engine_path("sdk");
+        let text = format!(
+            "[workspace]\n[package]\nname = \"kepler-runtime-test-drift\"\nversion = \"0.0.0\"\n\
+             edition = \"2024\"\n[dependencies]\nkepler-sdk = {{ path = {sdk:?} }}\n"
+        );
+        std::fs::write(script.join("Cargo.toml"), text).unwrap();
+        std::fs::copy(engine_path("Cargo.lock"), script.join("Cargo.lock")).unwrap();
+        lock(&script);
         project
+    }
+
+    /// Writes the lock file of the crate in `folder` again, after a change of its dependencies.
+    /// It keeps the engine's versions, without the crates that the script doesn't need.
+    fn lock(folder: &Path) {
+        let output = Command::new(env!("CARGO"))
+            .args(["metadata", "--format-version", "1", "--offline"])
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+    }
+
+    /// Where the tests cook: one folder, so that cargo builds the same crate once.
+    fn cook() -> PathBuf {
+        std::env::temp_dir().join("kepler-build-cook")
+    }
+
+    /// The hash that `kepler build` writes for the one block of `project`.
+    fn code(project: &Path) -> Result<u64, String> {
+        let blocks = linked(project, &loaded(project), &cook())?;
+        Ok(blocks[0].code)
     }
 
     const RUNTIME: &str = "crates/sim/runtime/tests/project";
@@ -776,7 +773,11 @@ mod tests {
     #[test]
     fn the_crate_links_the_player_and_each_block() {
         let folder = neutral("links");
-        let blocks = linked(&folder, &loaded(&folder)).unwrap();
+        let script = folder.join(DRIFT).join("Cargo.toml");
+        // The bytes that `kepler play` cooks, in a folder of its own.
+        let play = std::env::temp_dir().join("kepler-build-play");
+        let wasm = crate::project::cooked(&script, &play, "drift").unwrap();
+        let blocks = linked(&folder, &loaded(&folder), &cook()).unwrap();
         assert_eq!(
             blocks,
             [Linked {
@@ -784,13 +785,13 @@ mod tests {
                 package: "kepler-runtime-test-drift".into(),
                 path: std::fs::canonicalize(folder.join(DRIFT)).unwrap(),
                 alias: "block_kepler_runtime_test_drift".into(),
-                source: fingerprint(&folder.join(DRIFT)).unwrap(),
+                code: xxhash_rust::xxh3::xxh3_64(&wasm),
             }]
         );
         let main = main_rs(&blocks);
         let line = format!(
             "(\"drift\", block_kepler_runtime_test_drift::SCRIPT, {:#018x}),",
-            blocks[0].source
+            blocks[0].code
         );
         assert!(main.contains(&line), "{main}");
         assert!(
@@ -805,42 +806,71 @@ mod tests {
         assert!(table.contains_key("workspace"), "{manifest}");
     }
 
-    /// The same code gives the same fingerprint in another folder and beside a build; a changed
-    /// system, a new file or a renamed one gives another.
+    /// The hash follows the code that the compiler reads: a changed system or a linked file's
+    /// contents give another; the folder, a file that no build reads and a build folder don't.
     #[test]
-    fn a_fingerprint_tells_code_apart() {
-        let first = neutral("fingerprint-a");
-        let second = neutral("fingerprint-b");
-        let (one, other) = (first.join(DRIFT), second.join(DRIFT));
-        let print = |folder: &Path| fingerprint(folder).unwrap();
-        assert_eq!(print(&one), print(&other));
-        std::fs::create_dir_all(other.join("target/release")).unwrap();
-        std::fs::write(other.join("target/release/drift"), "built").unwrap();
-        assert_eq!(print(&one), print(&other));
+    fn the_hash_follows_the_compiled_code() {
+        let first = neutral("hash-a");
+        let second = neutral("hash-b");
+        let same = code(&first).unwrap();
+        assert_eq!(code(&second).unwrap(), same, "another folder");
 
-        let system = other.join("src/drift.rs");
+        let script = second.join(DRIFT);
+        std::fs::write(script.join("README.md"), "notes").unwrap();
+        std::fs::write(script.join("src/drift.rs~"), "a backup").unwrap();
+        std::fs::create_dir_all(script.join("target/release")).unwrap();
+        std::fs::write(script.join("target/release/drift"), "built").unwrap();
+        assert_eq!(code(&second).unwrap(), same, "unrelated files");
+
+        let system = script.join("src/drift.rs");
         let text = std::fs::read_to_string(&system).unwrap();
-        std::fs::write(&system, format!("{text}\n// changed\n")).unwrap();
-        assert_ne!(print(&one), print(&other));
-        std::fs::write(&system, &text).unwrap();
-        assert_eq!(print(&one), print(&other));
+        std::fs::write(&system, text.replace("+ 1.0", "+ 2.0")).unwrap();
+        let changed = code(&second).unwrap();
+        assert_ne!(changed, same, "a changed system");
 
-        std::fs::write(other.join("src/new.rs"), "").unwrap();
-        assert_ne!(print(&one), print(&other));
-        std::fs::rename(other.join("src/new.rs"), other.join("src/old.rs")).unwrap();
-        let renamed = print(&other);
-        std::fs::write(one.join("src/new.rs"), "").unwrap();
-        assert_ne!(print(&one), renamed);
+        // A source file that is a link counts by what it leads to.
+        #[cfg(unix)]
+        {
+            std::fs::rename(&system, script.join("drift.txt")).unwrap();
+            std::os::unix::fs::symlink("../drift.txt", &system).unwrap();
+            assert_eq!(code(&second).unwrap(), changed, "a link to the same code");
+            std::fs::write(script.join("drift.txt"), &text).unwrap();
+            assert_eq!(code(&second).unwrap(), same, "a link to other code");
+        }
         for folder in [&first, &second] {
             std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
         }
+    }
+
+    /// Code that the sandbox can't name by its module isn't built: a crate that depends on another
+    /// crate than the engine's `kepler-sdk`, whose changes no hash would follow.
+    #[test]
+    fn a_path_dependency_is_refused() {
+        let project = neutral("path-dependency");
+        let other = project.parent().unwrap().join("other");
+        std::fs::create_dir_all(other.join("src")).unwrap();
+        std::fs::write(
+            other.join("Cargo.toml"),
+            "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(other.join("src/lib.rs"), "#![no_std]\n").unwrap();
+        let manifest = project.join(DRIFT).join("Cargo.toml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        let _ = writeln!(text, "other = {{ path = {:?} }}", other);
+        std::fs::write(&manifest, text).unwrap();
+        lock(&project.join(DRIFT));
+        let said = code(&project).unwrap_err();
+        assert!(said.starts_with("the block `drift` doesn't cook"), "{said}");
+        assert!(said.contains("depends on other"), "{said}");
+        std::fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 
     /// A native build needs the script crate: a block that brings only a wasm file can't link.
     #[test]
     fn a_block_with_only_wasm_can_not_link() {
         let folder = engine_path(RUNTIME);
-        let said = linked(&folder, &loaded(&folder)).unwrap_err();
+        let said = linked(&folder, &loaded(&folder), &cook()).unwrap_err();
         assert!(
             said.starts_with("the block `drift` brings its systems as"),
             "{said}"
@@ -937,7 +967,12 @@ mod tests {
     fn fake_cargo(folder: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let path = folder.join("cargo");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let text = folder.join("cargo.sh");
+        std::fs::write(&text, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // A child writes the program: a thread that forks while this one holds the file open for
+        // writing would keep it open, and running the program would fail as a busy text file.
+        let copied = Command::new("cp").arg(&text).arg(&path).status().unwrap();
+        assert!(copied.success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
@@ -1015,6 +1050,7 @@ mod tests {
             project: Some(project.to_owned()),
             out: Some(out.to_owned()),
             cargo: Some(cargo),
+            cook: Some(cook()),
             ..Options::default()
         })
     }
@@ -1299,6 +1335,7 @@ mod tests {
                 project: Some(project.clone()),
                 out: Some(out.clone()),
                 cargo: Some(cargo_for(&scratch, name, &built)),
+                cook: Some(cook()),
                 ..Options::default()
             })
             .ok()
@@ -1359,6 +1396,7 @@ mod tests {
             project: Some(project.to_owned()),
             out: Some(out.to_owned()),
             no_compile: true,
+            cook: Some(cook()),
             ..Options::default()
         })
     }
@@ -1447,6 +1485,7 @@ mod tests {
             project: Some(project.clone()),
             out: Some(out.clone()),
             no_compile: true,
+            cook: Some(cook()),
             ..Options::default()
         };
         assert_eq!(build(options).ok(), Some(DONE));

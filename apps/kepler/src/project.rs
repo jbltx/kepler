@@ -31,7 +31,7 @@ const CACHE: &str = "KEPLER_CACHE";
 /// it, never the project: cook empties part of its build folder, so a project that brought its own,
 /// or a link in its place, could have a folder outside it deleted. It is in the user's cache, one
 /// per project, named by the hash of the project's full path.
-fn cook_folder(project: &Path) -> Result<PathBuf, Failure> {
+pub(crate) fn cook_folder(project: &Path) -> Result<PathBuf, Failure> {
     let cache = cache_folder(|name| std::env::var_os(name), cfg!(windows)).map_err(wrong)?;
     let project =
         fs::canonicalize(project).map_err(|e| wrong(format!("{}: {e}", project.display())))?;
@@ -70,7 +70,7 @@ fn cache_folder(var: impl Fn(&str) -> Option<OsString>, windows: bool) -> Result
 /// lockfile and the toolchain, lies partly outside the crate, and only Cargo knows all of it. Cargo's
 /// build folder in `folder` makes a cook of an unchanged crate quick. The bytes come from cook's
 /// store, which names a file by its hash and writes it whole before it shows up.
-fn cooked(manifest: &Path, folder: &Path, block: &str) -> Result<Vec<u8>, Failure> {
+pub(crate) fn cooked(manifest: &Path, folder: &Path, block: &str) -> Result<Vec<u8>, Failure> {
     let failed =
         |e: &dyn std::fmt::Display| wrong(format!("the block `{block}` doesn't cook: {e}"));
     let cook = Cook::new(folder.join("build"), Store::new(folder.join("store")));
