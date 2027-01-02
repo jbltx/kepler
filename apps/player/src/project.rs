@@ -7,6 +7,7 @@ use crate::presented::{Models, Table};
 use crate::show::{Seen, Show};
 use kepler_anim::{Animator, Ik};
 use kepler_audio::{Cue, Kind};
+use kepler_content::{Disk, Files};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
@@ -459,7 +460,15 @@ pub fn open_native(
 
 /// The project in `folder`.
 fn loaded(folder: &Path) -> Result<Project, String> {
-    kepler_project::load(folder).map_err(|problems| {
+    loaded_in(&Disk, folder)
+}
+
+/// The project in `folder` of `files`.
+///
+/// # Errors
+/// All that is wrong with it.
+pub fn loaded_in(files: &dyn Files, folder: &Path) -> Result<Project, String> {
+    kepler_project::load_in(files, folder).map_err(|problems| {
         let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
         format!("{}: {}", folder.display(), lines.join("\n"))
     })
@@ -485,7 +494,90 @@ fn wasm_scripts(folder: &Path, project: &Project, var: &Var<'_>) -> Result<Scrip
         let hash = xxhash_rust::xxh3::xxh3_64(&bytes);
         code.insert(block.name.clone(), (bytes, hash));
     }
-    let scripts: Scripts = Box::new(move || {
+    Ok(scripts_of(code))
+}
+
+/// Where a served project keeps the cooked module of a block whose code is a script crate, as
+/// `cooked/<block>.wasm`: a browser can't cook.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the web page loads a project with it, next in #948"
+    )
+)]
+pub const COOKED: &str = "cooked";
+
+/// The code of each block of `project` with systems, in `folder` of `files`, by block: a wasm file,
+/// or for a script crate its module in [`COOKED`].
+///
+/// # Errors
+/// A block without code, or code that can't be read.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the web page loads a project with it, next in #948"
+    )
+)]
+pub fn code_in(
+    files: &dyn Files,
+    folder: &Path,
+    project: &Project,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut code = BTreeMap::new();
+    for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
+        let Some(file) = &block.code else {
+            return Err(format!(
+                "the block `{}` has systems but no code",
+                block.name
+            ));
+        };
+        let file = if file.file_name().is_some_and(|name| name == "Cargo.toml") {
+            folder.join(COOKED).join(format!("{}.wasm", block.name))
+        } else {
+            folder.join(file)
+        };
+        let bytes = files.read(&file, MOST_CODE).map_err(|e| {
+            format!(
+                "the code of the block `{}`: {}: {e}",
+                block.name,
+                file.display()
+            )
+        })?;
+        code.insert(block.name.clone(), bytes);
+    }
+    Ok(code)
+}
+
+/// Far more than the code of a block needs.
+const MOST_CODE: u64 = 1 << 28;
+
+/// The project in `folder` of `files`, as [`open`] gives it, with the code of [`code_in`].
+///
+/// # Errors
+/// As [`open`].
+#[cfg(test)]
+pub fn open_in(
+    files: &dyn Files,
+    folder: &Path,
+    seed: u64,
+) -> Result<(ProjectShow, Vec<Screen>, Table), String> {
+    let project = loaded_in(files, folder)?;
+    let code = code_in(files, folder, &project)?
+        .into_iter()
+        .map(|(block, bytes)| {
+            let hash = xxhash_rust::xxh3::xxh3_64(&bytes);
+            (block, (bytes, hash))
+        })
+        .collect();
+    shown_in(files, folder, project, scripts_of(code), seed)
+}
+
+/// The scripts of `code`, new for each start.
+#[cfg(not(target_arch = "wasm32"))]
+fn scripts_of(code: BTreeMap<String, (Vec<u8>, u64)>) -> Scripts {
+    Box::new(move || {
         let engine = kepler_script::Engine::new();
         let mut scripts = BTreeMap::new();
         for (block, (bytes, hash)) in &code {
@@ -494,8 +586,7 @@ fn wasm_scripts(folder: &Path, project: &Project, var: &Var<'_>) -> Result<Scrip
             scripts.insert(block.clone(), (script, *hash));
         }
         Ok(scripts)
-    });
-    Ok(scripts)
+    })
 }
 
 /// The project with `scripts`, ready to show from `seed`, and its screens.
@@ -505,15 +596,30 @@ fn shown(
     scripts: Scripts,
     seed: u64,
 ) -> Result<(ProjectShow, Vec<Screen>, Table), String> {
+    shown_in(&Disk, folder, project, scripts, seed)
+}
+
+/// [`shown`], with the files of `files`.
+///
+/// # Errors
+/// What is wrong with its screens, models or sounds, or if it can't start.
+pub fn shown_in(
+    files: &dyn Files,
+    folder: &Path,
+    project: Project,
+    scripts: Scripts,
+    seed: u64,
+) -> Result<(ProjectShow, Vec<Screen>, Table), String> {
     let mut texts = vec![];
     for path in &project.presentation.screens {
         let file = folder.join(path);
-        let text =
-            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+        let bytes = files.read(&file, MOST_CODE).map_err(|e| failed(&e))?;
+        let text = String::from_utf8(bytes).map_err(|e| failed(&e))?;
         texts.push((path.to_string_lossy().into_owned(), text));
     }
-    let models = Models::load(&project, folder)?;
-    let table = Table::load(&project, folder)?;
+    let models = Models::load_in(files, &project, folder)?;
+    let table = Table::load_in(files, &project, folder)?;
     let show = ProjectShow::new(project, scripts, seed)?.with_models(models);
     let texts: Vec<(&str, &str)> = texts
         .iter()
@@ -1042,6 +1148,57 @@ mod tests {
         move |name| set.get(name).map(Into::into)
     }
 
+    /// Each file under `folder`, by its path from `root` with `/` in between.
+    fn files_of(root: &Path, folder: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files_of(root, &path, into);
+            } else {
+                let name = path.strip_prefix(root).unwrap().to_string_lossy();
+                into.insert(name.replace('\\', "/"), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+
+    /// A project in memory, as a web page fetches it, plays as it does from its folder. A block
+    /// whose code is a script crate brings its module in `cooked/`, as a browser can't cook.
+    #[test]
+    fn a_project_in_memory_plays_as_from_its_folder() {
+        let source = folder().join("blocks/drift/systems/drift/Cargo.toml");
+        let cache = std::env::temp_dir().join("kepler-player-cook-drift");
+        let wasm = cooked(&source, &cache, "drift").unwrap();
+        let project = copy("in-memory", "blocks/drift/drift.wasm");
+        std::fs::write(project.join("blocks/drift/drift.wasm"), &wasm).unwrap();
+        let (mut disk, _, _) = open(&project, SEED).unwrap();
+        let mut files = BTreeMap::new();
+        files_of(&project, &project, &mut files);
+        let _ = std::fs::remove_dir_all(&project);
+        // The same code, as a crate that the page can't cook.
+        files.remove("blocks/drift/drift.wasm");
+        let manifest = String::from_utf8(files["project.toml"].clone()).unwrap();
+        let manifest = manifest.replace(
+            "blocks/drift/drift.wasm",
+            "blocks/drift/systems/drift/Cargo.toml",
+        );
+        files.insert("project.toml".into(), manifest.into_bytes());
+        let lacking = kepler_content::Memory::new(files.clone()).unwrap();
+        let Err(said) = open_in(&lacking, Path::new(""), SEED) else {
+            panic!("a crate played without its cooked module");
+        };
+        assert!(said.contains("cooked/drift.wasm"), "{said}");
+        files.insert("cooked/drift.wasm".into(), wasm);
+        let memory = kepler_content::Memory::new(files).unwrap();
+        let (mut shown, _, _) = open_in(&memory, Path::new(""), SEED).unwrap();
+        let (mut disk, mut memory) = (disk.start(), shown.start());
+        for tick in 0..60 {
+            disk.tick().unwrap();
+            memory.tick().unwrap();
+            let hash = |game: &Played| game.world().hash().unwrap();
+            assert_eq!(hash(&memory), hash(&disk), "tick {tick}");
+        }
+    }
+
     /// The player cooks where `kepler play` does: in `KEPLER_CACHE`, else in the user's cache
     /// folder, never in a relative one, and in a folder of its own for each project.
     #[test]
@@ -1290,7 +1447,7 @@ mod tests {
     fn show_of(folder: &Path) -> ProjectShow {
         let project =
             kepler_project::load(folder).unwrap_or_else(|problems| panic!("{problems:#?}"));
-        let models = Models::load(&project, folder).unwrap();
+        let models = Models::load_in(&Disk, &project, folder).unwrap();
         let scripts: Scripts = Box::new(|| {
             let script =
                 Script::native(kepler_runtime_test_drift::SCRIPT).map_err(|e| e.to_string())?;

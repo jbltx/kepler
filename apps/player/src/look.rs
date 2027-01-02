@@ -55,40 +55,56 @@ impl Look {
         folder: &std::path::Path,
         presentation: &kepler_project::Presentation,
     ) -> Result<Self> {
-        let text = |path: &std::path::Path| {
-            std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+        Self::read_in(&kepler_content::Disk, folder, presentation)
+    }
+
+    /// [`read`](Self::read), with the files of `files`.
+    ///
+    /// # Errors
+    /// As [`read`](Self::read).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_in(
+        files: &dyn kepler_content::Files,
+        folder: &std::path::Path,
+        presentation: &kepler_project::Presentation,
+    ) -> Result<Self> {
+        use kepler_content::Entry;
+        // Far more than a settings file or a shader needs.
+        const MOST_BYTES: u64 = 1 << 24;
+        let text = |path: &std::path::Path| -> Result<String> {
+            let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+            let bytes = files.read(path, MOST_BYTES).map_err(|e| failed(&e))?;
+            Ok(String::from_utf8(bytes).map_err(|e| failed(&e))?)
         };
         let mut look = Self::plain();
         if let Some(render) = &presentation.render {
             let render = folder.join(render);
             look.post = text(&render)?;
             let beside = render.parent().map(|p| p.join("stages"));
-            if let Some(stages) = beside.filter(|s| s.is_dir()) {
-                let mut files = vec![];
+            if let Some(stages) = beside.filter(|s| files.entry(s).ok() == Some(Entry::Folder)) {
+                let mut found = vec![];
                 // A stage may keep files in folders of its own, such as its shaders.
                 let mut folders = vec![stages.clone()];
                 while let Some(at) = folders.pop() {
-                    for entry in std::fs::read_dir(&at)? {
-                        let entry = entry?;
-                        let path = entry.path();
+                    for (name, kind) in files.list(&at)? {
+                        let path = at.join(name);
                         // Neither a link, which may lead back up, nor a pipe, which may never
                         // end: only real folders and files.
-                        let kind = entry.file_type()?;
-                        if kind.is_dir() {
+                        if kind == Entry::Folder {
                             folders.push(path);
-                        } else if kind.is_file()
+                        } else if kind == Entry::File
                             && at != stages
                             && let Ok(inside) = path.strip_prefix(&stages)
                         {
                             let name = inside.to_string_lossy().replace('\\', "/");
-                            files.push((name, text(&path)?));
+                            found.push((name, text(&path)?));
                         }
                     }
                 }
                 // The same order on every machine.
-                files.sort();
-                let files = files.iter().map(|(p, t)| (p.as_str(), t.as_str()));
-                look.stages = look.stages.with_files(files);
+                found.sort();
+                let found = found.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+                look.stages = look.stages.with_files(found);
             }
         }
         if let Some(presets) = &presentation.presets {
