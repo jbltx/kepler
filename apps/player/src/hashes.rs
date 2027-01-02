@@ -112,13 +112,14 @@ impl<'a, S: Show, C: Controls<S::Game>> Shared<'a, S, C> {
     fn frame(&mut self, elapsed: Duration) -> Result<bool> {
         // The keys send for the seat, so it comes before the first of them.
         crate::window::seat(&self.player, &mut self.controls, &mut self.seated);
-        self.player.advance(elapsed)?;
-        while let Some((press, later)) = self.presses.split_first()
-            && press.tick <= self.player.ticks()
-        {
-            self.player.input(self.controls.key(&press.key, press.down));
-            self.presses = later;
-        }
+        let (presses, controls) = (&mut self.presses, &mut self.controls);
+        self.player.share(elapsed, &mut |tick| {
+            let now = presses.partition_point(|press| press.tick <= tick);
+            let (now, later) = presses.split_at(now);
+            *presses = later;
+            let inputs = now.iter().map(|press| controls.key(&press.key, press.down));
+            inputs.flatten().collect()
+        })?;
         self.look(elapsed)
     }
 
@@ -201,6 +202,50 @@ mod tests {
         script::Press,
     };
     use kepler_netsim::{Channel, Impairments};
+
+    /// Keys that go down and up again within one slow frame count, and at the same ticks as with
+    /// quick frames: the replay of the run has the same inputs, and each tick the same hash.
+    #[test]
+    fn a_script_presses_at_the_same_ticks_at_any_frame_rate() {
+        let press = |tick, down| Press {
+            tick,
+            key: "Key.K".into(),
+            down,
+        };
+        let presses = [(0, true), (3, false), (11, true), (12, false), (26, true)];
+        let presses = presses.map(|(tick, down)| press(tick, down));
+        // Some frames take as long as four ticks, and some less than one.
+        let run = |frames: &[u64]| {
+            let mut net = Net::new(Impairments::NONE);
+            let (a, drive) = net.player(0, 1);
+            let mut run = Shared::new(a, drive, &presses, 40).unwrap();
+            for micros in frames.iter().cycle() {
+                net.tick();
+                if run.frame(Duration::from_micros(*micros)).unwrap() {
+                    break;
+                }
+            }
+            let replay = run.player.replay().unwrap();
+            let replay = kepler_replay::Replay::<kepler_runtime::Input>::from_bytes(&replay);
+            let inputs = replay.unwrap().inputs.into_iter();
+            let inputs = inputs.filter(|timed| timed.tick < 40).map(|timed| {
+                let input = serde_json::to_string(&timed.input).unwrap();
+                (timed.tick, input)
+            });
+            (run.hashes, inputs.collect::<Vec<_>>())
+        };
+        let (hashes, inputs) = run(&[TICK]);
+        // The key acts two ticks after each press: the delay of the inputs.
+        let pushes = inputs
+            .iter()
+            .filter(|(_, input)| input.contains(r#""Push":1"#));
+        let pushes: Vec<u64> = pushes.map(|(tick, _)| *tick).collect();
+        let want = (2..5).chain(13..14).chain(28..40);
+        assert_eq!(pushes, want.collect::<Vec<_>>());
+        for frames in [&[4 * TICK][..], &[5_000], &[70_000, 1_000, 40_000]] {
+            assert_eq!(run(frames), (hashes.clone(), inputs.clone()), "{frames:?}");
+        }
+    }
 
     /// A peer that plays by hand gives the same inputs, and then another hash for the last tick
     /// that is asked for: in the frame that confirms that tick, or only once all hashes are in.

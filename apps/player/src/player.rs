@@ -252,7 +252,7 @@ impl<S: Show> Player<S> {
     /// Runs the ticks that are due after this much time.
     pub(crate) fn advance(&mut self, elapsed: Duration) -> Result {
         if self.peers.is_some() {
-            return self.share(elapsed);
+            return self.share(elapsed, &mut |_| vec![]);
         }
         if self.live.is_some() {
             return self.follow(elapsed);
@@ -288,8 +288,13 @@ impl<S: Show> Player<S> {
 
     /// One frame of a run shared with others: takes what they sent, runs the ticks that are due and
     /// sends the person's inputs. When a guess was wrong, each thing is shown where it was and
-    /// moves to where it is a step a frame.
-    fn share(&mut self, elapsed: Duration) -> Result {
+    /// moves to where it is a step a frame. `inputs` gives what the person does before a tick,
+    /// for a script: a slow frame runs several ticks.
+    pub(crate) fn share(
+        &mut self,
+        elapsed: Duration,
+        inputs: &mut dyn FnMut(u64) -> Vec<Input<S>>,
+    ) -> Result {
         let Some(peers) = &mut self.peers else {
             return Ok(());
         };
@@ -312,6 +317,7 @@ impl<S: Show> Player<S> {
             let Some(peers) = &mut self.peers else {
                 break;
             };
+            peers.input(inputs(peers.game().world().tick()));
             // A tick that waits shows the last one as it is, without blending to it again.
             self.before.clear();
             if peers.advance()? {
