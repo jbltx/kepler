@@ -301,7 +301,8 @@ impl<S: Show> Player<S> {
         if seat != self.held_seat {
             self.held.clear();
         }
-        self.show.seat(viewer);
+        let role = seat.as_ref().map(|(_, role)| role.as_str());
+        self.show.seat(viewer, role.filter(|_| viewer.is_some()));
         let was_predicting = self.predicting;
         self.predicting = ahead.is_some() && (self.loaded || newest.is_some());
         if was_predicting && !self.predicting {

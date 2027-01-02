@@ -88,7 +88,8 @@ pub trait Show {
 
     /// The player whom the screens show as the person's own, such as for an outcome that is
     /// theirs: the one that a server gave, or `None` while the person watches. Player 0 until then.
-    fn seat(&mut self, _player: Option<u32>) {}
+    /// `role` is the seat's role, if the server gave one.
+    fn seat(&mut self, _player: Option<u32>, _role: Option<&str>) {}
 
     /// Whether the game forgets the inputs after each tick, so that what the person holds goes to a
     /// server again for each tick. The player sends an input only when a key changes.

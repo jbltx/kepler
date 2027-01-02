@@ -148,6 +148,8 @@ pub struct ProjectShow {
     events: Vec<kepler_ugas::Event>,
     /// The player whose outcome is the person's own, `None` while they watch.
     viewer: Option<u32>,
+    /// The role of the seat that a server gave. The first role's until then.
+    role: Option<String>,
 }
 
 impl ProjectShow {
@@ -167,6 +169,7 @@ impl ProjectShow {
             heard: vec![],
             events: vec![],
             viewer: Some(0),
+            role: None,
         })
     }
 
@@ -310,8 +313,10 @@ impl ProjectShow {
     }
 
     /// The instance that the camera follows: the one that the project's first camera follows,
-    /// or else the first body that the first role controls, in the project's order, as `Player`
+    /// or else the first body that the seat's role controls, in the project's order, as `Player`
     /// picks the first seen focus. Without such a body, the first instance that the role controls.
+    /// Without a seat from a server, the first role's. A role that the project lacks follows
+    /// nothing.
     fn focus(&self) -> Option<&str> {
         if let Some(follow) = self
             .project
@@ -321,7 +326,11 @@ impl ProjectShow {
         {
             return Some(follow);
         }
-        let controls = &self.project.roles.first()?.controls;
+        let role = match &self.role {
+            Some(name) => self.project.roles.iter().find(|role| role.name == *name)?,
+            None => self.project.roles.first()?,
+        };
+        let controls = &role.controls;
         self.project
             .bodies
             .iter()
@@ -609,8 +618,9 @@ impl Show for ProjectShow {
         )
     }
 
-    fn seat(&mut self, player: Option<u32>) {
+    fn seat(&mut self, player: Option<u32>, role: Option<&str>) {
         self.viewer = player;
+        self.role = role.map(str::to_owned);
     }
 
     /// The runtime forgets the actions after each tick. [`Played`] sends them again, and so must a
@@ -927,6 +937,28 @@ mod tests {
         let pushed = runtime.runtime().entity("thing-2").unwrap();
         let pushed = seen.iter().find(|s| s.key.0 == pushed).unwrap();
         assert_eq!(pushed.thing.color, MOVING);
+    }
+
+    /// The camera follows what the seat's role controls, and nothing for a role that the project
+    /// lacks.
+    #[test]
+    fn the_camera_follows_what_the_seat_controls() {
+        let mut show = show(false);
+        show.project.roles[1].controls.push("thing-2".into());
+        let mut runtime = show.start();
+        runtime.tick().unwrap();
+        let focus = |show: &mut ProjectShow| -> Vec<Entity> {
+            let seen = show.see(&runtime);
+            seen.iter().filter(|s| s.is_focus).map(|s| s.key.0).collect()
+        };
+        let entity = |name| runtime.runtime().entity(name).unwrap();
+        assert_eq!(focus(&mut show), [entity("thing-1")], "the first role's");
+        show.seat(Some(2), Some("helper"));
+        assert_eq!(focus(&mut show), [entity("thing-2")]);
+        show.seat(Some(1), Some("pilot"));
+        assert_eq!(focus(&mut show), [entity("thing-1")]);
+        show.seat(Some(3), Some("nobody"));
+        assert_eq!(focus(&mut show), []);
     }
 
     /// A role that controls two bodies gives the camera one focus: the first body of the project.
@@ -1276,13 +1308,13 @@ mod tests {
         );
         assert_eq!(values.number(kepler_runtime::RESETS), Some(1.0));
         assert_eq!(values.number("drift.offset"), Some(0.0));
-        show.seat(Some(1));
+        show.seat(Some(1), None);
         let values = show.values(&runtime);
         assert!(values.flag(OUTCOME));
         assert!(!values.flag(MINE), "player 1 didn't reach it");
-        show.seat(None);
+        show.seat(None, None);
         assert!(!show.values(&runtime).flag(MINE), "nobody's while watching");
-        show.seat(Some(0));
+        show.seat(Some(0), None);
         assert_eq!(
             show.status(&runtime),
             "drift-field | tick 20 | started again 1"
