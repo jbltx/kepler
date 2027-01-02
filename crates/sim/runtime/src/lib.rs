@@ -259,6 +259,8 @@ pub struct Runtime {
     regions: Vec<scene::Rule>,
     /// The entity of each placement instance.
     instances: BTreeMap<String, Entity>,
+    /// The entity of each placement, named or not, in the order of the scenes and their placements.
+    placements: Vec<Entity>,
     actions: BTreeSet<String>,
     /// How each action triggers abilities, by its name.
     triggers: BTreeMap<String, Trigger>,
@@ -448,6 +450,7 @@ impl Runtime {
             order,
             regions,
             instances,
+            placements: entities,
             actions: input_actions(&project.game.documents),
             triggers: triggers(&project.game.documents),
             controlled,
@@ -505,6 +508,13 @@ impl Runtime {
     #[must_use]
     pub fn entity(&self, instance: &str) -> Option<Entity> {
         self.instances.get(instance).copied()
+    }
+
+    /// The entity of each placement, named or not, in the order of the scenes and their
+    /// placements.
+    #[must_use]
+    pub fn placements(&self) -> &[Entity] {
+        &self.placements
     }
 
     fn check(&self, actions: &BTreeMap<String, f64>) -> Result<(), Error> {

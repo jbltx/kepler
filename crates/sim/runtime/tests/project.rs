@@ -99,6 +99,24 @@ fn the_world_holds_the_scene() {
     assert_eq!(runtime.name(), "drift-field");
 }
 
+/// A placement without an instance has an entity too, in the order of the placements.
+#[test]
+fn each_placement_has_its_entity_named_or_not() {
+    let mut project = loaded();
+    let mut unnamed = project.game.scenes[0].placements[0].clone();
+    unnamed.instance = None;
+    unnamed.position = Some([7.0, 8.0, 9.0]);
+    project.game.scenes[0].placements.insert(1, unnamed);
+    let runtime = start(&project);
+    let all = runtime.placements();
+    let named = ["thing-1", "thing-2", "floor"].map(|i| runtime.entity(i).unwrap());
+    assert_eq!(all.len(), 4);
+    assert_eq!([all[0], all[2], all[3]], named);
+    assert!(!named.contains(&all[1]));
+    let anchors = runtime.world().read::<kepler_ugas::Anchor>();
+    assert_eq!(anchors.get(all[1]).unwrap().position, [7.0, 8.0, 9.0]);
+}
+
 #[test]
 fn an_input_must_be_an_action_of_the_project() {
     let (_, mut runtime) = native();

@@ -351,41 +351,6 @@ impl ProjectShow {
             .find(|p| p.instance.as_deref() == Some(instance))?;
         place(runtime, entity, placement.position, placement.rotation)
     }
-
-    /// The entity of each placement of the scenes, in their order, or `None` for one the show
-    /// can't find.
-    ///
-    /// `Runtime::entity` finds only a named placement. The runtime makes the controllers of the
-    /// placements first, in this order (UGAS §18.3), so the one born `i + 1` (UGAS §17.2's
-    /// creation order) belongs to placement `i`. Those without a name are found so, among the
-    /// entities with an anchor: only they can be drawn. Should a named placement not fit that
-    /// order, those without a name stay unfound.
-    fn entities(&self, runtime: &Runtime) -> Vec<Option<Entity>> {
-        let world = runtime.world();
-        let born = |entity| kepler_ugas::view(world, entity).map(|view| view.born());
-        let placements: Vec<_> = (self.project.game.scenes.iter())
-            .flat_map(|scene| &scene.placements)
-            .collect();
-        let named: Vec<Option<Entity>> = placements
-            .iter()
-            .map(|p| runtime.entity(p.instance.as_deref()?))
-            .collect();
-        let fits = (named.iter().zip(1..))
-            .all(|(entity, rank)| entity.is_none_or(|entity| born(entity) == Some(rank)));
-        let anchored: BTreeMap<u64, Entity> = if fits {
-            (world.read::<Anchor>().iter())
-                .filter_map(|(entity, _)| Some((born(entity)?, entity)))
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
-        (placements.iter().zip(named).zip(1..))
-            .map(|((p, entity), rank)| match p.instance {
-                Some(_) => entity,
-                None => anchored.get(&rank).copied(),
-            })
-            .collect()
-    }
 }
 
 /// How the figure map may know an entity, besides its tags.
@@ -678,11 +643,10 @@ impl Show for ProjectShow {
             seen.push(one);
         }
         // A placement without a body is drawn where it was placed, when a figure draws it.
-        let entities = self.entities(runtime);
         let placements: Vec<_> = (self.project.game.scenes.iter())
             .flat_map(|scene| &scene.placements)
-            .zip(entities)
-            .filter_map(|(p, entity)| Some((entity?, p.clone())))
+            .zip(runtime.placements().iter().copied())
+            .map(|(p, entity)| (entity, p.clone()))
             .collect();
         for (entity, placement) in placements {
             if seen.iter().any(|one| one.key.0 == entity) {
@@ -765,10 +729,7 @@ impl Show for ProjectShow {
         let mut emitters = self.places(played);
         let runtime = played.runtime();
         let placements = (self.project.game.scenes.iter()).flat_map(|scene| &scene.placements);
-        for (placement, entity) in placements.zip(self.entities(runtime)) {
-            let Some(entity) = entity else {
-                continue;
-            };
+        for (placement, &entity) in placements.zip(runtime.placements()) {
             if let std::collections::btree_map::Entry::Vacant(slot) = emitters.entry(entity)
                 && let Some(at) = place(runtime, entity, placement.position, placement.rotation)
             {
