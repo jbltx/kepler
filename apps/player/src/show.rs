@@ -158,6 +158,10 @@ pub trait Controls<G: Game> {
     /// long time it's there. Without points it stays where it is.
     fn frame(&mut self, _points: &[Vec3], _elapsed: Duration) {}
 
+    /// The picture of this view is `aspect` times wider than high, for a camera that fits what it
+    /// frames into it. Each view says its own, before each frame.
+    fn shape(&mut self, _aspect: f32) {}
+
     /// The controls of the camera act for the time of one frame, whether or not it follows
     /// something. Apart from [`follow`](Self::follow), so that a camera put in place at once at a
     /// restart doesn't act for that long too.

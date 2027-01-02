@@ -51,6 +51,8 @@ pub fn play<S: Show>(
     let settings = settings(&out, &screens, &mut renderer, gpu)?;
     let mut hud = Hud::new(gpu, Canvas::FORMAT, screens);
     let mut player = Player::new(show);
+    let aspect = SIZE[0] as f32 / SIZE[1] as f32;
+    controls.shape(aspect);
     window::arrive(&player, &mut controls);
     let mut presses = presses.iter().peekable();
     let (mut ticks, mut draws) = (vec![], vec![]);
@@ -62,6 +64,8 @@ pub fn play<S: Show>(
         player.step()?;
         ticks.push(start.elapsed());
         let start = Instant::now();
+        // A seat that the script takes may bring another camera.
+        controls.shape(aspect);
         let picture = player.picture();
         picture.aim(&mut controls, Duration::from_secs(1) / 60);
         controls.drive(Duration::from_secs(1) / 60);

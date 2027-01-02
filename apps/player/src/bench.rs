@@ -87,6 +87,7 @@ impl Bench {
         mut controls: impl Controls<S::Game>,
     ) -> Result<Self> {
         let mut player = Player::new(show);
+        controls.shape(SIZE[0] as f32 / SIZE[1] as f32);
         window::arrive(&player, &mut controls);
         for _ in 0..120 {
             player.step()?;

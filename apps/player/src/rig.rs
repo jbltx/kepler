@@ -15,6 +15,10 @@ const ANGLE: f32 = 0.8;
 /// doesn't jerk the picture.
 const FRAMING: f32 = 0.4;
 
+/// How deep a framing camera keeps each one that it frames, with its margin, beyond the eye: as
+/// far beyond the renderer's near plane as that is from the eye, so that none is cut away.
+const IN_FRONT: f32 = 2.0 * kepler_render::NEAR;
+
 /// In the order of [`Axis`].
 const AXES: [Axis; 7] = [
     Axis::X,
@@ -43,6 +47,8 @@ pub struct Rig {
     /// For a camera that frames several: the middle it looks at and how far back it is, on the
     /// way to where all fit. `None` until it saw one of them.
     framed: Option<(Vec3, f32)>,
+    /// How many times wider than high the picture is, once a view said it.
+    aspect: Option<f32>,
 }
 
 impl Rig {
@@ -53,6 +59,7 @@ impl Rig {
             wanted: start,
             shown: start,
             framed: None,
+            aspect: None,
         }
     }
 
@@ -121,8 +128,16 @@ impl Rig {
             return;
         };
         let way = self.way();
-        let zoom = self.shown[index(Axis::Zoom)];
-        let Some((middle, distance)) = fit(points, way, tangent(zoom), frame) else {
+        // As if at zoom 1, so that zoom makes them bigger or smaller.
+        let up = tangent(1.0);
+        let aspect = self.aspect.unwrap_or(1.0);
+        // The angle of the view is for the shorter way across.
+        let spans = if aspect >= 1.0 {
+            [up * aspect, up]
+        } else {
+            [up, up / aspect]
+        };
+        let Some((middle, distance)) = fit(points, way, spans, frame) else {
             return;
         };
         self.framed = Some(match self.framed {
@@ -132,6 +147,19 @@ impl Rig {
                 (middle.lerp(was, left), distance + (back - distance) * left)
             }
         });
+    }
+
+    /// The picture is `aspect` times wider than high from now on, for the fit of a camera that
+    /// frames several. One that fitted them before any view said so, as at the start, goes at
+    /// once to where they fit in this picture. A size that isn't one counts for nothing.
+    pub fn shape(&mut self, aspect: f32) {
+        if !(aspect.is_finite() && aspect > 0.0) {
+            return;
+        }
+        if self.aspect.is_none() {
+            self.framed = None;
+        }
+        self.aspect = Some(aspect);
     }
 
     /// From the middle of what the camera frames toward the camera: its `position`, moved by the
@@ -203,10 +231,10 @@ fn tangent(zoom: f32) -> f32 {
     (ANGLE * 0.5).tan() / zoom
 }
 
-/// The middle of `points` and how far from it, along `way`, a camera whose picture spans
-/// `tangent` up and down from its middle sees each of them with the frame's margin around. Fitted
-/// to the height of the picture, so a wide window shows more at the sides. `None` without points.
-fn fit(points: &[Vec3], way: Vec3, tangent: f32, frame: &Frame) -> Option<(Vec3, f32)> {
+/// The middle of `points` and how far from it, along `way`, a camera sees each of them with the
+/// frame's margin around, each at least [`IN_FRONT`] deep. `spans` are the tangents of half the
+/// angles across the picture, from side to side and from top to bottom. `None` without points.
+fn fit(points: &[Vec3], way: Vec3, spans: [f32; 2], frame: &Frame) -> Option<(Vec3, f32)> {
     let first = *points.first()?;
     let (low, high) = points.iter().fold((first, first), |(low, high), p| {
         (
@@ -222,9 +250,11 @@ fn fit(points: &[Vec3], way: Vec3, tangent: f32, frame: &Frame) -> Option<(Vec3,
     let [near, far] = frame.distance;
     let distance = points.iter().fold(near, |distance, p| {
         let from = *p - middle;
-        let across = from.dot(side).abs().max(from.dot(up).abs());
+        let wide = (from.dot(side).abs() + frame.margin) / spans[0];
+        let high = (from.dot(up).abs() + frame.margin) / spans[1];
+        let deep = frame.margin + IN_FRONT;
         // One farther away than the middle needs less distance; one nearer needs more.
-        distance.max((across + frame.margin) / tangent - from.dot(ahead))
+        distance.max(wide.max(high).max(deep) - from.dot(ahead))
     });
     Some((middle, distance.min(far)))
 }
@@ -507,15 +537,6 @@ mod tests {
         assert!(offs.iter().all(|off| *off < most), "{offs:?}");
         // Not farther than it needs: the widest one is near the edge.
         assert!(offs.iter().any(|off| *off > most * 0.75), "{offs:?}");
-        // Zoomed in twice, it goes back to fit them still.
-        let back = (view.eye - view.target).length();
-        rig.shown[index(Axis::Zoom)] = 2.0;
-        rig.frame(&points, Duration::MAX);
-        let zoomed = rig.view(Vec3::ZERO, Quat::IDENTITY);
-        assert!(
-            (zoomed.eye - zoomed.target).length() > back * 1.8,
-            "{zoomed:?}"
-        );
     }
 
     #[test]
@@ -609,5 +630,111 @@ mod tests {
             before
         );
         assert_eq!(follows.framed, None);
+    }
+
+    /// Where `point` lands in the picture of `view`, `aspect` times wider than high, as the
+    /// renderer projects it: x and y from -1 to 1 across it, and its depth from the eye.
+    fn projected(view: &View, aspect: f32, point: Vec3) -> (f32, f32, f32) {
+        let m = view.matrix(aspect);
+        let row = |r: usize| m[0][r] * point.x + m[1][r] * point.y + m[2][r] * point.z + m[3][r];
+        let w = row(3);
+        (row(0) / w, row(1) / w, w)
+    }
+
+    /// Each view fits them into its own picture: a tall one crops nobody at the sides, and a wide
+    /// one comes nearer when they stand side by side, as far as its width allows.
+    #[test]
+    fn a_framing_camera_fits_the_shape_of_the_picture() {
+        let points = [Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)];
+        let mut back = vec![];
+        for aspect in [0.4, 1.0, 2.5] {
+            let mut rig = Rig::new(framing([1.0, 200.0], 0.5));
+            rig.shape(aspect);
+            rig.frame(&points, Duration::MAX);
+            let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+            let xs: Vec<f32> = (points.iter())
+                .map(|p| projected(&view, aspect, *p).0.abs())
+                .collect();
+            assert!(xs.iter().all(|x| *x < 1.0), "{aspect}: {xs:?}");
+            assert!(
+                xs.iter().any(|x| *x > 0.8),
+                "{aspect}: not nearer than it can: {xs:?}"
+            );
+            back.push((view.eye - view.target).length());
+            // Stood one above the other, they fit its height.
+            let tall = [Vec3::new(0.0, -10.0, 0.0), Vec3::new(0.0, 10.0, 0.0)];
+            rig.frame(&tall, Duration::MAX);
+            let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+            let ys: Vec<f32> = (tall.iter())
+                .map(|p| projected(&view, aspect, *p).1.abs())
+                .collect();
+            assert!(ys.iter().all(|y| *y < 1.0), "{aspect}: {ys:?}");
+            assert!(ys.iter().any(|y| *y > 0.8), "{aspect}: {ys:?}");
+        }
+        // The angle of the view is for the shorter way across: a tall picture is as wide as a
+        // square one.
+        assert!(
+            back[2] < back[1] && (back[1] - back[0]).abs() < 1e-4,
+            "{back:?}"
+        );
+        // Before a view said its shape, it fits a square, then goes at once to the real one.
+        let mut rig = Rig::new(framing([1.0, 200.0], 0.5));
+        rig.frame(&points, Duration::MAX);
+        rig.shape(2.5);
+        rig.frame(&points, FRAME);
+        let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!(((view.eye - view.target).length() - back[2]).abs() < 1e-3);
+        // A size that isn't one changes nothing.
+        rig.shape(f32::NAN);
+        rig.shape(0.0);
+        assert_eq!(rig.aspect, Some(2.5));
+    }
+
+    /// Without a margin, with one nearer than the other along the view, the camera doesn't sit on
+    /// the nearer one: it stays beyond the near plane.
+    #[test]
+    fn a_framing_camera_keeps_each_beyond_the_near_plane() {
+        let mut camera = framing([0.01, 100.0], 0.0);
+        camera.position = [0.0, 0.0, -1.0];
+        let mut rig = Rig::new(camera);
+        rig.shape(1.0);
+        let points = [Vec3::new(0.0, 0.0, -3.0), Vec3::new(0.0, 0.0, 3.0)];
+        rig.frame(&points, Duration::MAX);
+        let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        for point in points {
+            let (.., depth) = projected(&view, 1.0, point);
+            assert!(
+                depth >= 2.0 * kepler_render::NEAR - 1e-4,
+                "{point:?}: {depth}"
+            );
+        }
+        // Not farther than the farthest distance, though.
+        let mut camera = framing([0.01, 1.0], 0.0);
+        camera.position = [0.0, 0.0, -1.0];
+        let mut rig = Rig::new(camera);
+        rig.frame(&[Vec3::new(0.0, 0.0, -30.0), Vec3::ZERO], Duration::MAX);
+        let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!(((view.eye - view.target).length() - 1.0).abs() < 1e-4);
+    }
+
+    /// Zoom brings them nearer in the picture: the camera stays where it fits them at zoom 1.
+    #[test]
+    fn zoom_makes_what_a_camera_frames_bigger() {
+        let points = [Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, 1.0, 2.0)];
+        let mut rig = Rig::new(framing([1.0, 100.0], 0.5));
+        rig.shape(1.5);
+        rig.frame(&points, Duration::MAX);
+        let wide = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        rig.shown[index(Axis::Zoom)] = 2.0;
+        rig.frame(&points, Duration::MAX);
+        let near = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!((near.eye - wide.eye).length() < 1e-4, "{near:?} {wide:?}");
+        let x = |view: &View| projected(view, 1.5, points[0]).0;
+        assert!(
+            (x(&near) - 2.0 * x(&wide)).abs() < 1e-3,
+            "{} {}",
+            x(&near),
+            x(&wide)
+        );
     }
 }

@@ -175,6 +175,12 @@ impl Controls<Played> for Drive {
         }
     }
 
+    fn shape(&mut self, aspect: f32) {
+        if let Some(rig) = &mut self.rig {
+            rig.shape(aspect);
+        }
+    }
+
     fn drive(&mut self, elapsed: Duration) {
         let router = &self.router;
         if let Some(rig) = &mut self.rig {
