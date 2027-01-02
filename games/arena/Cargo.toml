@@ -35,6 +35,7 @@ kepler-protocol = { workspace = true }
 kepler-runtime = { path = "../../crates/sim/runtime" }
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-sdk = { workspace = true }
+toml = { workspace = true }
 # The net crates' tests over arena's rounds, which live here so that no crate needs a game.
 kepler-client = { workspace = true }
 kepler-delta = { workspace = true }

@@ -74,7 +74,7 @@ const FLASH: u64 = 10;
 const EMBER: u64 = 30;
 
 /// Which sound each cue plays.
-const SOUNDS: &str = include_str!("../../../games/arena/sounds.toml");
+const SOUNDS: &str = include_str!("../../../games/arena/legacy/sounds.toml");
 
 /// What the characters do, as far as their clips go.
 const STATES: &str = include_str!("../../../games/arena/legacy/states.toml");

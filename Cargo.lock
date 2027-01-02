@@ -1741,6 +1741,7 @@ dependencies = [
  "kepler-wire",
  "serde",
  "serde_json",
+ "toml",
  "xxhash-rust",
 ]
 

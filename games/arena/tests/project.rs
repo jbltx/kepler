@@ -262,6 +262,18 @@ fn the_look_and_the_roles_are_those_of_the_project() {
     assert_eq!(project.cameras[0].follow.as_deref(), Some("player-1"));
 }
 
+/// A sound whose file isn't there plays a placeholder and no error, so this looks for each.
+#[test]
+fn every_sound_of_the_project_is_there() {
+    let table: toml::Table = toml::from_str(&loaded().sound_table.unwrap()).unwrap();
+    let sounds = table["sound"].as_array().unwrap();
+    assert!(!sounds.is_empty());
+    for sound in sounds {
+        let file = folder().join(sound["file"].as_str().unwrap());
+        assert!(file.is_file(), "{}", file.display());
+    }
+}
+
 /// The crates of the blocks, cooked as `kepler play` cooks them, run in the sandbox with the bits
 /// of native code.
 #[test]
