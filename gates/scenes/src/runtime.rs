@@ -2,14 +2,15 @@
 //! a static floor, a box pushed sideways through a region whose effect raises its `Speed`, and the
 //! drift block's system, with inputs at some ticks.
 //!
-//! A wasm module can't read files, so the project is built here from the same files, embedded. A
+//! A wasm module can't read files, so the project is loaded from the same files, embedded. A
 //! test checks that it gives the bits of the project that `kepler_project::load` reads.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use kepler_content::Format;
+use kepler_content::Memory;
 use kepler_ecs::{Error, World};
-use kepler_project::{Block, Body, Motion, Presentation, Project, Shape, Step, SystemRef};
+use kepler_project::Project;
 use kepler_replay::Game;
 use kepler_runtime::{Actions, Runtime};
 use kepler_script::Script;
@@ -30,78 +31,41 @@ const SEED: u64 = 7;
 /// Ten seconds: the ball rests, and the box has gone through the region and stopped.
 const TICKS: u64 = 600;
 
-/// The documents of the project, by the names `kepler_project::load` gives them.
-const DOCUMENTS: [(&str, &str); 2] = [
+/// The files that the loader reads, by their paths in the project.
+const FILES: [(&str, &[u8]); 6] = [
+    (
+        "project.toml",
+        include_bytes!("../../../crates/sim/runtime/tests/project/project.toml"),
+    ),
     (
         "entities/field.yaml",
-        include_str!("../../../crates/sim/runtime/tests/project/entities/field.yaml"),
+        include_bytes!("../../../crates/sim/runtime/tests/project/entities/field.yaml"),
     ),
     (
         "input/actions.yaml",
-        include_str!("../../../crates/sim/runtime/tests/project/input/actions.yaml"),
+        include_bytes!("../../../crates/sim/runtime/tests/project/input/actions.yaml"),
+    ),
+    (
+        "blocks/drift/block.toml",
+        include_bytes!("../../../crates/sim/runtime/tests/project/blocks/drift/block.toml"),
+    ),
+    (
+        "blocks/drift/drift.wasm",
+        include_bytes!("../../../crates/sim/runtime/tests/project/blocks/drift/drift.wasm"),
+    ),
+    (
+        "blocks/drift/entities/drift_tags.yaml",
+        include_bytes!(
+            "../../../crates/sim/runtime/tests/project/blocks/drift/entities/drift_tags.yaml"
+        ),
     ),
 ];
 
-/// What `crates/sim/runtime/tests/project/project.toml` says.
+/// The embedded project, as `kepler_project::load` reads it.
 pub fn project() -> Project {
-    let reports = DOCUMENTS
-        .iter()
-        .map(|(source, text)| kepler_content::check(source, text, Format::Yaml))
-        .collect();
-    let loaded = kepler_content::load(reports);
-    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
-    let body = |placement: &str, shape, motion, velocity| Body {
-        placement: placement.into(),
-        shape,
-        motion,
-        velocity,
-    };
-    Project {
-        name: "drift-field".into(),
-        game: loaded.game.expect("no problems"),
-        // They change nothing that runs.
-        notes: vec![],
-        blocks: vec![Block {
-            name: "drift".into(),
-            path: "blocks/drift".into(),
-            code: Some("blocks/drift/drift.wasm".into()),
-            systems: vec!["Drift".into()],
-        }],
-        tick: vec![SystemRef {
-            block: "drift".into(),
-            system: "Drift".into(),
-        }],
-        order: vec![Step::Ugas, Step::Physics, Step::Regions, Step::System(0)],
-        bodies: vec![
-            body(
-                "thing-1",
-                Shape::Sphere { radius: 0.5 },
-                Motion::Dynamic,
-                [0.0; 3],
-            ),
-            body(
-                "thing-2",
-                Shape::Box { half: [0.5; 3] },
-                Motion::Dynamic,
-                [3.0, 0.0, 0.0],
-            ),
-            body(
-                "floor",
-                Shape::Box {
-                    half: [20.0, 1.0, 20.0],
-                },
-                Motion::Static,
-                [0.0; 3],
-            ),
-        ],
-        starts: vec![],
-        presentation: Presentation::default(),
-        roles: vec![],
-        figures: vec![],
-        cameras: vec![],
-        sound_table: None,
-        state_table: None,
-    }
+    let files = FILES.map(|(path, bytes)| (path.to_owned(), bytes.to_vec()));
+    let memory = Memory::new(files.into()).expect("plain paths");
+    kepler_project::load_in(&memory, Path::new("")).unwrap_or_else(|p| panic!("{p:#?}"))
 }
 
 /// With the drift system as native code, as a cooked block gives the same bits (see
@@ -174,7 +138,6 @@ impl Play for Neutral {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     fn loaded() -> Project {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("run by cargo");
