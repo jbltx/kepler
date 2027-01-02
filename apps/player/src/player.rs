@@ -838,12 +838,19 @@ impl<S: Show> Player<S> {
         };
         for seen in &self.now {
             let mut thing = seen.thing;
-            // Something new has no place to come from.
+            // The entity itself, which a part that is new moves with.
+            let whole = (seen.key.0, 0);
             if let Some(before) = self.before.get(&seen.key) {
                 thing.at = blend(*before, thing.at, part);
+            } else if let Some(before) = self.before.get(&whole)
+                && let Some(now) = self.now.iter().find(|s| s.key == whole)
+            {
+                let now = now.thing.at;
+                thing.at.position += blend(*before, now, part).position - now.position;
             }
             // A correction shows a step a frame.
-            if let Some(offset) = self.offsets.get(&seen.key) {
+            let offset = self.offsets.get(&seen.key);
+            if let Some(offset) = offset.or_else(|| self.offsets.get(&whole)) {
                 let [x, y, z] = offset.shown(array(thing.at.position));
                 thing.at.position = Vec3::new(x, y, z);
             }
@@ -1094,6 +1101,38 @@ mod tests {
             assert!((0.24..0.27).contains(&way), "{way}");
             last = next;
         }
+    }
+
+    #[test]
+    fn a_new_part_moves_with_its_entity_from_its_first_frame() {
+        let mut player = pile(0);
+        player.input(vec![Throw {
+            from: Vec3::Y * 50.0,
+            velocity: Vec3::Y * -60.0,
+        }]);
+        let tick = Duration::from_secs(1) / 60;
+        player.advance(tick * 4 + tick / 2).unwrap();
+        // It appeared in the last tick, a metre over the ball.
+        let ball = player.now[1].clone();
+        let mut mark = Seen::thing(ball.key.0, 1, ball.thing);
+        mark.thing.at.position += Vec3::Y;
+        player.now.push(mark);
+        let over = |player: &Player<Pile>| {
+            let things = player.picture().things;
+            things[2].at.position.y - things[1].at.position.y
+        };
+        let shown = player.picture().things[1].at.position.y;
+        assert!(shown - ball.thing.at.position.y > 0.2, "between two ticks");
+        assert!((over(&player) - 1.0).abs() < 1e-4, "{}", over(&player));
+
+        // And with a correction of the entity that began before.
+        let mut offset = kepler_client::Offset::default();
+        let smoothing = kepler_client::Smoothing::DEFAULT;
+        offset.correct(&smoothing, [0.3, 0.0, 0.0], [0.0; 3]);
+        player.offsets.insert(ball.key, offset);
+        let things = player.picture().things;
+        let [ball, mark] = [1, 2].map(|i| things[i].at.position.x);
+        assert!(ball > 0.1 && (ball - mark).abs() < 1e-4, "{ball} {mark}");
     }
 
     #[test]
