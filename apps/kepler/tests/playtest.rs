@@ -284,21 +284,14 @@ fn a_folder_that_is_no_project_has_no_playtests() {
     assert_ne!(code, 0);
 }
 
-/// The hub's player and `kepler play` run the same project the same way, to the state hash.
-#[test]
-fn a_hub_playtest_ends_as_kepler_play_does() {
-    let (project, _hub) = project();
+/// The state hashes at the end of `steps`, played with seed 7 by the hub's player and by `kepler
+/// play`, and the hub's report.
+fn both_hashes(project: &Project, steps: &Value) -> (Value, Value, Value) {
     let ada = project.agent("ada");
-    let steps = json!([
-        { "set": { "Push": 1 } },
-        { "advance": 0.5 },
-        { "set": { "Push": 0.25 }, "player": 1 },
-        { "advance": 1 },
-    ]);
     let script = json!({ "seed": "0000000000000007", "steps": steps });
     let (code, answer) = ada.send_to(&["playtest", "Field"], &script);
     assert_eq!(code, 0, "{answer}");
-    let report = &answer["reply"]["report"];
+    let report = answer["reply"]["report"].clone();
 
     let root = project.root.to_str().unwrap();
     let file = project.root.join("script.json");
@@ -316,8 +309,34 @@ fn a_hub_playtest_ends_as_kepler_play_does() {
     kepler(&["play", root, "--script", file, "--out", out]);
     let checked = kepler(&["replay", "check", out, "--project", root, "--json"]);
     let checked: Value = serde_json::from_str(&checked).unwrap();
-    assert_eq!(checked["hash"], report["hash"], "{checked} {report}");
+    (checked["hash"].clone(), report["hash"].clone(), report)
+}
+
+/// The hub's player and `kepler play` run the same project the same way, to the state hash.
+#[test]
+fn a_hub_playtest_ends_as_kepler_play_does() {
+    let (project, _hub) = project();
+    let steps = json!([
+        { "set": { "Push": 1 } },
+        { "advance": 0.5 },
+        { "set": { "Push": 0.25 }, "player": 1 },
+        { "advance": 1 },
+    ]);
+    let (played, hub, report) = both_hashes(&project, &steps);
+    assert_eq!(played, hub, "{report}");
     assert_eq!(report["ticks"], 90);
+}
+
+/// A `set` with no actions seats nobody and holds nothing, on the hub as with `kepler play`: player
+/// 1 would sit as a watcher, which the state holds.
+#[test]
+fn an_empty_set_seats_nobody_on_either_side() {
+    let (project, _hub) = project();
+    let empty = json!([{ "set": {}, "player": 1 }, { "advance": 0.5 }]);
+    let (played, hub, report) = both_hashes(&project, &empty);
+    assert_eq!(played, hub, "{report}");
+    let (alone, ..) = both_hashes(&project, &json!([{ "advance": 0.5 }]));
+    assert_eq!(played, alone);
 }
 
 /// The hub's player seats the players as `kepler play` does: the action of a role hums its thing.

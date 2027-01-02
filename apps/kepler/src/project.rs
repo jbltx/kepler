@@ -553,6 +553,11 @@ impl<'a> Pressed<'a> {
                         );
                         return Err(fail(why));
                     }
+                    // No actions hold nothing and seat nobody, as on the hub, which hears of a
+                    // player only through an action.
+                    if set.set.is_empty() {
+                        continue;
+                    }
                     let values = held.entry(set.player).or_default();
                     for (action, value) in &set.set {
                         let InputValue::One(value) = value else {
