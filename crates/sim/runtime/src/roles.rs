@@ -1,6 +1,6 @@
 //! Who may send which actions: the project's roles, given to players in the order they join.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_project::Project;
 
@@ -43,19 +43,13 @@ impl Seats {
         let roles = project
             .roles
             .iter()
-            .map(|role| {
-                let mut actions: BTreeSet<String> = role.actions.iter().cloned().collect();
-                for set in &role.sets {
-                    actions.extend(set_actions(documents, set).into_iter().map(str::to_owned));
-                }
-                Role {
-                    name: role.name.clone(),
-                    seats: role.seats,
-                    people: role.people,
-                    agents: role.agents,
-                    actions,
-                    held: 0,
-                }
+            .map(|role| Role {
+                name: role.name.clone(),
+                seats: role.seats,
+                people: role.people,
+                agents: role.agents,
+                actions: actions_of(documents, role),
+                held: 0,
             })
             .collect();
         Self {
@@ -140,13 +134,28 @@ impl Seats {
         if input.player != player {
             return false;
         }
-        let Some(Some(index)) = usize::try_from(player)
+        let role = usize::try_from(player)
             .ok()
-            .and_then(|p| self.players.get(p))
-        else {
-            return false;
-        };
-        let role = &self.roles[*index];
-        input.values.keys().all(|name| role.actions.contains(name))
+            .and_then(|p| self.players.get(p).copied().flatten());
+        may_send(role.map(|index| &self.roles[index].actions), &input.values)
     }
+}
+
+/// The actions that a role may send: its own and those of its sets.
+pub(crate) fn actions_of(
+    documents: &[kepler_content::Document],
+    role: &kepler_project::Role,
+) -> BTreeSet<String> {
+    let mut actions: BTreeSet<String> = role.actions.iter().cloned().collect();
+    for set in &role.sets {
+        actions.extend(set_actions(documents, set).into_iter().map(str::to_owned));
+    }
+    actions
+}
+
+/// Whether a player whose role may send `actions` may send `values`: nothing for one without a
+/// role. The one rule of a server, through [`Seats::allows`], and of peers, through the runtime's
+/// pads.
+pub(crate) fn may_send(actions: Option<&BTreeSet<String>>, values: &BTreeMap<String, f64>) -> bool {
+    actions.is_some_and(|actions| values.keys().all(|name| actions.contains(name)))
 }

@@ -160,6 +160,8 @@ A role says who may send which actions, and which entities they control. Nothing
 
 The order of the file is the order of the roles: a join gives a newcomer the first one that still has a seat and takes them. Someone with no role watches. A role with no actions only watches too, such as `watcher` above.
 
+Peer to peer, with no server, each peer applies the same rule to the pads it gets: an action that the player's role may not send makes the pad count as empty, and so does any pad of a player without a role. The seats are state of the world, so every peer gives the same seats before the first tick, and a rollback keeps them.
+
 ## Playtests
 
 A playtest is a JSON file in `playtests/`, or in a folder in it. `kepler play <project>` plays each one, in the order of their paths, and the hub plays them at each `submit`. Each starts from tick 0 with its own `seed`, 16 hex digits, or 7 with `kepler play` and 0 on the hub if it names none. So give each one a seed.

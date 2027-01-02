@@ -252,8 +252,8 @@ impl Resource for On {
 }
 
 /// The role of each player, by [`Runtime::seat`]: `None` for one who holds none. In the world, so
-/// that a snapshot and a rollback keep who controls what. Only in a world where a role `controls`
-/// an entity, and some ability is granted with an `inputId`.
+/// that a snapshot and a rollback keep who controls what, and which actions each peer takes from
+/// whom. Only in a world whose project has roles.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Seated(Vec<Option<String>>);
 
@@ -365,6 +365,8 @@ pub struct Runtime {
     controlled: BTreeMap<u32, Entity>,
     /// The entities that each role controls, in the order of the placements, by the role's name.
     roles: BTreeMap<String, Vec<Entity>>,
+    /// The actions that each role may send, by its name. Empty for a project without roles.
+    allowed: BTreeMap<String, BTreeSet<String>>,
     /// Whether some role `controls` an entity: then input goes by role, never by `playerIndex`.
     by_role: bool,
     /// The numbers of the seats of each role, numbered over the roles in the project's order: the
@@ -494,7 +496,7 @@ impl Runtime {
         if by_role {
             controlled.clear();
         }
-        if by_role {
+        if !project.roles.is_empty() {
             world.set_resource(Seated::default());
         }
         if by_role || !controlled.is_empty() {
@@ -558,6 +560,12 @@ impl Runtime {
             triggers: triggers(&project.game.documents),
             controlled,
             roles,
+            allowed: (project.roles.iter())
+                .map(|role| {
+                    let actions = roles::actions_of(&project.game.documents, role);
+                    (role.name.clone(), actions)
+                })
+                .collect(),
             by_role,
             numbered: numbered(&project.roles),
             content,
@@ -677,6 +685,17 @@ impl Runtime {
         Ok(())
     }
 
+    /// Whether the role that the world gives `player` may send `actions`. Anyone may in a project
+    /// without roles.
+    fn may_send(&self, player: usize, actions: &BTreeMap<String, f64>) -> bool {
+        if self.allowed.is_empty() {
+            return true;
+        }
+        let seated = self.world.resource::<Seated>();
+        let role = seated.0.get(player).and_then(Option::as_ref);
+        roles::may_send(role.and_then(|role| self.allowed.get(role)), actions)
+    }
+
     /// The values of the session's parts that systems declare.
     fn session_values(&self) -> Vec<(&'static str, Vec<f64>)> {
         [OUTCOME, RESETS]
@@ -700,8 +719,8 @@ impl Runtime {
         if role.is_some_and(|role| !self.roles.contains_key(role)) {
             return false;
         }
-        if !self.by_role {
-            // Input goes by `playerIndex`: a role changes nothing that the world holds.
+        if self.allowed.is_empty() {
+            // No roles: nobody holds one.
             return true;
         }
         let mut seated = self.world.resource_mut::<Seated>();
@@ -714,6 +733,10 @@ impl Runtime {
         }
         seated.0[index] = role;
         drop(seated);
+        if !self.by_role {
+            // Input goes by `playerIndex`: the role only says which actions the player may send.
+            return true;
+        }
         // The edges of the last role end with it: the new one sees held actions as pressed now,
         // and never the release of a press it didn't get.
         if let Some(on) = self.world.resource_mut::<On>().0.get_mut(index) {
@@ -893,14 +916,20 @@ impl Pads for Runtime {
     type Pad = Pad;
 
     /// A pad with an action that the project doesn't have, or a value that isn't finite, counts as
-    /// an empty one: a peer can't make the others fail.
+    /// an empty one: a peer can't make the others fail. So does a pad that the player's role
+    /// refuses, by the rule of [`Seats::allows`], and any pad of a player without a role, in a
+    /// project with roles. Each peer reads the roles from the world, so all decide the same.
     fn pads(&mut self, pads: &[Pad]) {
         let mut pads: Vec<_> = pads
             .iter()
             .take(MAX_PLAYERS as usize)
-            .map(|pad| match self.check(pad) {
-                Ok(()) => pad.clone(),
-                Err(_) => Pad::new(),
+            .enumerate()
+            .map(|(player, pad)| {
+                if self.check(pad).is_ok() && self.may_send(player, pad) {
+                    pad.clone()
+                } else {
+                    Pad::new()
+                }
             })
             .collect();
         let mut pending = self.world.resource_mut::<Pending>();

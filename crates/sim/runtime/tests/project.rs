@@ -227,6 +227,8 @@ fn the_header_holds_the_bodies() {
 #[test]
 fn pads_give_each_player_actions_and_junk_counts_as_nothing() {
     let (_, mut runtime) = native();
+    assert!(runtime.seat(0, Some("pilot")));
+    assert!(runtime.seat(1, Some("helper")));
     let pad = |name: &str, value: f64| BTreeMap::from([(name.to_string(), value)]);
     runtime.pads(&[pad("Push", 2.0), pad("Pull", 0.5)]);
     runtime.tick().unwrap();
@@ -234,6 +236,20 @@ fn pads_give_each_player_actions_and_junk_counts_as_nothing() {
     runtime.pads(&[pad("Jump", 9.0), pad("Push", f64::INFINITY)]);
     runtime.tick().unwrap();
     assert_eq!(offset(&runtime), 3.5);
+}
+
+/// Without roles there is no rule to apply: every player's pad counts, and nobody holds a role.
+#[test]
+fn pads_of_a_project_without_roles_all_count() {
+    let mut project = loaded();
+    project.roles.clear();
+    let mut runtime = start(&project);
+    assert!(runtime.seat(0, None));
+    assert!(!runtime.seat(0, Some("pilot")));
+    let pad = |name: &str, value: f64| BTreeMap::from([(name.to_string(), value)]);
+    runtime.pads(&[pad("Pull", 0.5), pad("Push", 2.0)]);
+    runtime.tick().unwrap();
+    assert_eq!(offset(&runtime), 2.5);
 }
 
 #[test]

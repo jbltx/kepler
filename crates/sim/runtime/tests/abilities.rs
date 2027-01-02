@@ -456,7 +456,8 @@ fn a_snapshot_keeps_the_seats() {
 }
 
 /// A project with no ability granted to an input keeps the world it had, even where a role
-/// `controls` an entity: nothing for input to route to.
+/// `controls` an entity: nothing for input to route to. Its roles add only who holds them, which
+/// decides the actions that each peer takes from whom.
 #[test]
 fn roles_add_no_state_without_a_grant_bound_to_an_input() {
     let with = load("project");
@@ -468,10 +469,9 @@ fn roles_add_no_state_without_a_grant_bound_to_an_input() {
         let scripts = BTreeMap::from([("drift".to_string(), (script(), 1))]);
         Runtime::new(project, scripts, SEED).unwrap()
     };
-    assert_eq!(
-        start(&with).world().hash().unwrap(),
-        start(&without).world().hash().unwrap()
-    );
+    let mut parts = start(&with).world().part_hashes().unwrap();
+    assert!(parts.remove("runtime.seated").is_some());
+    assert_eq!(parts, start(&without).world().part_hashes().unwrap());
 }
 
 /// A seat change ends the edges of the last role: an action held across it is a press for the new
