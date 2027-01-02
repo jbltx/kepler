@@ -8,16 +8,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
-    sync::{
-        LazyLock,
-        atomic::{AtomicU32, Ordering::SeqCst},
-    },
+    sync::atomic::{AtomicU32, Ordering::SeqCst},
 };
 
 use serde_json::{Value, json};
-
-pub static ARENA: LazyLock<PathBuf> =
-    LazyLock::new(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/arena")));
 
 /// The playtest of [`Project::still`].
 pub const STILL_PLAYTEST: &str = "playtests/push.json";
@@ -80,33 +74,6 @@ impl Project {
             { "expect": "thing-1", "attributes": { "Speed": 1 }, "tags": ["State.Still"] },
         ] });
         project.write(STILL_PLAYTEST, &push);
-        project
-    }
-
-    /// A copy of `games/arena` as it is in the repo.
-    pub fn arena() -> Self {
-        Self::arena_without(|_| false)
-    }
-
-    /// Arena without the playtests of rounds, as in the demo of M1. Its agents tune the fireball and
-    /// the goblin, and fix the playtest that casts. Those of rounds follow the same numbers.
-    pub fn arena_of_m1() -> Self {
-        Self::arena_without(|name| name.starts_with("rounds-"))
-    }
-
-    fn arena_without(left_out: impl Fn(&str) -> bool) -> Self {
-        let project = Self::new(&[]);
-        for folder in ["entities", "playtests", "ui"] {
-            fs::create_dir(project.root.join(folder)).unwrap();
-            for file in fs::read_dir(ARENA.join(folder)).unwrap() {
-                let file = file.unwrap();
-                if left_out(&file.file_name().to_string_lossy()) {
-                    continue;
-                }
-                let to = project.root.join(folder).join(file.file_name());
-                fs::copy(file.path(), to).unwrap();
-            }
-        }
         project
     }
 

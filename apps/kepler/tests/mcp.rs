@@ -306,7 +306,7 @@ fn tasks_and_decisions_are_in_the_brief() {
     let mut ada = Client::started(&project, "ada");
     let added = ada.ok(
         "add_task",
-        json!({ "title": "Lava", "done_when": "it burns" }),
+        json!({ "title": "Mist", "done_when": "it burns" }),
     );
     let task = after(&added, "task ").to_owned();
     ada.ok(
@@ -316,7 +316,7 @@ fn tasks_and_decisions_are_in_the_brief() {
     let mut bob = Client::started(&project, "bob");
     bob.ok("update_task", json!({ "task": task, "state": "taken" }));
     let brief = bob.ok("brief", json!({}));
-    for part in ["Lava", "taken by bob", "Fire ticks fast", "the goal of bob"] {
+    for part in ["Mist", "taken by bob", "Fire ticks fast", "the goal of bob"] {
         assert!(brief.contains(part), "{part}: {brief}");
     }
     bob.fails(
@@ -817,13 +817,13 @@ fn much_news_comes_in_parts() {
 #[test]
 fn an_agent_reads_and_writes_a_text_file_in_a_workspace() {
     let project = Project::new(&[(BURN, json!({ "period": 1.0 }))]);
-    fs::write(project.root.join("README.md"), "# Arena\n\nIt \"burns\".\n").unwrap();
+    fs::write(project.root.join("README.md"), "# Field\n\nIt \"burns\".\n").unwrap();
     let _hub = project.serve();
     let mut ada = Client::started(&project, "ada");
     let read = |at: &str| json!({ "paths": [at] });
     let seen = ada.ok("read", read("README.md"));
     // Quoted, as all data.
-    let want = r##""README.md" = "# Arena\n\nIt \"burns\".\n""##;
+    let want = r##""README.md" = "# Field\n\nIt \"burns\".\n""##;
     assert!(seen.contains(want), "{seen}");
     let base = revision(&seen);
     let missing = ada.ok("read", read("blocks/fire/KB.md"));
@@ -884,8 +884,8 @@ fn an_agent_reads_a_text_file_larger_than_one_reply_in_parts() {
 
     let write = json!({
         "base": base, "why": "a shorter readme",
-        "changes": [{ "do": "setText", "path": "README.md", "text": "# Arena\n" }],
+        "changes": [{ "do": "setText", "path": "README.md", "text": "# Field\n" }],
     });
     ada.ok("edit", write);
-    assert_eq!(project.text("README.md"), "# Arena\n");
+    assert_eq!(project.text("README.md"), "# Field\n");
 }

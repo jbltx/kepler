@@ -427,22 +427,22 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let files = [
             (
-                "entities/hero.json",
-                r#"{ "kind": "GameplayController", "name": "Hero", "attributeSets": [{ "name": "Vitals" }] }"#,
+                "entities/mover.json",
+                r#"{ "kind": "GameplayController", "name": "Mover", "attributeSets": [{ "name": "Vitals" }] }"#,
             ),
             (
                 "entities/vitals.json",
                 r#"{ "kind": "AttributeSet", "name": "Vitals", "attributes": [{ "name": "Health", "defaultBaseValue": 100 }] }"#,
             ),
             (
-                "registry/lava/block.toml",
-                "name = \"lava\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\n\
+                "registry/mist/block.toml",
+                "name = \"mist\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\n\
                  adds = [\"entities/heat.yaml\"]\n\n[[insert]]\ninto = \"controller\"\n\
                  list = \"ownedTags\"\nvalue = \"Zone.Hot\"\n",
             ),
-            ("registry/lava/KB.md", "# Lava\n"),
+            ("registry/mist/KB.md", "# Mist\n"),
             (
-                "registry/lava/entities/heat.yaml",
+                "registry/mist/entities/heat.yaml",
                 "kind: TagRegistry\ntags:\n  - tag: Zone.Hot\n    description: Hot\n",
             ),
         ];
@@ -487,11 +487,11 @@ mod tests {
         };
         let add = |hub: &mut Hub, seen: &Seen| {
             let into = Targets {
-                controller: Some("Hero".into()),
+                controller: Some("Mover".into()),
                 ..Targets::default()
             };
             let order = Order::Add {
-                name: "lava".into(),
+                name: "mist".into(),
                 from: "registry".into(),
                 into,
             };
@@ -509,7 +509,7 @@ mod tests {
 
         // The list that the block inserts into.
         let seen = read(&mut |request| call(&mut hub, &ada, request), None).unwrap();
-        let tags = "entities/hero.json#/ownedTags";
+        let tags = "entities/mover.json#/ownedTags";
         let theirs = set(&mut hub, &bob, tags, json!([]), seen.revision);
         assert!(matches!(theirs, Outcome::Applied { .. }), "{theirs:?}");
         let (_, outcome) = add(&mut hub, &seen);
@@ -517,7 +517,7 @@ mod tests {
 
         // A value beside it, in the same document.
         let seen = read(&mut |request| call(&mut hub, &ada, request), None).unwrap();
-        let note = "entities/hero.json#/note";
+        let note = "entities/mover.json#/note";
         let theirs = set(&mut hub, &bob, note, json!("mine"), seen.revision);
         assert!(matches!(theirs, Outcome::Applied { .. }), "{theirs:?}");
         let (edit, outcome) = add(&mut hub, &seen);
@@ -530,7 +530,7 @@ mod tests {
             "{reads:?}"
         );
         assert!(
-            !reads.iter().any(|read| read == "entities/hero.json"),
+            !reads.iter().any(|read| read == "entities/mover.json"),
             "{reads:?}"
         );
         assert!(
@@ -541,18 +541,18 @@ mod tests {
 
     #[test]
     fn a_registry_of_the_project_comes_through_a_hub_on_another_machine() {
-        let lava = [
+        let mist = [
             (
                 "block.toml",
-                "name = \"lava\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\nadds = [\"entities/heat.yaml\"]\n",
+                "name = \"mist\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\nadds = [\"entities/heat.yaml\"]\n",
             ),
-            ("KB.md", "# Lava\n"),
+            ("KB.md", "# Mist\n"),
             (
                 "entities/heat.yaml",
                 "kind: TagRegistry\ntags:\n  - tag: Zone.Hot\n    description: Hot\n",
             ),
         ];
-        let lava: BTreeMap<String, String> = lava.map(|(a, b)| (a.to_owned(), b.to_owned())).into();
+        let mist: BTreeMap<String, String> = mist.map(|(a, b)| (a.to_owned(), b.to_owned())).into();
         let here = Folder::new("/nowhere-at-all");
         let fetch_with = |from: &str, name: &str, reply: Result<Reply, String>| {
             let mut asked = vec![];
@@ -566,62 +566,62 @@ mod tests {
         };
         let block = |files: Option<BTreeMap<String, String>>| Ok(Reply::Block { files });
 
-        let (fetched, asked) = fetch_with("registry", "lava", block(Some(lava.clone())));
+        let (fetched, asked) = fetch_with("registry", "mist", block(Some(mist.clone())));
         let origin = Origin {
             from: "registry".into(),
             commit: None,
         };
-        assert_eq!(fetched, Ok(("lava".into(), origin)));
+        assert_eq!(fetched, Ok(("mist".into(), origin)));
         let expected = Request::ReadBlock {
             registry: Path::parse("registry").unwrap(),
-            name: "lava".into(),
+            name: "mist".into(),
         };
         assert_eq!(asked, [expected]);
 
-        let why = fetch_with("registry", "lava", block(None)).0.unwrap_err();
+        let why = fetch_with("registry", "mist", block(None)).0.unwrap_err();
         assert!(
-            why.contains("no block \"lava\" in \"registry\", on the hub's machine"),
+            why.contains("no block \"mist\" in \"registry\", on the hub's machine"),
             "{why}"
         );
-        let why = fetch_with("nowhere", "lava", Err("refused: no".into()))
+        let why = fetch_with("nowhere", "mist", Err("refused: no".into()))
             .0
             .unwrap_err();
         assert!(
             why.contains("the hub read no block from \"nowhere\": refused: no"),
             "{why}"
         );
-        let why = fetch_with("registry", "ice", block(Some(lava)))
+        let why = fetch_with("registry", "ice", block(Some(mist)))
             .0
             .unwrap_err();
-        assert!(why.contains("says that it is \"lava\""), "{why}");
-        let why = fetch_with("registry", "lava", Ok(Reply::Done))
+        assert!(why.contains("says that it is \"mist\""), "{why}");
+        let why = fetch_with("registry", "mist", Ok(Reply::Done))
             .0
             .unwrap_err();
         assert_eq!(why, ODD);
-        let (fetched, asked) = fetch_with("../registry", "lava", Ok(Reply::Done));
+        let (fetched, asked) = fetch_with("../registry", "mist", Ok(Reply::Done));
         assert!(fetched.unwrap_err().contains("is no folder of the project"));
         assert!(asked.is_empty());
         for (from, why) in [
             (".Kepler/registry", "`.kepler` belongs to the hub"),
-            ("registry#/lava", "without `#`"),
+            ("registry#/mist", "without `#`"),
         ] {
-            let (fetched, asked) = fetch_with(from, "lava", Ok(Reply::Done));
+            let (fetched, asked) = fetch_with(from, "mist", Ok(Reply::Done));
             let fetched = fetched.unwrap_err();
             assert!(fetched.contains(why), "{fetched}");
             assert!(asked.is_empty());
         }
-        let wrong = fetch_with("registry", "lava", block(Some(BTreeMap::new())));
+        let wrong = fetch_with("registry", "mist", block(Some(BTreeMap::new())));
         assert!(wrong.0.unwrap_err().starts_with("nothing changed: "));
 
         // An absolute folder is on this machine, as without a hub there.
-        let (fetched, asked) = fetch_with("/nowhere-at-all/registry", "lava", Ok(Reply::Done));
+        let (fetched, asked) = fetch_with("/nowhere-at-all/registry", "mist", Ok(Reply::Done));
         let why = fetched.unwrap_err();
         assert!(
             why.contains("\"/nowhere-at-all/registry\", on this machine"),
             "{why}"
         );
         assert!(asked.is_empty());
-        let why = fetch("registry", "lava", here, None).unwrap_err();
+        let why = fetch("registry", "mist", here, None).unwrap_err();
         assert!(
             why.contains("\"registry\" in the project, on this machine"),
             "{why}"

@@ -758,13 +758,13 @@ mod tests {
             },
             Link::Instance {
                 game: GameId("g1".into()),
-                instance: "goblin-1".into(),
+                instance: "thing-1".into(),
                 tick: 8,
             },
         ];
         let see = format!(
             ", see \"a.json#/x\"@2, thread \"t1\", decision \"d1\", task \"k1\", script {}, \
-             replay \"r1\"#7, \"goblin-1\" in game \"g1\"#8",
+             replay \"r1\"#7, \"thing-1\" in game \"g1\"#8",
             "ab".repeat(32)
         );
         assert_eq!(merged(links.clone()), format!("{made}{see}\n"));
@@ -831,7 +831,7 @@ mod tests {
     fn a_playtest_without_a_result_says_why() {
         let unfinished = |document: Option<&str>, why| {
             line(Event::Unfinished {
-                scene: "arena".into(),
+                scene: "field".into(),
                 document: document.map(path),
                 script: ContentHash([1; 32]),
                 content: ContentHash([2; 32]),
@@ -843,18 +843,18 @@ mod tests {
         };
         assert_eq!(
             unfinished(Some("playtests/burn.json"), NoResult::Crashed),
-            "  #9 ada (author) played \"playtests/burn.json\" on arena, revision 4: crashed\n"
+            "  #9 ada (author) played \"playtests/burn.json\" on field, revision 4: crashed\n"
         );
         assert_eq!(
             unfinished(None, NoResult::TimedOut { seconds: 30 }),
-            "  #9 ada (author) played a script on arena, revision 4: took longer than 30 seconds\n"
+            "  #9 ada (author) played a script on field, revision 4: took longer than 30 seconds\n"
         );
         // The problems quote the documents, so they can't look like a line of ours.
-        let problems = vec![untrusted("no scene\n#10 bob left"), untrusted("no hero")];
+        let problems = vec![untrusted("no scene\n#10 bob left"), untrusted("no thing")];
         assert_eq!(
             unfinished(None, NoResult::Unplayable { problems }),
-            "  #9 ada (author) played a script on arena, revision 4: the documents make no game: \
-             \"no scene\\n#10 bob left\", \"no hero\"\n"
+            "  #9 ada (author) played a script on field, revision 4: the documents make no game: \
+             \"no scene\\n#10 bob left\", \"no thing\"\n"
         );
     }
 

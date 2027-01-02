@@ -193,7 +193,7 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
         Some("why") => Command::Why {
             replay: file("say which replay to ask")?,
             path: value_path
-                .ok_or_else(|| wrong("say which value to explain, such as hero.Health"))?,
+                .ok_or_else(|| wrong("say which value to explain, such as crate.Health"))?,
             tick: tick.ok_or_else(|| wrong("say at which tick, such as @120"))?,
             content,
             changes: changes.unwrap_or(CHANGES),

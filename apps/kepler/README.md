@@ -21,11 +21,11 @@ A block is a reusable part of a game: documents with playtests, and a `KB.md` th
 
 ```bash
 kepler block list --from https://github.com/jbltx/kepler
-kepler block add lava --from https://github.com/jbltx/kepler
-kepler block update lava
+kepler block add <name> --from https://github.com/jbltx/kepler
+kepler block update <name>
 ```
 
-This repository has two blocks, [fireball](../../blocks/fireball/KB.md) and [lava](../../blocks/lava/KB.md).
+The blocks of this repository are in [`blocks/`](../../blocks), each with its `KB.md`.
 
 An update keeps what you changed. If the new version changed the same lines, it changes nothing and lists the conflicts. `kepler block --help` has the rest, and the [decision](../../docs/decisions/0002-blocks.md) says what a block can't do.
 

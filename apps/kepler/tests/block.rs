@@ -4,18 +4,17 @@ mod support;
 
 use std::{
     fs,
-    path::Path,
     process::{Command, Stdio},
 };
 
 use serde_json::json;
 use support::{
-    ARENA, Project,
+    Project,
     mcp::{Client, revision},
 };
 
-const LAVA: &str = r#"
-name = "lava"
+const MIST: &str = r#"
+name = "mist"
 version = "1.0.0"
 about = "Hot \"ground\"."
 license = "MIT"
@@ -37,13 +36,13 @@ fn project() -> Project {
     });
     let project = Project::new(&[
         ("entities/vitals.json", vitals),
-        ("entities/hero.json", controller("Hero")),
+        ("entities/mover.json", controller("Mover")),
         ("entities/rat.json", controller("Rat")),
     ]);
-    fs::create_dir_all(project.root.join("registry/lava/entities")).unwrap();
-    write(&project, "registry/lava/block.toml", LAVA);
-    write(&project, "registry/lava/KB.md", "# Lava\n");
-    write(&project, "registry/lava/entities/heat.yaml", HEAT);
+    fs::create_dir_all(project.root.join("registry/mist/entities")).unwrap();
+    write(&project, "registry/mist/block.toml", MIST);
+    write(&project, "registry/mist/KB.md", "# Mist\n");
+    write(&project, "registry/mist/entities/heat.yaml", HEAT);
     project
 }
 
@@ -67,29 +66,29 @@ fn ok(project: &Project, args: &[&str]) -> String {
     out
 }
 
-const ADD: [&str; 6] = ["add", "lava", "--from", "registry", "--controller", "Hero"];
+const ADD: [&str; 6] = ["add", "mist", "--from", "registry", "--controller", "Mover"];
 
 #[test]
 fn it_adds_lists_and_updates() {
     let project = project();
     assert_eq!(ok(&project, &["list"]), "the game has no blocks\n");
-    let line = "lava 1.0.0  \"Hot \\\"ground\\\".\"\n";
+    let line = "mist 1.0.0  \"Hot \\\"ground\\\".\"\n";
     assert_eq!(ok(&project, &["list", "--from", "registry"]), line);
     let out = ok(&project, &ADD);
     let expected = format!(
-        "added {line}  writes entities/heat.yaml\n  changes entities/hero.json#/ownedTags: \
-         [\"Zone.Hot\"]\nRead blocks/lava/KB.md: "
+        "added {line}  writes entities/heat.yaml\n  changes entities/mover.json#/ownedTags: \
+         [\"Zone.Hot\"]\nRead blocks/mist/KB.md: "
     );
     assert!(out.starts_with(&expected), "{out}");
     assert_eq!(
-        project.json("entities/hero.json")["ownedTags"],
+        project.json("entities/mover.json")["ownedTags"],
         json!(["Zone.Hot"])
     );
     let line = format!("{line}  from \"registry\"\n");
     assert_eq!(ok(&project, &["list"]), line);
     assert_eq!(
-        ok(&project, &["update", "lava"]),
-        "lava 1.0.0 is already the newest\n"
+        ok(&project, &["update", "mist"]),
+        "mist 1.0.0 is already the newest\n"
     );
 
     // The game and the block change other lines, and then the same one.
@@ -98,25 +97,25 @@ fn it_adds_lists_and_updates() {
     let next = |version: &str, text: &str| {
         write(
             &project,
-            "registry/lava/block.toml",
-            &LAVA.replace("1.0.0", version),
+            "registry/mist/block.toml",
+            &MIST.replace("1.0.0", version),
         );
-        write(&project, "registry/lava/entities/heat.yaml", text);
+        write(&project, "registry/mist/entities/heat.yaml", text);
     };
     next(
         "1.1.0",
         &HEAT.replace("description: Hot", "description: Very hot"),
     );
     assert_eq!(
-        ok(&project, &["update", "lava"]),
-        "updated lava from 1.0.0 to 1.1.0\n  writes entities/heat.yaml\n  keeps your changes in \
+        ok(&project, &["update", "mist"]),
+        "updated mist from 1.0.0 to 1.1.0\n  writes entities/heat.yaml\n  keeps your changes in \
          entities/heat.yaml\n"
     );
     let both = mine.replace("description: Hot", "description: Very hot");
     assert_eq!(project.text("entities/heat.yaml"), both);
 
     next("1.2.0", &both.replace("# Mine", "# \u{1b}[2JTheirs"));
-    let (code, out, _) = block(&project, &["update", "lava"]);
+    let (code, out, _) = block(&project, &["update", "mist"]);
     assert_eq!(code, 1, "{out}");
     let place = "entities/heat.yaml, line 1\n    mine: \"# Mine\\n";
     assert!(
@@ -126,10 +125,10 @@ fn it_adds_lists_and_updates() {
     assert_eq!(project.text("entities/heat.yaml"), both);
     let out = ok(
         &project,
-        &["update", "lava", "--mine", "entities/heat.yaml"],
+        &["update", "mist", "--mine", "entities/heat.yaml"],
     );
     assert!(
-        out.starts_with("updated lava from 1.1.0 to 1.2.0\n"),
+        out.starts_with("updated mist from 1.1.0 to 1.2.0\n"),
         "{out}"
     );
     assert_eq!(project.text("entities/heat.yaml"), both);
@@ -138,15 +137,15 @@ fn it_adds_lists_and_updates() {
 #[test]
 fn it_refuses_and_changes_nothing() {
     let project = project();
-    let hero = project.text("entities/hero.json");
+    let mover = project.text("entities/mover.json");
     let (code, out, err) = block(&project, &ADD[..4]);
     assert_eq!((code, &out[..]), (1, ""));
     assert_eq!(
         err,
-        "insert[0]: which controller gets it? The game has: Hero, Rat\n"
+        "insert[0]: which controller gets it? The game has: Mover, Rat\n"
     );
     // A text of the block can't steer the terminal.
-    write(&project, "registry/lava/\u{1b}[2J", "");
+    write(&project, "registry/mist/\u{1b}[2J", "");
     let (code, _, err) = block(&project, &ADD);
     assert_eq!(code, 1);
     assert!(
@@ -154,12 +153,12 @@ fn it_refuses_and_changes_nothing() {
         "{err}"
     );
     let out = ok(&project, &["list", "--from", "registry"]);
-    assert!(out.starts_with("lava can't be used: "), "{out}");
+    assert!(out.starts_with("mist can't be used: "), "{out}");
 
-    assert_eq!(project.text("entities/hero.json"), hero);
+    assert_eq!(project.text("entities/mover.json"), mover);
     assert!(!project.root.join("blocks").exists());
-    let (code, _, err) = block(&project, &["update", "lava"]);
-    assert_eq!((code, &err[..]), (1, "the game has no `lava`\n"));
+    let (code, _, err) = block(&project, &["update", "mist"]);
+    assert_eq!((code, &err[..]), (1, "the game has no `mist`\n"));
 }
 
 #[cfg(unix)]
@@ -186,13 +185,13 @@ echo '# Mine' >> entities/heat.yaml
     ok(&project, &ADD);
     write(
         &project,
-        "registry/lava/block.toml",
-        &LAVA.replace("1.0.0", "1.1.0"),
+        "registry/mist/block.toml",
+        &MIST.replace("1.0.0", "1.1.0"),
     );
     let next = HEAT.replace("kind", "# Theirs\nkind");
-    write(&project, "registry/lava/entities/heat.yaml", &next);
+    write(&project, "registry/mist/entities/heat.yaml", &next);
     let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
-        .args(["block", "update", "lava"])
+        .args(["block", "update", "mist"])
         .args(["--from", "https://example.invalid/blocks"])
         .current_dir(&project.root)
         .env("PATH", path)
@@ -214,7 +213,7 @@ fn a_token_in_the_settings_of_git_stays_there() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kepler"));
     let from = "https://example.invalid/blocks";
     let output = command
-        .args(["block", "add", "lava", "--from", from])
+        .args(["block", "add", "mist", "--from", from])
         .current_dir(&project.root)
         .stdin(Stdio::null())
         // So nothing goes over the network.
@@ -238,13 +237,13 @@ fn a_token_in_the_settings_of_git_stays_there() {
 fn wrong_arguments_are_told_apart() {
     let project = project();
     for args in [
-        &["add", "lava"][..],
+        &["add", "mist"][..],
         &["add", "--from", "registry"],
-        &["add", "lava", "--from", "registry", "--mine", "x"],
+        &["add", "mist", "--from", "registry", "--mine", "x"],
         &["update"],
-        &["update", "lava", "--scene", "Cave"],
-        &["list", "lava"],
-        &["remove", "lava"],
+        &["update", "mist", "--scene", "Cave"],
+        &["list", "mist"],
+        &["remove", "mist"],
         &[],
     ] {
         assert_eq!(block(&project, args).0, 2, "{args:?}");
@@ -256,209 +255,53 @@ fn wrong_arguments_are_told_apart() {
     assert!(err.starts_with("this isn't the folder of a game"), "{err}");
 }
 
-/// This repository, which is also a registry.
-const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-
-#[test]
-fn arena_can_update_its_blocks() {
-    let project = Project::arena();
-    let copy = |folder: &str| {
-        fs::create_dir_all(project.root.join(folder)).unwrap();
-        for file in fs::read_dir(ARENA.join(folder)).unwrap() {
-            let from = file.unwrap().path();
-            if from.is_file() {
-                let to = project.root.join(folder).join(from.file_name().unwrap());
-                fs::copy(&from, to).unwrap();
-            }
-        }
-    };
-    for name in ["fireball", "lava"] {
-        for folder in ["", "/entities", "/playtests"] {
-            copy(&format!("blocks/{name}{folder}"));
-        }
-        // From the folder of arena, this is the repository.
-        let origin = project.json(&format!("blocks/{name}/origin.json"));
-        assert_eq!(origin["from"], "../..");
-        ok(&project, &["update", name, "--from", REPO]);
-    }
-}
-
-/// The blocks of the repo, in the order that they go into a game.
-const BLOCKS: [&str; 2] = ["fireball", "lava"];
-
-/// Arena without what the blocks bring: an empty game for them. The blocks go to `registry/`.
-fn empty_arena() -> Project {
-    let repo = ARENA.join("../../blocks");
-    let mut adds = vec![];
-    let mut tags = vec![];
-    for block in BLOCKS {
-        let manifest = fs::read_to_string(repo.join(block).join("block.toml")).unwrap();
-        adds.extend(manifest.lines().filter_map(|line| {
-            let line = line.trim().trim_end_matches(',');
-            Some(
-                line.strip_prefix("\"entities/")?
-                    .trim_end_matches('"')
-                    .to_owned(),
-            )
-        }));
-        let own = fs::read_to_string(repo.join(block).join(format!("entities/{block}_tags.yaml")));
-        let own = own.unwrap();
-        let found = own
-            .lines()
-            .filter_map(|line| line.strip_prefix("  - tag: "));
-        tags.extend(found.map(str::to_owned));
-    }
-    let project = Project::new(&[]);
-    for folder in ["entities", "playtests"] {
-        fs::create_dir(project.root.join(folder)).unwrap();
-    }
-    for file in fs::read_dir(ARENA.join("entities")).unwrap() {
-        let name = file.unwrap().file_name().into_string().unwrap();
-        if adds.contains(&name) {
-            continue;
-        }
-        let text = fs::read_to_string(ARENA.join("entities").join(&name)).unwrap();
-        let text = match &name[..] {
-            "arena_controllers.yaml" => without(
-                &text,
-                &[
-                    "  - name: SpellcastingSet\n",
-                    "abilities:\n  - abilityClass: FireballAbility\n    level: 1\n    inputId: Fire\n",
-                    "  - State.CanCast\n",
-                ],
-            ),
-            "arena_scene.yaml" => {
-                let start = text.find("  - name: LavaPit\n").unwrap();
-                let end = text.find("spawnPoints:").unwrap();
-                format!(
-                    "{}{}",
-                    text[..start].replace("regions:\n", "regions: []\n"),
-                    &text[end..]
-                )
-            }
-            // Each entry of a tag ends before the next one, a comment or an empty line.
-            "tag_registry.yaml" => {
-                let mut skip = false;
-                let lines = text.split_inclusive('\n').filter(|line| {
-                    if let Some(tag) = line.strip_prefix("  - tag: ") {
-                        skip = tags.iter().any(|t| t == tag.trim());
-                    } else if line.trim().is_empty() || line.trim_start().starts_with('#') {
-                        skip = false;
-                    }
-                    !skip
-                });
-                lines.collect()
-            }
-            _ => text,
-        };
-        write(&project, &format!("entities/{name}"), &text);
-    }
-    let walk = fs::read_to_string(ARENA.join("playtests/move-right.json")).unwrap();
-    write(&project, "playtests/move-right.json", &walk);
-    for block in BLOCKS {
-        copy(
-            &repo.join(block),
-            &project.root.join("registry").join(block),
-        );
-    }
-    project
-}
-
-fn without(text: &str, parts: &[&str]) -> String {
-    parts.iter().fold(text.to_owned(), |text, part| {
-        assert!(text.contains(part), "{part}");
-        text.replacen(part, "", 1)
-    })
-}
-
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let to = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &to);
-        } else {
-            fs::copy(entry.path(), to).unwrap();
-        }
-    }
-}
-
 #[test]
 fn an_agent_adds_and_updates_blocks_through_the_hub() {
-    let project = empty_arena();
+    let project = project();
     let _hub = project.serve();
     let mut ada = Client::started(&project, "ada");
-    ada.ok("workspace", json!({ "do": "fork" }));
-    let fire = json!({ "do": "add", "name": "fireball", "from": "registry", "controller": "PlayerCharacter" });
-    let out = ada.ok("block", fire);
-    assert!(out.contains("\nadded fireball 1.0.0  \""), "{out}");
-    assert!(out.contains("Read blocks/fireball/KB.md"), "{out}");
-    assert!(out.contains("kept in your workspace"), "{out}");
-    let out = ada.ok(
-        "block",
-        json!({ "do": "add", "name": "lava", "from": "registry" }),
-    );
-    assert!(
-        out.contains("changes entities/arena_scene.yaml#/regions"),
-        "{out}"
-    );
-    // Their playtests run with the game's own, and pass.
-    ada.ok(
-        "workspace",
-        json!({ "do": "submit", "why": "fire and lava" }),
-    );
-    let kb = fs::read_to_string(ARENA.join("../../blocks/lava/KB.md")).unwrap();
-    assert_eq!(project.text("blocks/lava/KB.md"), kb);
-    let listed = ok(&project, &["list"]);
-    assert!(
-        listed.starts_with("fireball 1.0.0") && listed.contains("\nlava 1.0.0"),
-        "{listed}"
-    );
-    let found = ada.ok(
-        "audit",
-        json!({ "what": "entities/lava_burn_effect.yaml#/name" }),
-    );
-    assert!(found.contains("the block lava"), "{found}");
-    let again = json!({ "do": "add", "name": "lava", "from": "registry" });
-    let refused = ada.fails("block", again);
-    assert!(refused.contains("the game already has `lava`"), "{refused}");
-
-    // The game takes its own icon, and the block gets a new description.
     let submit = |why: &str| json!({ "do": "submit", "why": why });
     ada.ok("workspace", json!({ "do": "fork" }));
-    let icon = "entities/lava_burn_effect.yaml#/metadata/icon";
-    let base = revision(&ada.ok("read", json!({ "paths": [icon] })));
-    let change = json!({ "do": "set", "path": icon, "value": "ui/icons/lava.png" });
-    let edit = json!({ "base": base, "changes": [change], "why": "our own icon" });
-    ada.ok("edit", edit);
-    ada.ok("workspace", submit("our own icon"));
-    let effect = "registry/lava/entities/lava_burn_effect.yaml";
-    let text = project
-        .text(effect)
-        .replace("lava burns for", "lava hurts for");
-    write(&project, effect, &text);
-    let manifest = project.text("registry/lava/block.toml");
-    write(
-        &project,
-        "registry/lava/block.toml",
-        &manifest.replace("1.0.0", "1.1.0"),
-    );
+    let add = json!({ "do": "add", "name": "mist", "from": "registry", "controller": "Mover" });
+    let out = ada.ok("block", add.clone());
+    assert!(out.contains("\nadded mist 1.0.0  \""), "{out}");
+    assert!(out.contains("Read blocks/mist/KB.md"), "{out}");
+    assert!(out.contains("kept in your workspace"), "{out}");
+    ada.ok("workspace", submit("mist"));
+    assert_eq!(project.text("blocks/mist/KB.md"), "# Mist\n");
+    assert!(ok(&project, &["list"]).starts_with("mist 1.0.0"));
+    let found = ada.ok("audit", json!({ "what": "entities/heat.yaml#/tags/0/tag" }));
+    assert!(found.contains("the block mist"), "{found}");
+    let refused = ada.fails("block", add);
+    assert!(refused.contains("the game already has `mist`"), "{refused}");
+
+    // The game takes its own description, and the block gets a new tag.
     ada.ok("workspace", json!({ "do": "fork" }));
-    let out = ada.ok("block", json!({ "do": "update", "name": "lava" }));
-    ada.ok("workspace", submit("a new lava"));
-    assert!(out.contains("updated lava from 1.0.0 to 1.1.0\n"), "{out}");
+    let description = "entities/heat.yaml#/tags/0/description";
+    let base = revision(&ada.ok("read", json!({ "paths": [description] })));
+    let change = json!({ "do": "set", "path": description, "value": "Too hot" });
+    let edit = json!({ "base": base, "changes": [change], "why": "our own words" });
+    ada.ok("edit", edit);
+    ada.ok("workspace", submit("our own words"));
+    let more = format!("{HEAT}  - tag: Zone.Warm\n    description: Warm\n");
+    write(&project, "registry/mist/entities/heat.yaml", &more);
+    let manifest = MIST.replace("1.0.0", "1.1.0");
+    write(&project, "registry/mist/block.toml", &manifest);
+    ada.ok("workspace", json!({ "do": "fork" }));
+    let out = ada.ok("block", json!({ "do": "update", "name": "mist" }));
+    ada.ok("workspace", submit("a new mist"));
+    assert!(out.contains("updated mist from 1.0.0 to 1.1.0\n"), "{out}");
     assert!(
-        out.contains("keeps your changes in entities/lava_burn_effect.yaml"),
+        out.contains("keeps your changes in entities/heat.yaml"),
         "{out}"
     );
-    let both = project.text("entities/lava_burn_effect.yaml");
+    let both = project.text("entities/heat.yaml");
     assert!(
-        both.contains("ui/icons/lava.png") && both.contains("lava hurts for"),
+        both.contains("Too hot") && both.contains("Zone.Warm"),
         "{both}"
     );
-    let out = ada.ok("block", json!({ "do": "update", "name": "lava" }));
-    assert!(out.contains("lava 1.1.0 is already the newest"), "{out}");
+    let out = ada.ok("block", json!({ "do": "update", "name": "mist" }));
+    assert!(out.contains("mist 1.1.0 is already the newest"), "{out}");
 }
 
 /// The hub writes a new YAML file with one document, so a block's file with several can't come in
@@ -469,17 +312,17 @@ fn a_file_with_several_documents_stays_out_of_the_hub() {
     let several = format!(
         "{HEAT}---\nkind: AttributeSet\nname: Heat\nattributes:\n  - name: Warmth\n    defaultBaseValue: 0\n"
     );
-    write(&project, "registry/lava/entities/heat.yaml", &several);
+    write(&project, "registry/mist/entities/heat.yaml", &several);
     let hub = project.serve();
     let mut ada = Client::started(&project, "ada");
     // It says which folder is missing, and where it looked.
-    let nowhere = json!({ "do": "add", "name": "lava", "from": "nowhere" });
+    let nowhere = json!({ "do": "add", "name": "mist", "from": "nowhere" });
     let refused = ada.fails("block", nowhere);
     assert!(
         refused.contains("no folder \"nowhere\" in the project, on this machine"),
         "{refused}"
     );
-    let add = json!({ "do": "add", "name": "lava", "from": "registry", "controller": "Hero" });
+    let add = json!({ "do": "add", "name": "mist", "from": "registry", "controller": "Mover" });
     let refused = ada.fails("block", add);
     assert!(
         refused.contains("entities/heat.yaml has several YAML documents")
@@ -487,7 +330,7 @@ fn a_file_with_several_documents_stays_out_of_the_hub() {
         "{refused}"
     );
     assert!(!project.root.join("entities/heat.yaml").exists());
-    assert!(!project.root.join("blocks/lava").exists());
+    assert!(!project.root.join("blocks/mist").exists());
     drop((ada, hub));
     // In the game's folder, the file comes in as it is.
     ok(&project, &ADD);

@@ -187,7 +187,7 @@ fn a_hub_listens_for_others_only_with_all_it_needs() {
     assert!(code == 1 && text.contains("runs already"), "{text}");
 }
 
-const LAVA: &str = "name = \"lava\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\n\
+const MIST: &str = "name = \"mist\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\n\
                     adds = [\"entities/heat.yaml\"]\n\n[[insert]]\ninto = \"controller\"\n\
                     list = \"ownedTags\"\nvalue = \"Zone.Hot\"\n";
 
@@ -197,19 +197,19 @@ fn game_with_registry() -> Project {
         "kind": "AttributeSet", "name": "Vitals",
         "attributes": [{ "name": "Health", "defaultBaseValue": 100 }],
     });
-    let hero = json!({ "kind": "GameplayController", "name": "Hero", "attributeSets": [{ "name": "Vitals" }] });
+    let mover = json!({ "kind": "GameplayController", "name": "Mover", "attributeSets": [{ "name": "Vitals" }] });
     let project = Project::new(&[
         ("entities/vitals.json", vitals),
-        ("entities/hero.json", hero),
+        ("entities/mover.json", mover),
     ]);
     let ada =
         json!({ "agent": "ada", "roles": ["author", "reviewer", "player"], "writes": ["**"] });
     project.write(".kepler/hub.json", &json!({ "members": [ada] }));
     let heat = "kind: TagRegistry\ntags:\n  - tag: Zone.Hot\n    description: Hot\n";
     for (file, text) in [
-        ("registry/lava/block.toml", LAVA),
-        ("registry/lava/KB.md", "# Lava\n"),
-        ("registry/lava/entities/heat.yaml", heat),
+        ("registry/mist/block.toml", MIST),
+        ("registry/mist/KB.md", "# Mist\n"),
+        ("registry/mist/entities/heat.yaml", heat),
     ] {
         let file = project.root.join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -222,20 +222,20 @@ fn game_with_registry() -> Project {
 fn a_remote_agent_adds_a_block_of_the_project_and_reads_the_log() {
     let there = There::with(game_with_registry());
     let mut ada = Client::run(there.command("mcp"));
-    ada.ok("start", json!({ "goal": "add lava" }));
+    ada.ok("start", json!({ "goal": "add mist" }));
     // Her machine has no registry. The hub's project has one.
-    let add = json!({ "do": "add", "name": "lava", "from": "registry", "controller": "Hero" });
+    let add = json!({ "do": "add", "name": "mist", "from": "registry", "controller": "Mover" });
     let out = ada.ok("block", add.clone());
-    assert!(out.contains("added lava 1.0.0"), "{out}");
-    assert_eq!(there.project.text("blocks/lava/KB.md"), "# Lava\n");
+    assert!(out.contains("added mist 1.0.0"), "{out}");
+    assert_eq!(there.project.text("blocks/mist/KB.md"), "# Mist\n");
     assert!(
         there
             .project
-            .text("entities/hero.json")
+            .text("entities/mover.json")
             .contains("Zone.Hot")
     );
 
-    let from = |from: &str| json!({ "do": "add", "name": "lava", "from": from });
+    let from = |from: &str| json!({ "do": "add", "name": "mist", "from": from });
     // The protocol refuses it, so it never reaches the hub.
     let refused = ada.fails("block", from(".kepler"));
     assert!(
@@ -257,8 +257,8 @@ fn a_remote_agent_adds_a_block_of_the_project_and_reads_the_log() {
             && retro.contains("block: badRequest: 2"),
         "{retro}"
     );
-    let audit = ada.ok("audit", json!({ "what": "entities/hero.json#/ownedTags" }));
-    assert!(audit.contains("the block lava"), "{audit}");
+    let audit = ada.ok("audit", json!({ "what": "entities/mover.json#/ownedTags" }));
+    assert!(audit.contains("the block mist"), "{audit}");
 
     // A reviewer reads the log, and adds no block.
     ada.ok("start", json!({ "goal": "review", "role": "reviewer" }));

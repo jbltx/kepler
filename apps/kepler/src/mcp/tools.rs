@@ -42,7 +42,7 @@ Then its claims are gone: call `start` again.
 
 A path is `effects/burn.json#/period`: a document, `#`, and a JSON pointer. It is the same for \
 YAML. A YAML file with several documents is an array of them: `a.yaml#/1/name`. In an array, an \
-element with a `name` can be named in place of its index: `playtests/lava.json#/steps/burnt`. \
+element with a `name` can be named in place of its index: `playtests/push.json#/steps/pushed`. \
 `fields` says what a kind of document holds, and `scenes` which scenes there are. A text file, such \
 as `README.md` or a block's `KB.md`, has no values inside: `read` gives it as one string, a long one \
 in parts, and `edit` with `setText` replaces it whole.
@@ -57,11 +57,11 @@ const MAX_WAIT: u32 = 25 * 60;
 
 const STEPS: &str = "\
 Run in order. Each has one of these: \
-`{\"set\": {\"Key.S\": 1}}` holds a key of the input mapping down until a later `set` gives 0. \
+`{\"set\": {\"Push\": 1}}` gives an input action of the project this value until a later `set`. \
 `{\"advance\": 1.6}` runs that many seconds, 60 ticks each, at most 600 in all. \
-`{\"expect\": \"player-1\", \"attributes\": {\"Health\": 95}, \"tags\": [\"State.Debuff.Burning\"], \
-\"without\": [\"State.Dead\"]}` checks the instance with that `instanceId`, now. \
-`{\"observe\": \"in lava\"}` puts the state into the answer under this label. \
+`{\"expect\": \"thing-1\", \"attributes\": {\"Speed\": 2}, \"tags\": [\"State.Still\"], \
+\"without\": [\"State.Gone\"]}` checks the instance with that `instanceId`, now. \
+`{\"observe\": \"pushed\"}` puts the state into the answer under this label. \
 A step can have a `name`, not a number. An edit can then say `steps/<name>`.";
 
 pub enum Tool {
@@ -91,9 +91,9 @@ pub enum Tool {
 
 /// The steps in short. A wrong step gets [`STEPS`].
 const STEPS_SHORT: &str = "\
-In order. Each is one of: `{\"set\": {\"Key.S\": 1}}` holds a mapped key until a `set` to 0. \
+In order. Each is one of: `{\"set\": {\"Push\": 1}}` gives an input action a value until a later `set`. \
 `{\"advance\": 1.6}` runs seconds, at most 600 in all. \
-`{\"expect\": \"player-1\", \"attributes\": {\"Health\": 95}, \"tags\": [], \"without\": []}` checks an instance now. \
+`{\"expect\": \"thing-1\", \"attributes\": {\"Speed\": 2}, \"tags\": [], \"without\": []}` checks an instance now. \
 `{\"observe\": \"label\"}` adds the state to the answer. A step may have a `name`.";
 
 pub fn list() -> Value {
@@ -192,7 +192,7 @@ pub fn list() -> Value {
             true,
             &["scene", "steps"],
             json!({
-                "scene": text("The scene's `name`, such as `Arena`."),
+                "scene": text("The scene's `name`, such as `Field`."),
                 "steps": { "type": "array", "items": { "type": "object" }, "description": STEPS_SHORT },
                 "seed": text("16 hex digits, for other randomness."),
             }),
@@ -305,7 +305,7 @@ pub fn list() -> Value {
         ),
         tool(
             "block",
-            "Adds a block such as `lava` as one edit, or updates it, keeping the game's changes. `controller` and `scene` pick where its entries go, `without` skips files, `mine` and `theirs` settle clashes.",
+            "Adds a block such as `mist` as one edit, or updates it, keeping the game's changes. `controller` and `scene` pick where its entries go, `without` skips files, `mine` and `theirs` settle clashes.",
             false,
             &["do", "name"],
             json!({
@@ -689,7 +689,7 @@ mod tests {
     fn a_script_is_read_or_the_wrong_step_is_named() {
         let steps = json!([{ "set": { "Key.S": 1.0 } }, { "advance": 1.6 }]);
         let seed = "00000000000000ff";
-        let read = playtest(&json!({ "scene": "Arena", "steps": steps, "seed": seed }));
+        let read = playtest(&json!({ "scene": "Field", "steps": steps, "seed": seed }));
         let Ok(Tool::Ask(Request::Playtest {
             scene,
             script,
@@ -700,11 +700,11 @@ mod tests {
         };
         assert_eq!(
             (&*scene, script.seed(), workspace),
-            ("Arena", Some(Seed(255)), None)
+            ("Field", Some(Seed(255)), None)
         );
         assert_eq!(serde_json::to_value(script.steps()).unwrap(), steps);
 
-        let why = |steps: Value| playtest(&json!({ "scene": "Arena", "steps": steps })).err();
+        let why = |steps: Value| playtest(&json!({ "scene": "Field", "steps": steps })).err();
         let wrong = why(json!([{ "advance": 1 }, { "advance": -1 }])).unwrap();
         assert!(wrong.starts_with("steps[1] isn't right. "), "{wrong}");
         // Then it isn't about a step.
@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn a_block_file_is_mine_or_theirs() {
-        let both = json!({ "do": "update", "name": "lava", "mine": ["a"], "theirs": ["a"] });
+        let both = json!({ "do": "update", "name": "mist", "mine": ["a"], "theirs": ["a"] });
         let why = refused("block", both);
         assert!(why.contains("twice"), "{why}");
     }

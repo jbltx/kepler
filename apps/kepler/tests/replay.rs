@@ -67,13 +67,13 @@ fn script(damage: f64, expect: f64) -> Value {
                 "name": "GE_Burn", "duration": {"seconds": 3.0}, "period": {"seconds": 0.5},
                 "modifiers": [{"attribute": "Health", "operation": "add", "value": -damage}]
             }],
-            "controllers": [{"name": "GC_Hero", "attributes": [{"name": "Health", "base": 100.0}]}],
-            "entities": [{"name": "hero", "controller": "GC_Hero"}]
+            "controllers": [{"name": "GC_Rover", "attributes": [{"name": "Health", "base": 100.0}]}],
+            "entities": [{"name": "rover", "controller": "GC_Rover"}]
         },
         "steps": [
-            {"set": {"apply": {"effect": "GE_Burn", "to": "hero"}}},
+            {"set": {"apply": {"effect": "GE_Burn", "to": "rover"}}},
             {"advance": 1200},
-            {"observe": "hero.Health", "expect": expect}
+            {"observe": "rover.Health", "expect": expect}
         ]
     })
 }
@@ -88,7 +88,7 @@ fn a_recorded_run_checks_out() {
     let replay = folder.path("burn.replay");
     assert_eq!(
         out,
-        format!("@1200 hero.Health = 70\nrecorded 1200 ticks in {replay}\n")
+        format!("@1200 rover.Health = 70\nrecorded 1200 ticks in {replay}\n")
     );
 
     let (code, out, err) = kepler(&["replay", "check", &replay, "--script", &burn]);
@@ -105,7 +105,7 @@ fn a_wrong_value_fails_and_still_records() {
     let out = folder.path("elsewhere.replay");
     let (code, stdout, _) = kepler(&["play", "--script", &burn, "--out", &out]);
     assert_eq!(code, 1);
-    assert!(stdout.starts_with("@1200 hero.Health = 70, expected 80\n"));
+    assert!(stdout.starts_with("@1200 rover.Health = 70, expected 80\n"));
     assert!(fs::metadata(&out).is_ok());
 }
 
@@ -386,8 +386,8 @@ fn a_branch_with_more_damage() {
             "b goes on from tick 40 of a",
             "first difference at tick 61",
             "different parts: ugas.controller",
-            "hero.Health: 90 in a, 75 in b",
-            "hero.Health.base: 90 in a, 75 in b",
+            "rover.Health: 90 in a, 75 in b",
+            "rover.Health.base: 90 in a, 75 in b",
         ]
     );
 
@@ -414,8 +414,8 @@ fn a_branch_with_more_damage() {
     assert_eq!(
         found["state"],
         json!({"parts": ["ugas.controller"], "values": [
-            {"entity": "hero", "name": "Health", "kind": "current", "a": 75.0, "b": 90.0},
-            {"entity": "hero", "name": "Health", "kind": "base", "a": 75.0, "b": 90.0},
+            {"entity": "rover", "name": "Health", "kind": "current", "a": 75.0, "b": 90.0},
+            {"entity": "rover", "name": "Health", "kind": "base", "a": 75.0, "b": 90.0},
         ]})
     );
     let (_, out, _) = kepler(&["replay", "diff", &branch, &replay]);
@@ -429,10 +429,10 @@ fn a_branch_with_other_steps() {
     let steps = folder.write(
         "steps.json",
         &json!([
-            {"set": {"apply": {"effect": "GE_Burn", "to": "hero"}}},
+            {"set": {"apply": {"effect": "GE_Burn", "to": "rover"}}},
             {"advance": 31},
-            {"observe": "hero.Health", "expect": 1},
-            {"observe": "hero.Health.base", "expect": 85}
+            {"observe": "rover.Health", "expect": 1},
+            {"observe": "rover.Health.base", "expect": 85}
         ]),
     );
     let out = folder.path("twice.replay");
@@ -444,7 +444,7 @@ fn a_branch_with_other_steps() {
     assert_eq!(
         text,
         format!(
-            "@71 hero.Health = 85, expected 1\n@71 hero.Health.base = 85\n\
+            "@71 rover.Health = 85, expected 1\n@71 rover.Health.base = 85\n\
              recorded ticks 40 to 71 in {out}, with the same content\n"
         )
     );
@@ -457,8 +457,8 @@ fn a_branch_with_other_steps() {
     assert_eq!(
         found["printed"],
         json!([
-            {"tick": 71, "path": "hero.Health", "value": 85.0, "expected": 1.0},
-            {"tick": 71, "path": "hero.Health.base", "value": 85.0},
+            {"tick": 71, "path": "rover.Health", "value": 85.0, "expected": 1.0},
+            {"tick": 71, "path": "rover.Health.base", "value": 85.0},
         ])
     );
 
@@ -469,9 +469,9 @@ fn a_branch_with_other_steps() {
         "b goes on from tick 40 of a\n\
          first difference at tick 40, the first one that both have\n\
          a has ticks 0 to 1200, b has ticks 40 to 71\n\
-         input in b: {\"apply\":{\"effect\":\"GE_Burn\",\"level\":null,\"to\":\"hero\"}}\n\
+         input in b: {\"apply\":{\"effect\":\"GE_Burn\",\"level\":null,\"to\":\"rover\"}}\n\
          different parts: ugas.clock, ugas.controller, ugas.events\n\
-         hero (active effects): GE_Burn until 3 s in a, GE_Burn until 3 s, GE_Burn until 3.6666666666666665 s in b\n"
+         rover (active effects): GE_Burn until 3 s in a, GE_Burn until 3 s, GE_Burn until 3.6666666666666665 s in b\n"
     );
 }
 
@@ -496,20 +496,20 @@ fn diff_tells_values_with_similar_names_apart() {
         script["steps"] = steps.clone();
         recorded(&folder, file, &script)
     };
-    let apply = |effect: &str| json!([{"set": {"apply": {"effect": effect, "to": "hero"}}}, {"advance": 1}]);
+    let apply = |effect: &str| json!([{"set": {"apply": {"effect": effect, "to": "rover"}}}, {"advance": 1}]);
     let (script, none) = run("none", &json!([{"advance": 1}]));
     for (file, effect, line, value) in [
         (
             "name",
             "GE_Name",
-            Some("hero.effects: 3 in a, 4 in b"),
-            json!({"entity": "hero", "name": "effects", "kind": "current", "a": 3.0, "b": 4.0}),
+            Some("rover.effects: 3 in a, 4 in b"),
+            json!({"entity": "rover", "name": "effects", "kind": "current", "a": 3.0, "b": 4.0}),
         ),
         (
             "base",
             "GE_Base",
-            Some("hero.\"Health.base\": 2 in a, 3 in b"),
-            json!({"entity": "hero", "name": "Health.base", "kind": "current", "a": 2.0, "b": 3.0}),
+            Some("rover.\"Health.base\": 2 in a, 3 in b"),
+            json!({"entity": "rover", "name": "Health.base", "kind": "current", "a": 2.0, "b": 3.0}),
         ),
         ("nothing", "nothing", None, Value::Null),
     ] {
@@ -517,15 +517,16 @@ fn diff_tells_values_with_similar_names_apart() {
         let args = ["replay", "diff", &none, &other, "--script", &script];
         let (code, out, _) = kepler(&args);
         assert_eq!(code, 1);
-        let effects = format!("hero (active effects): (nothing) in a, {effect} in b");
+        let effects = format!("rover (active effects): (nothing) in a, {effect} in b");
         let mut lines: Vec<&str> = line.into_iter().collect();
         lines.push(&effects);
         assert!(out.ends_with(&format!("\n{}\n", lines.join("\n"))), "{out}");
 
         let mut values = vec![value];
         values.retain(|value| !value.is_null());
-        values
-            .push(json!({"entity": "hero", "name": null, "kind": "effects", "a": "", "b": effect}));
+        values.push(
+            json!({"entity": "rover", "name": null, "kind": "effects", "a": "", "b": effect}),
+        );
         assert_eq!(answer(&args).1["state"]["values"], json!(values));
     }
 }
@@ -534,14 +535,14 @@ fn diff_tells_values_with_similar_names_apart() {
 fn a_branch_at_an_input_keeps_it() {
     let folder = Folder::new();
     let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
-    let again = json!([{"set": {"apply": {"effect": "GE_Burn", "to": "hero"}}}]);
+    let again = json!([{"set": {"apply": {"effect": "GE_Burn", "to": "rover"}}}]);
     let again = folder.write("again.json", &again);
     let branch = folder.path("burn@0.replay");
     let args = [
         "replay", "branch", &replay, "@0", "--script", &burn, "--steps", &again,
     ];
     assert_eq!(kepler(&args).0, 0);
-    let one = json!([{"apply": {"effect": "GE_Burn", "to": "hero", "level": null}}]);
+    let one = json!([{"apply": {"effect": "GE_Burn", "to": "rover", "level": null}}]);
     let (_, found) = answer(&["replay", "diff", &replay, &branch]);
     assert_eq!(found["inputs"], json!({"a": [], "b": one}));
     assert_eq!(found["state"], Value::Null);
@@ -583,7 +584,7 @@ fn a_branch_that_cannot_run_writes_nothing() {
     let mut without = script(5.0, 70.0);
     without["scene"]["effects"] = json!([]);
     let without = folder.write("without.json", &without);
-    let steps = folder.write("steps.json", &json!([{"observe": "hero.Mana"}]));
+    let steps = folder.write("steps.json", &json!([{"observe": "rover.Power"}]));
     let typo = folder.write("typo.json", &json!([{"advnace": 1}]));
     let branch = |tick: &str, option: &str, file: &str| {
         kepler(&[
@@ -596,7 +597,7 @@ fn a_branch_that_cannot_run_writes_nothing() {
             "--scene",
             &healthy,
             2,
-            "a run that goes on can't change the attributes of `GC_Hero` or their base values",
+            "a run that goes on can't change the attributes of `GC_Rover` or their base values",
         ),
         (
             "@40",
@@ -610,7 +611,7 @@ fn a_branch_that_cannot_run_writes_nothing() {
             "--steps",
             &steps,
             2,
-            "step 1: `hero.Mana` is no value",
+            "step 1: `rover.Power` is no value",
         ),
         (
             "@40",
@@ -773,9 +774,9 @@ fn check_answers_in_json() {
     );
 }
 
-/// The goblin casts at tick 12, and again too early. The hero is shielded from tick 60 on.
-fn duel() -> Value {
-    let cast = json!({"set": {"cast": {"ability": "GA_Fireball", "by": "goblin", "at": "hero"}}});
+/// The drone casts at tick 12, and again too early. The rover is shielded from tick 60 on.
+fn contest() -> Value {
+    let cast = json!({"set": {"cast": {"ability": "GA_Spark", "by": "drone", "at": "rover"}}});
     json!({
         "seed": 7,
         "scene": {
@@ -783,30 +784,30 @@ fn duel() -> Value {
                 {"name": "GE_Damage", "modifiers": [
                     {"attribute": "Health", "operation": "add", "value": -25}]},
                 {"name": "GE_Cost", "modifiers": [
-                    {"attribute": "Mana", "operation": "add", "value": -10}]},
+                    {"attribute": "Power", "operation": "add", "value": -10}]},
                 {"name": "GE_Cooldown", "duration": {"seconds": 1},
-                 "granted_tags": ["Cooldown.Fireball"]},
+                 "granted_tags": ["Cooldown.Spark"]},
                 {"name": "GE_Shield", "duration": "infinite", "modifiers": [
                     {"attribute": "Health", "operation": "multiply", "value": 1.5, "channel": "Buff"},
                     {"attribute": "Health", "operation": "add", "value": 20}]},
                 {"name": "GE_Vast", "duration": "infinite", "modifiers": [
-                    {"attribute": "Mana", "operation": "add", "value": 1e308},
-                    {"attribute": "Mana", "operation": "multiply", "value": 10}]}
+                    {"attribute": "Power", "operation": "add", "value": 1e308},
+                    {"attribute": "Power", "operation": "multiply", "value": 10}]}
             ],
-            "abilities": [{"name": "GA_Fireball", "cost": "GE_Cost", "cooldown": "GE_Cooldown",
+            "abilities": [{"name": "GA_Spark", "cost": "GE_Cost", "cooldown": "GE_Cooldown",
                            "tasks": [{"wait": 0.5}, {"apply_to_target": "GE_Damage"}]}],
-            "controllers": [{"name": "GC_Unit", "abilities": ["GA_Fireball"], "attributes": [
+            "controllers": [{"name": "GC_Unit", "abilities": ["GA_Spark"], "attributes": [
                 {"name": "Health", "base": 100, "min": 0, "max": 120},
-                {"name": "Mana", "base": 5, "min": 0}]},
-                {"name": "GC_Goblin", "abilities": ["GA_Fireball"], "attributes": [
-                {"name": "Mana", "base": 25, "min": 0}]}],
-            "entities": [{"name": "hero", "controller": "GC_Unit"},
-                         {"name": "goblin", "controller": "GC_Goblin"}]
+                {"name": "Power", "base": 5, "min": 0}]},
+                {"name": "GC_Drone", "abilities": ["GA_Spark"], "attributes": [
+                {"name": "Power", "base": 25, "min": 0}]}],
+            "entities": [{"name": "rover", "controller": "GC_Unit"},
+                         {"name": "drone", "controller": "GC_Drone"}]
         },
         "steps": [
             {"advance": 12}, cast, {"advance": 38}, cast, {"advance": 10},
-            {"set": {"apply": {"effect": "GE_Shield", "to": "hero", "level": 2}}},
-            {"set": {"apply": {"effect": "GE_Vast", "to": "hero"}}},
+            {"set": {"apply": {"effect": "GE_Shield", "to": "rover", "level": 2}}},
+            {"set": {"apply": {"effect": "GE_Vast", "to": "rover"}}},
             {"advance": 20}
         ]
     })
@@ -815,18 +816,18 @@ fn duel() -> Value {
 #[test]
 fn why_names_the_input_behind_a_value() {
     let folder = Folder::new();
-    let script = folder.write("duel.json", &duel());
+    let script = folder.write("contest.json", &contest());
     let (code, out, err) = kepler(&["play", "--script", &script]);
     assert_eq!((code, err.as_str()), (0, ""));
     let refused = "@50 step 4: UGAS refused it: the ability is on cooldown\n";
     assert!(out.starts_with(refused), "{out}");
-    let replay = folder.path("duel.replay");
+    let replay = folder.path("contest.replay");
 
     let ask = [
         "replay",
         "why",
         &replay,
-        "hero.Health",
+        "rover.Health",
         "@60",
         "--script",
         &script,
@@ -835,9 +836,9 @@ fn why_names_the_input_behind_a_value() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(
         out,
-        "hero.Health is 120 at tick 60\n\
+        "rover.Health is 120 at tick 60\n\
          base value 75, from 100 at tick 0:\n  \
-         tick 43: -25 from GE_Damage, applied by GA_Fireball of goblin, cast at tick 12 by an \
+         tick 43: -25 from GE_Damage, applied by GA_Spark of drone, cast at tick 12 by an \
          input -> 75\n\
          active modifiers, in the order they count:\n  \
          +20 from GE_Shield level 2, applied at tick 60 by an input -> 95\n  \
@@ -851,12 +852,12 @@ fn why_names_the_input_behind_a_value() {
         "effect": "GE_Shield", "level": 2, "tick": 60, "after": null, "cast": null,
         "cause": "input", "source": null,
         "input": {"tick": 60,
-                  "input": {"apply": {"effect": "GE_Shield", "to": "hero", "level": 2}}}
+                  "input": {"apply": {"effect": "GE_Shield", "to": "rover", "level": 2}}}
     });
     assert_eq!(
         answer,
         json!({
-            "entity": "hero", "attribute": "Health", "tick": 60, "value": 120.0,
+            "entity": "rover", "attribute": "Health", "tick": 60, "value": 120.0,
             "base": {
                 "since": 0, "start": 100.0, "earlier": 0, "idle": 0, "value": 75.0,
                 "changes": [{
@@ -864,10 +865,10 @@ fn why_names_the_input_behind_a_value() {
                     "parts": [{"operation": "add", "value": -25.0}],
                     "by": {
                         "effect": "GE_Damage", "level": 1, "tick": 43, "after": null,
-                        "cast": {"ability": "GA_Fireball", "owner": "goblin", "tick": 12},
+                        "cast": {"ability": "GA_Spark", "owner": "drone", "tick": 12},
                         "cause": "input", "source": null,
                         "input": {"tick": 12, "input": {"cast": {
-                            "ability": "GA_Fireball", "by": "goblin", "at": "hero"}}}
+                            "ability": "GA_Spark", "by": "drone", "at": "rover"}}}
                     }
                 }]
             },
@@ -886,15 +887,15 @@ fn why_names_the_input_behind_a_value() {
 #[test]
 fn why_counts_what_it_leaves_out_and_survives_an_infinity() {
     let folder = Folder::new();
-    let (script, replay) = recorded(&folder, "duel", &duel());
+    let (script, replay) = recorded(&folder, "contest", &contest());
     let ask = |more: &[&str]| {
         let ask = ["replay", "why", &replay, "--script", &script];
         answer(&[&ask[..], more].concat()).1
     };
-    let short = ask(&["goblin.Mana", "@60", "--changes", "0"]);
+    let short = ask(&["drone.Power", "@60", "--changes", "0"]);
     assert_eq!(short["base"]["earlier"], 1);
     assert_eq!(short["base"]["changes"], json!([]));
-    let vast = ask(&["hero.Mana", "@60"]);
+    let vast = ask(&["rover.Power", "@60"]);
     assert_eq!(vast["value"], "inf");
     assert_eq!(vast["modifiers"][1]["to"], "inf");
 }
@@ -902,17 +903,17 @@ fn why_counts_what_it_leaves_out_and_survives_an_infinity() {
 #[test]
 fn why_on_a_branch_says_where_it_begins() {
     let folder = Folder::new();
-    let (script, replay) = recorded(&folder, "duel", &duel());
+    let (script, replay) = recorded(&folder, "contest", &contest());
     let args = [
         "replay", "branch", &replay, "@20", "--script", &script, "--scene", &script,
     ];
     assert_eq!(kepler(&args).0, 0);
-    let branch = folder.path("duel@20.replay");
+    let branch = folder.path("contest@20.replay");
     let ask = [
         "replay",
         "why",
         &branch,
-        "hero.Health",
+        "rover.Health",
         "@50",
         "--script",
         &script,
@@ -939,7 +940,7 @@ fn why_on_a_branch_says_where_it_begins() {
 #[test]
 fn why_refuses_what_it_cannot_answer() {
     let folder = Folder::new();
-    let (script, replay) = recorded(&folder, "duel", &duel());
+    let (script, replay) = recorded(&folder, "contest", &contest());
     let replay = replay.as_str();
     let ask = |args: &[&str]| {
         let (code, out, err) = kepler(&[&["replay", "why"], args].concat());
@@ -950,23 +951,26 @@ fn why_refuses_what_it_cannot_answer() {
     let with = |args: &[&str]| ask(&[args, &script_args[..]].concat());
     for (args, why) in [
         (&[][..], "say which replay to ask"),
-        (&[replay], "say which value to explain, such as hero.Health"),
-        (&[replay, "hero.Health"], "say at which tick, such as @120"),
         (
-            &[replay, "hero.Health", "60"],
+            &[replay],
+            "say which value to explain, such as crate.Health",
+        ),
+        (&[replay, "rover.Health"], "say at which tick, such as @120"),
+        (
+            &[replay, "rover.Health", "60"],
             "`60` is no tick: write it as @120",
         ),
         (&[replay, "ada.Health", "@60"], "no entity is named `ada`"),
         (
-            &[replay, "hero.Health", "@81"],
+            &[replay, "rover.Health", "@81"],
             "the run has no tick 81: it goes from tick 0 to 80",
         ),
     ] {
         assert_eq!(with(args), (2, why.to_owned()), "{args:?}");
     }
-    let (code, _) = with(&[replay, "hero.Health", "@60", "--changes", "few"]);
+    let (code, _) = with(&[replay, "rover.Health", "@60", "--changes", "few"]);
     assert_eq!(code, 2);
-    let (code, why) = ask(&[replay, "hero.Health", "@60"]);
+    let (code, why) = ask(&[replay, "rover.Health", "@60"]);
     assert_eq!(code, 2);
     assert_eq!(why, "say which script has the scene, with --script");
     // Only `why` counts changes.
@@ -981,10 +985,10 @@ fn why_refuses_what_it_cannot_answer() {
     ];
     assert_eq!(kepler(&check).0, 2);
 
-    let mut other = duel();
+    let mut other = contest();
     other["scene"]["effects"][0]["modifiers"][0]["value"] = json!(-20);
     let other = folder.write("other.json", &other);
-    let (code, why) = ask(&[replay, "hero.Health", "@60", "--script", &other]);
+    let (code, why) = ask(&[replay, "rover.Health", "@60", "--script", &other]);
     assert_eq!(code, 1);
     assert!(
         why.contains("the replay was recorded with content"),
