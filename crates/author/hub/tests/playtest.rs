@@ -5,12 +5,15 @@ mod support;
 
 use std::{
     collections::BTreeMap,
-    env,
-    io::{self, Write},
+    env, fs,
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
     process::{self, Command},
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering::SeqCst},
+        mpsc::channel,
     },
     thread,
     time::{Duration, Instant},
@@ -31,6 +34,8 @@ use serde_json::{Value, json};
 use support::{LOG, Project, edit, open, pattern, set, text};
 
 const PLAYER: &str = "KEPLER_TEST_PLAYER";
+/// The file that names the port of a gate, where a slow game waits at its first tick.
+const GATE: &str = "KEPLER_TEST_GATE";
 const RULES: &str = "game/rules.json";
 
 /// Not a test. The hub starts this program with only this one, and a variable that says why.
@@ -71,6 +76,8 @@ struct Walker {
     trouble: String,
     loads: u32,
     health: f64,
+    /// Before its first tick.
+    is_new: bool,
 }
 
 impl Load for Loader {
@@ -127,6 +134,7 @@ impl World for Rules {
             trouble: self.trouble.clone(),
             loads: self.loads,
             health: self.health + seed.0 as f64,
+            is_new: true,
         }
     }
 }
@@ -140,6 +148,9 @@ impl Game for Walker {
         match &*self.trouble {
             "crash" => process::abort(),
             "slow" => {
+                if std::mem::take(&mut self.is_new) {
+                    wait_at_the_gate();
+                }
                 thread::sleep(Duration::from_millis(20));
                 self.health -= self.damage;
             }
@@ -172,6 +183,26 @@ impl Game for Walker {
     }
 }
 
+/// Waits until the test opens the gate, if one is there. A test knows then that the game plays,
+/// and that it goes on only once the test lets it.
+fn wait_at_the_gate() {
+    let Some(file) = env::var_os(GATE) else {
+        return;
+    };
+    let Ok(port) = fs::read_to_string(file) else {
+        return;
+    };
+    // The test is done with its gate, so nobody waits for this game.
+    let Ok(mut gate) = TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())) else {
+        return;
+    };
+    let _ = gate.read_to_end(&mut Vec::new());
+}
+
+fn gate_file(root: &Path) -> PathBuf {
+    root.with_extension("gate")
+}
+
 /// The longest a playtest may take, for tests that are not about that limit. A busy machine
 /// never reaches it.
 const LONG: Duration = Duration::from_secs(120);
@@ -196,6 +227,7 @@ fn hub(rules: &Value, kind: &'static str, longest: Duration) -> (Project, Arc<At
     ]);
     let starts = Arc::new(AtomicU32::new(0));
     let started = Arc::clone(&starts);
+    let gate = gate_file(&project.root);
     let program = move || {
         let is_first = starts.fetch_add(1, SeqCst) < 2;
         if is_first && kind == "closed" {
@@ -207,7 +239,8 @@ fn hub(rules: &Value, kind: &'static str, longest: Duration) -> (Project, Arc<At
         let mut command = Command::new(env::current_exe()?);
         command
             .args(["player", "--exact", "--nocapture"])
-            .env(PLAYER, if is_first { kind } else { "good" });
+            .env(PLAYER, if is_first { kind } else { "good" })
+            .env(GATE, &gate);
         Ok(command)
     };
     let playtests = Playtests {
@@ -951,17 +984,39 @@ fn a_submit_reuses_what_ran_already() {
     assert_eq!(ada.played(), [("playtests/a.json".into(), None, true)]);
 }
 
-/// Waits until a submit plays. The game is slow enough to do something meanwhile.
+/// Does `then` while a submit plays. The game waits at a gate until `then` is done, so only `then`
+/// can end the submit before. `then` must not wait for the submit: if it does, the gate opens after a while
+/// and the test fails.
 fn while_ada_submits(
+    project: &Project,
     ada: &mut Agent,
     mine: &WorkspaceId,
     then: impl FnOnce(),
 ) -> Result<Reply, Refusal> {
+    // Far below `LONG`, so that the hub doesn't stop the game first.
+    const PATIENCE: Duration = Duration::from_secs(60);
+    let gate = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let file = gate_file(&project.root);
+    fs::write(&file, gate.local_addr().unwrap().port().to_string()).unwrap();
+    let (arrives, arrived) = channel();
+    // Not in the scope: a game that never comes fails the test, and this thread stays behind.
+    thread::spawn(move || drop(arrives.send(gate.accept())));
     thread::scope(|scope| {
         let submit = scope.spawn(|| ada.submit(mine));
-        thread::sleep(Duration::from_millis(500));
+        let arrived = arrived.recv_timeout(PATIENCE);
+        let (game, _) = arrived.expect("the submit never plays").unwrap();
+        // The games after this one don't wait.
+        fs::remove_file(&file).unwrap();
+        let (done, is_done) = channel();
+        let opens = scope.spawn(move || {
+            let waited = is_done.recv_timeout(PATIENCE).is_err();
+            drop(game);
+            waited
+        });
         assert!(!submit.is_finished());
         then();
+        done.send(()).unwrap();
+        assert!(!opens.join().unwrap(), "it waited for the submit");
         submit.join().unwrap()
     })
 }
@@ -974,10 +1029,8 @@ fn others_go_on_while_a_submit_plays() {
     // Somebody merges what is no part of the game. Nothing plays again.
     ada.change(Revision(0), "docs/a.json", json!(1), None);
     let mine = ada.fork_with(1.0);
-    let result = while_ada_submits(&mut ada, &mine, || {
-        let before = Instant::now();
+    let result = while_ada_submits(&project, &mut ada, &mine, || {
         bob.change(Revision(1), "docs/b.json", json!(1), None);
-        assert!(before.elapsed() < Duration::from_millis(300));
     });
     assert!(applied(&result), "{result:?}");
     assert_eq!(ada.played().len(), 1);
@@ -985,7 +1038,7 @@ fn others_go_on_while_a_submit_plays() {
     // The game changes in another place, so what ran says nothing about the result.
     let mine = ada.fork();
     ada.change(Revision(3), "game/ada.json", json!(1), Some(&mine));
-    let result = while_ada_submits(&mut ada, &mine, || {
+    let result = while_ada_submits(&project, &mut ada, &mine, || {
         project.write("game/other.json", "1");
     });
     assert!(applied(&result), "{result:?}");
@@ -995,7 +1048,7 @@ fn others_go_on_while_a_submit_plays() {
     let mine = ada.fork();
     // A file that the hub never saw before makes no revision.
     ada.change(Revision(4), "game/ada.json", json!(2), Some(&mine));
-    let result = while_ada_submits(&mut ada, &mine, || {
+    let result = while_ada_submits(&project, &mut ada, &mine, || {
         project.write("game/ada.json", "7");
     });
     let Ok(Reply::Edited {
@@ -1179,7 +1232,7 @@ fn a_submit_needs_its_own_workspace_and_its_session() {
 
     // The second one doesn't merge twice, and the first one goes on.
     let mut other = ada.again(&project);
-    let result = while_ada_submits(&mut ada, &mine, || {
+    let result = while_ada_submits(&project, &mut ada, &mine, || {
         let refusal = other.submit(&mine).unwrap_err();
         assert!(
             refusal.message.contains("already on its way"),
@@ -1191,7 +1244,7 @@ fn a_submit_needs_its_own_workspace_and_its_session() {
     // Nobody is there any more to hear of a merge, so there is none.
     let mine = ada.fork();
     ada.change(Revision(1), "game/new.json", json!(1), Some(&mine));
-    let result = while_ada_submits(&mut ada, &mine, || {
+    let result = while_ada_submits(&project, &mut ada, &mine, || {
         assert!(other.ask(Request::Close {}).is_ok());
     });
     assert_eq!(result.unwrap_err().code, Code::NoSession);
