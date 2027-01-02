@@ -32,6 +32,8 @@
 //!   `WhileHeld` one is on. An action is on while its value isn't 0.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
 //!   an input. A server's `Rules` is a closure over it.
+//! - [`Runtime::seat_entity`] says which entity a seat controls, for its camera and screens: the
+//!   one of its role's entities at its place among the holders of the role.
 //! - An [`Input`] is actions or a seat, so that the replay of a server's run records the seats it
 //!   gave. [`Runtime::apply`] takes either.
 //! - [`Runtime::session`] says how many times the world started again, and the outcome that the
@@ -612,6 +614,27 @@ impl Runtime {
     #[must_use]
     pub fn placements(&self) -> &[Entity] {
         &self.placements
+    }
+
+    /// The entity of `player`'s seat, for a camera and a screen of that person: of the entities
+    /// that the player's role `controls`, the one at the player's place among those who hold the
+    /// role, by their numbers. The first if more hold it than it controls. Reads the world only, so
+    /// who watches changes no state. `None` for a player without a role, or in a world where input
+    /// doesn't go by role.
+    #[must_use]
+    pub fn seat_entity(&self, player: u32) -> Option<Entity> {
+        if !self.by_role {
+            return None;
+        }
+        let seated = self.world.resource::<Seated>();
+        let index = usize::try_from(player).ok()?;
+        let role = seated.0.get(index)?.as_ref()?;
+        let place = seated.0[..index]
+            .iter()
+            .filter(|other| other.as_ref() == Some(role))
+            .count();
+        let entities = self.roles.get(role)?;
+        entities.get(place).or(entities.first()).copied()
     }
 
     fn check(&self, actions: &BTreeMap<String, f64>) -> Result<(), Error> {

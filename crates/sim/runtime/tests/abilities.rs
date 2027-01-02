@@ -241,6 +241,38 @@ fn input_goes_to_the_entities_of_the_role_a_player_holds() {
     assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
 }
 
+/// Two seats of a role that controls two entities each have their own: the first holder the first
+/// entity, the next the second, whoever sits between them. A third holder gets the first.
+#[test]
+fn each_seat_of_a_role_has_its_own_entity() {
+    let mut project = by_role();
+    project.roles[0].seats = None;
+    project.roles[0].controls = vec!["Bound".into()];
+    let mut runtime = native(&project);
+    let (mine, free) = (runtime.entity("mine"), runtime.entity("free"));
+    assert_eq!(runtime.seat_entity(0), None, "no role yet");
+    assert!(runtime.seat(0, Some("pilot")));
+    assert!(runtime.seat(1, Some("watcher")));
+    assert!(runtime.seat(2, Some("pilot")));
+    assert!(runtime.seat(3, Some("pilot")));
+    assert_eq!(runtime.seat_entity(0), mine);
+    assert_eq!(runtime.seat_entity(1), None, "its role controls nothing");
+    assert_eq!(runtime.seat_entity(2), free);
+    assert_eq!(runtime.seat_entity(3), mine);
+    assert_eq!(runtime.seat_entity(kepler_runtime::MAX_PLAYERS), None);
+    // A person who changes seats changes the entity.
+    assert!(runtime.seat(2, Some("watcher")));
+    assert_eq!(runtime.seat_entity(3), free);
+}
+
+/// Where input goes by `playerIndex`, no seat has an entity of its role.
+#[test]
+fn no_seat_entity_without_roles_that_control() {
+    let mut runtime = native(&project());
+    assert!(runtime.seat(0, None));
+    assert_eq!(runtime.seat_entity(0), None);
+}
+
 /// A runtime whose inputs are seats as well as actions, as the run of a server records them.
 struct Served(Runtime);
 
