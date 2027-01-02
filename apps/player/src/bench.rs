@@ -110,7 +110,9 @@ impl Bench {
         Ok(())
     }
 
-    pub fn draw(&mut self, gpu: &Gpu) {
+    /// # Errors
+    /// If the graphics card can't hold all of the frame, whose time would then say nothing.
+    pub fn draw(&mut self, gpu: &Gpu) -> Result {
         let p = &self.picture;
         self.renderer.draw_with_figures(
             gpu,
@@ -120,6 +122,7 @@ impl Bench {
             &[],
             &p.figures,
         );
+        Ok(self.renderer.complete()?)
     }
 }
 
@@ -219,7 +222,7 @@ mod tests {
         let mut bench = Bench::played(&gpu, show, drive).unwrap();
         for case in cases_of(&look()).unwrap() {
             bench.set(&gpu, &case).unwrap();
-            bench.draw(&gpu);
+            bench.draw(&gpu).unwrap();
         }
     }
 }

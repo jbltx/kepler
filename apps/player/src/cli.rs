@@ -398,19 +398,19 @@ fn measure(gpu: &Gpu, cases: &[bench::Case], mut drawn: bench::Bench) -> Result 
     // A graphics card that rested runs slower at first.
     let warm = Instant::now();
     while warm.elapsed().as_secs_f64() < bench::WARM_UP {
-        drawn.draw(gpu);
+        drawn.draw(gpu)?;
         gpu.wait()?;
     }
     for _ in 0..bench::TRIES {
         for (case, best) in cases.iter().zip(&mut times) {
             drawn.set(gpu, case)?;
             for _ in 0..5 {
-                drawn.draw(gpu);
+                drawn.draw(gpu)?;
             }
             gpu.wait()?;
             let start = Instant::now();
             for _ in 0..bench::FRAMES {
-                drawn.draw(gpu);
+                drawn.draw(gpu)?;
             }
             gpu.wait()?;
             let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(bench::FRAMES);

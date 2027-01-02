@@ -436,7 +436,10 @@ impl Open {
                 )
             };
             let (tick, hash) = (player.ticks(), player.hash()?);
-            let status = format!("{} | tick {tick} | {hash:016x} | {time}", player.status());
+            let mut status = format!("{} | tick {tick} | {hash:016x} | {time}", player.status());
+            if let Err(e) = self.renderer.complete() {
+                status += &format!(" | {e}");
+            }
             #[cfg(target_arch = "wasm32")]
             crate::web::status(&status);
             #[cfg(not(target_arch = "wasm32"))]

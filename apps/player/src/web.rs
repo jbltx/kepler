@@ -321,19 +321,19 @@ async fn measure(files: ProjectFiles) -> Result<(String, bool)> {
     let mut times = vec![f64::MAX; cases.len()];
     let warm = Instant::now();
     while warm.elapsed().as_secs_f64() < bench::WARM_UP {
-        drawn.draw(&gpu);
+        drawn.draw(&gpu)?;
         done(&gpu).await;
     }
     for _ in 0..bench::TRIES {
         for (case, best) in cases.iter().zip(&mut times) {
             drawn.set(&gpu, case)?;
             for _ in 0..5 {
-                drawn.draw(&gpu);
+                drawn.draw(&gpu)?;
             }
             done(&gpu).await;
             let start = Instant::now();
             for _ in 0..bench::FRAMES {
-                drawn.draw(&gpu);
+                drawn.draw(&gpu)?;
             }
             done(&gpu).await;
             let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(bench::FRAMES);

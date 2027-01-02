@@ -77,6 +77,7 @@ pub fn play<S: Show>(
             &[],
             &picture.figures,
         );
+        renderer.complete()?;
         let world = hud::World {
             tags: &picture.tags,
             view: &controls.view(),
