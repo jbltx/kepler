@@ -1,11 +1,11 @@
-# Example: Energy Cost Effect
-# Demonstrates an ability cost as an instant effect (§8.5): the Bolt's Cost
+# Charge cost
+# An ability's cost as an instant effect (§8.5): what a flush costs
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_effect.json
-name: EnergyCostEffect_25
+name: ChargeCostEffect_25
 durationPolicy: Instant
 modifiers:
-  - attribute: Energy
+  - attribute: Charge
     operation: Add
     magnitude:
       type: ScalableFloat

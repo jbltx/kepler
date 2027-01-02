@@ -1,5 +1,5 @@
-# Example: Stick Deadzone Modifier
-# Demonstrates a user-configurable radial dead zone for gamepad analog sticks
+# Stick dead zone
+# A user-configurable radial dead zone for gamepad analog sticks
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_modifier.json
 name: StickDeadzone

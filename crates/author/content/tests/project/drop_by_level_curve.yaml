@@ -1,0 +1,14 @@
+# Curve
+# The drop of PressureDropEffect at each level (§9.4.2). The effect multiplies it by -1, so the
+# curve reads as the drop: 25 at level 1, 60 at level 5, 42.5 at level 3 (halfway between the two
+# points around it) and 90 from level 10 up.
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/curve.json
+name: DropByLevel
+points:
+  - { in: 1, out: 25 }
+  - { in: 5, out: 60 }
+  - { in: 10, out: 90 }
+metadata:
+  displayName: Drop by level
+  description: How much pressure a flush takes at each ability level

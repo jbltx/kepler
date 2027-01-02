@@ -1,0 +1,29 @@
+# Console action set
+# Activation by tags, with input buffering
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action_set.json
+name: Console
+actions:
+  - Move
+  - Look
+  - Flush
+  - Focus
+  - Refill
+  - Lift
+  - Boost
+  - Interact
+  - CycleTool
+priority: 0
+activationTags:
+  requiredTags:
+    - State.On
+  blockedTags:
+    - State.Docked
+    - State.Remote
+inputBuffer:
+  enabled: true
+  bufferWindow: 0.12
+  maxBufferSize: 2
+metadata:
+  displayName: Console
+  description: The controls of a pump's console

@@ -1,0 +1,16 @@
+# Ratings
+# A small set of ratings that the controllers share.
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/attribute_set.json
+name: RatingSet
+attributes:
+  - name: Throughput
+    defaultBaseValue: 10.0
+    category: Statistic
+  - name: Casing
+    defaultBaseValue: 0.0
+    category: Statistic
+    min: 0.0
+metadata:
+  displayName: Ratings
+  description: What a machine moves and what it withstands

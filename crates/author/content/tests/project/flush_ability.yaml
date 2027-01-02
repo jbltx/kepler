@@ -1,0 +1,46 @@
+# Flush
+# A pump's ability with tag-based requirements. Its Tasks are the whole ability: a runtime needs
+# no code for it (§10.7). The two presentation tasks only change how the flush looks, and a
+# runtime without them completes them at once. The wind-up is a WaitDelay, and the drop is an
+# ApplyEffectToTarget on the nearest controller of another team in range (§10.8). Which team is
+# another is answered by the team model (§17.2).
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_ability.json
+name: FlushAbility
+abilityTags:
+  - Ability.Pump.Flush
+  - Ability.Outward
+activationRequiredTags:
+  - State.CanFlush
+activationBlockedTags:
+  - State.Off
+  - State.Locked
+  - State.Stalled
+  - State.Sealed.Outlet
+activationOwnedTags:
+  - State.Flushing
+  - State.Busy
+cost: ChargeCostEffect_25
+cooldown: FlushCooldown_5s
+tasks:
+  - type: PlayMontage
+    params:
+      MontageToPlay: Anim_Flush
+      PlayRate: 1.0
+  - type: WaitDelay
+    params:
+      duration: 0.5  # wind-up, in tick-time units
+  - type: SpawnProjectile
+    params:
+      ProjectileClass: Jet_Water
+      Speed: 2000.0
+      Gravity: -980.0
+  - type: ApplyEffectToTarget
+    params:
+      effectClass: PressureDropEffect
+      affiliation: Hostile
+      maxRange: 20
+metadata:
+  displayName: Flush
+  description: Sends a jet of water that lowers the pressure of the nearest valve of another team
+  icon: ui/icons/flush.png

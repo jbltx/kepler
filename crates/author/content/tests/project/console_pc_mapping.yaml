@@ -1,21 +1,21 @@
-# Example: OnFoot PC Mapping
-# Demonstrates keyboard+mouse bindings with WASD composition and modifier references
+# Console PC mapping
+# Keyboard and mouse bindings with WASD composition and modifier references
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_mapping.json
-actionSet: OnFoot
+actionSet: Console
 platform: PC
 bindings:
-  - action: Fire
+  - action: Flush
     inputs:
       - device: Mouse
         input: Mouse.LeftButton
 
-  - action: Aim
+  - action: Focus
     inputs:
       - device: Mouse
         input: Mouse.RightButton
 
-  - action: Reload
+  - action: Refill
     inputs:
       - device: Keyboard
         input: Key.R
@@ -44,12 +44,12 @@ bindings:
     modifiers:
       - MouseSensitivity
 
-  - action: Jump
+  - action: Lift
     inputs:
       - device: Keyboard
         input: Key.Space
 
-  - action: Sprint
+  - action: Boost
     inputs:
       - device: Keyboard
         input: Key.LeftShift
@@ -59,10 +59,10 @@ bindings:
       - device: Keyboard
         input: Key.E
 
-  - action: CycleWeapon
+  - action: CycleTool
     inputs:
       - device: Mouse
         input: Mouse.Scroll
 metadata:
-  displayName: On Foot (Keyboard + Mouse)
-  description: Default PC bindings for on-foot gameplay
+  displayName: Console (Keyboard + Mouse)
+  description: Default PC bindings of the console

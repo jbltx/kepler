@@ -1,8 +1,9 @@
 //! From documents to a running game: a small project, and what `load` refuses.
 //!
-//! The project in `tests/project` is the example of the UGAS specification
-//! (`gates/ugas/schemas/examples`, MIT) with names of our own. It uses every field that the
-//! example uses.
+//! The project in `tests/project` is a plant of machines: pumps with a charge and a pressure, a
+//! flush with a cost and a cooldown that tags block, an effect on the nearest machine of another
+//! team, and a zone that heats. It is the example of the UGAS specification
+//! (`gates/ugas/schemas/examples`, MIT) in other words, and uses every field that the example uses.
 
 use kepler_content::{
     Format, Game, Kind, Load, Problem, Report, Scene, Shape, check, check_folder, load, load_folder,
@@ -119,10 +120,10 @@ impl Play {
 }
 
 #[test]
-fn the_scene_of_the_yard_is_data() {
+fn the_scene_of_the_plant_is_data() {
     let game = example_game();
     let [scene]: [Scene; 1] = game.scenes.clone().try_into().unwrap();
-    assert_eq!(scene.name, "Yard");
+    assert_eq!(scene.name, "Plant");
 
     let placements = scene.placements.iter().map(|p| {
         let instance = p.instance.as_deref().unwrap();
@@ -132,38 +133,32 @@ fn the_scene_of_the_yard_is_data() {
     assert_eq!(
         placements.collect::<Vec<_>>(),
         [
-            (
-                "player-1",
-                "PlayerCharacter",
-                "Player",
-                Some(0),
-                Some([0.0; 3])
-            ),
-            ("walker-1", "Walker", "Enemy", None, Some([5.0, 0.0, 3.0])),
-            ("walker-2", "Walker", "Enemy", None, Some([-4.0, 0.0, 6.0])),
+            ("pump-1", "Pump", "North", Some(0), Some([0.0; 3])),
+            ("valve-1", "Valve", "South", None, Some([5.0, 0.0, 3.0])),
+            ("valve-2", "Valve", "South", None, Some([-4.0, 0.0, 6.0])),
         ]
     );
 
     let [heat] = &scene.regions[..] else {
         panic!("{:?}", scene.regions);
     };
-    assert_eq!(heat.name, "HeatPit");
+    assert_eq!(heat.name, "HotZone");
     assert_eq!(heat.shape, Shape::Sphere { radius: 4.0 });
     assert_eq!(heat.origin, [0.0, 0.0, 10.0]);
-    assert_eq!(heat.effects, [EffectId::of("HeatBurnEffect")]);
+    assert_eq!(heat.effects, [EffectId::of("HeatEffect")]);
 
     assert_eq!(scene.spawn_points.len(), 1);
-    assert_eq!(scene.spawn_points[0].name, "PlayerRespawn");
+    assert_eq!(scene.spawn_points[0].name, "PumpRestart");
     assert_eq!(scene.spawn_points[0].position, [0.0, 0.0, -8.0]);
-    assert_eq!(scene.spawn_points[0].tags, ["Spawn.Player"]);
+    assert_eq!(scene.spawn_points[0].tags, ["Spawn.Pump"]);
 }
 
 #[test]
 fn a_placement_has_the_rotation_of_its_document() {
     let loaded = example_changed(
-        "yard_scene.yaml",
-        "    instanceId: walker-2\n",
-        "    instanceId: walker-2\n    rotation: [0, 0.5, 0, -0.5]\n",
+        "plant_scene.yaml",
+        "    instanceId: valve-2\n",
+        "    instanceId: valve-2\n    rotation: [0, 0.5, 0, -0.5]\n",
     );
     assert_eq!(loaded.problems, []);
     let scene = &loaded.game.unwrap().scenes[0];
@@ -175,18 +170,18 @@ fn a_placement_has_the_rotation_of_its_document() {
 #[test]
 fn a_placement_changes_only_its_own_entity() {
     let play = Play::new(&example_game());
-    assert!(play.has("walker-1", "Rank.Runt") && play.has("walker-1", "State.Alive"));
-    assert!(!play.has("walker-2", "Rank.Runt") && play.has("walker-2", "State.Alive"));
-    assert_eq!(play.value("player-1", "AttackPower"), Some(15.0));
-    assert_eq!(play.value("walker-1", "AttackPower"), Some(10.0));
-    assert_eq!(play.value("walker-1", "Armor"), Some(5.0));
-    assert_eq!(play.value("walker-1", "Energy"), None);
+    assert!(play.has("valve-1", "Rank.Small") && play.has("valve-1", "State.On"));
+    assert!(!play.has("valve-2", "Rank.Small") && play.has("valve-2", "State.On"));
+    assert_eq!(play.value("pump-1", "Throughput"), Some(15.0));
+    assert_eq!(play.value("valve-1", "Throughput"), Some(10.0));
+    assert_eq!(play.value("valve-1", "Casing"), Some(5.0));
+    assert_eq!(play.value("valve-1", "Charge"), None);
 }
 
 /// There is no movement and nothing asks who is in a region yet, so this does by hand what
-/// walking into the pit would get.
+/// walking into the hot zone would get.
 #[test]
-fn the_effects_of_the_heat_burn_and_mark_who_is_inside() {
+fn the_effects_of_the_heat_lower_pressure_and_mark_who_is_inside() {
     let game = example_game();
     let mut play = Play::new(&game);
     let heat = &game.scenes[0].regions[0];
@@ -197,18 +192,18 @@ fn the_effects_of_the_heat_burn_and_mark_who_is_inside() {
         let result = kepler_ugas::apply(&mut play.world, play.player, spec);
         applied.push(result.unwrap().handle);
     }
-    assert_eq!(play.value("player-1", "Health"), Some(95.0));
+    assert_eq!(play.value("pump-1", "Pressure"), Some(95.0));
     for _ in 0..190 {
         play.schedule.tick(&mut play.world).unwrap();
     }
-    assert_eq!(play.value("player-1", "Health"), Some(80.0));
-    assert!(play.has("player-1", "Zone.Hazard.Fire"));
-    assert!(play.has("player-1", "State.Debuff.Burning"));
+    assert_eq!(play.value("pump-1", "Pressure"), Some(80.0));
+    assert!(play.has("pump-1", "Zone.Hazard.Heat"));
+    assert!(play.has("pump-1", "State.Debuff.Overheating"));
     for handle in applied {
         assert!(kepler_ugas::remove(&mut play.world, play.player, handle).unwrap());
     }
-    assert!(!play.has("player-1", "Zone.Hazard.Fire"));
-    assert!(!play.has("player-1", "State.Debuff.Burning"));
+    assert!(!play.has("pump-1", "Zone.Hazard.Heat"));
+    assert!(!play.has("pump-1", "State.Debuff.Overheating"));
 }
 
 #[test]
@@ -233,13 +228,13 @@ fn the_order_of_the_files_changes_nothing() {
     let mut expected = names(Kind::GameplayEffect);
     // The four of the specification's example.
     assert!(expected.is_sorted() && expected.len() == 4, "{expected:?}");
-    expected.push("Yard#/regions/0/grantedTags");
+    expected.push("Plant#/regions/0/grantedTags");
     assert_eq!(effects.collect::<Vec<_>>(), expected);
 }
 
-/// What the engine doesn't do yet in the yard is told, and the game still loads.
+/// What the engine doesn't do yet in the plant is told, and the game still loads.
 #[test]
-fn the_yard_has_notes_for_what_changes_nothing_yet() {
+fn the_plant_has_notes_for_what_changes_nothing_yet() {
     let loaded = load(example());
     assert!(loaded.game.is_some() && !loaded.more);
     let notes: Vec<_> = loaded
@@ -250,28 +245,28 @@ fn the_yard_has_notes_for_what_changes_nothing_yet() {
     assert_eq!(
         notes,
         [
-            ("bolt_ability.yaml", 0, "/tasks/0/params"),
-            ("bolt_ability.yaml", 0, "/tasks/2/params"),
             (
-                "spellcasting_attribute_set.yaml",
+                "charge_attribute_set.yaml",
+                0,
+                "/attributes/0/replicationMode"
+            ),
+            ("flush_ability.yaml", 0, "/tasks/0/params"),
+            ("flush_ability.yaml", 0, "/tasks/2/params"),
+            ("plant_controllers.yaml", 0, "/replicationMode"),
+            ("plant_controllers.yaml", 0, "/ownerActor"),
+            ("plant_controllers.yaml", 0, "/avatarActor"),
+            ("plant_controllers.yaml", 1, "/replicationMode"),
+            ("plant_controllers.yaml", 1, "/ownerActor"),
+            (
+                "pressure_attribute_set.yaml",
                 0,
                 "/attributes/0/replicationMode"
             ),
             (
-                "vital_stats_attribute_set.yaml",
-                0,
-                "/attributes/0/replicationMode"
-            ),
-            (
-                "vital_stats_attribute_set.yaml",
+                "pressure_attribute_set.yaml",
                 0,
                 "/attributes/1/replicationMode"
             ),
-            ("yard_controllers.yaml", 0, "/replicationMode"),
-            ("yard_controllers.yaml", 0, "/ownerActor"),
-            ("yard_controllers.yaml", 0, "/avatarActor"),
-            ("yard_controllers.yaml", 1, "/replicationMode"),
-            ("yard_controllers.yaml", 1, "/ownerActor"),
         ]
     );
     assert!(loaded.notes.iter().all(|n| n.rule == "unsupported"));
@@ -281,84 +276,84 @@ fn the_yard_has_notes_for_what_changes_nothing_yet() {
 fn a_wrong_name_is_told_with_a_suggestion() {
     for (file, from, to, path, message) in [
         (
-            "bolt_ability.yaml",
-            "cost: EnergyCostEffect_25",
-            "cost: EnergyCostEfect_25",
+            "flush_ability.yaml",
+            "cost: ChargeCostEffect_25",
+            "cost: ChargeCostEfect_25",
             "/cost",
-            "`EnergyCostEfect_25` isn't an effect in any document: did you mean `EnergyCostEffect_25`?",
+            "`ChargeCostEfect_25` isn't an effect in any document: did you mean `ChargeCostEffect_25`?",
         ),
         (
-            "bolt_ability.yaml",
-            "effectClass: SimpleDamageEffect",
-            "effectClass: DamageByLevel",
+            "flush_ability.yaml",
+            "effectClass: PressureDropEffect",
+            "effectClass: DropByLevel",
             "/tasks/3/params/effectClass",
-            "`DamageByLevel` is a curve, and this has to be an effect",
+            "`DropByLevel` is a curve, and this has to be an effect",
         ),
         (
-            "damage_effect.yaml",
-            "attribute: Health",
-            "attribute: health",
+            "drop_effect.yaml",
+            "attribute: Pressure",
+            "attribute: pressure",
             "/modifiers/0/attribute",
-            "`health` isn't an attribute in any document: did you mean `Health`?",
+            "`pressure` isn't an attribute in any document: did you mean `Pressure`?",
         ),
         (
-            "damage_effect.yaml",
-            "attribute: Health",
-            "attribute: CombatStatsSet.Health",
+            "drop_effect.yaml",
+            "attribute: Pressure",
+            "attribute: RatingSet.Pressure",
             "/modifiers/0/attribute",
-            "the set `CombatStatsSet` has no attribute `Health`: it is in `VitalStatsSet`",
+            "the set `RatingSet` has no attribute `Pressure`: it is in `PressureSet`",
         ),
         (
-            "damage_effect.yaml",
-            "curve: DamageByLevel",
+            "drop_effect.yaml",
+            "curve: DropByLevel",
             "curve: Nonsense",
             "/modifiers/0/magnitude/curve",
             "`Nonsense` isn't a curve in any document",
         ),
         (
-            "yard_scene.yaml",
-            "controller: Walker",
-            "controller: Walkerg",
+            "plant_scene.yaml",
+            "controller: Valve",
+            "controller: Valv",
             "/placements/1/controller",
-            "`Walkerg` isn't a controller in any document: did you mean `Walker`?",
+            "`Valv` isn't a controller in any document: did you mean `Valve`?",
         ),
         (
-            "yard_scene.yaml",
-            "- Rank.Runt",
-            "- Rank.Rant",
+            "plant_scene.yaml",
+            "- Rank.Small",
+            "- Rank.Smal",
             "/placements/1/startupTags/0",
-            "`Rank.Rant` isn't a tag in any document: did you mean `Rank.Runt`?",
+            "`Rank.Smal` isn't a tag in any document: did you mean `Rank.Small`?",
         ),
         (
-            "yard_scene.yaml",
-            "Health: 60",
-            "Energy: 60",
-            "/placements/1/attributeOverrides/Energy",
-            "the controller `Walker` has no attribute `Energy`",
+            "plant_scene.yaml",
+            "Pressure: 60",
+            "Charge: 60",
+            "/placements/1/attributeOverrides/Charge",
+            "the controller `Valve` has no attribute `Charge`",
         ),
         (
-            "yard_scene.yaml",
-            "Health: 60",
-            "Helth: 60",
-            "/placements/1/attributeOverrides/Helth",
-            "`Helth` isn't an attribute in any document: did you mean `Health`?",
+            "plant_scene.yaml",
+            "Pressure: 60",
+            "Presure: 60",
+            "/placements/1/attributeOverrides/Presure",
+            "`Presure` isn't an attribute in any document: did you mean `Pressure`?",
         ),
         (
-            "yard_controllers.yaml",
-            "name: AttackPower",
-            "name: Health",
+            "plant_controllers.yaml",
+            "name: Throughput",
+            "name: Pressure",
             "/attributeSets/2/attributes/0/name",
-            "the set `CombatStatsSet` has no attribute `Health`",
+            "the set `RatingSet` has no attribute `Pressure`",
         ),
         (
-            "yard_controllers.yaml",
-            "inputId: Fire",
+            "plant_controllers.yaml",
+            "inputId: Flush",
             "inputId: Fier",
             "/abilities/0/inputId",
             "`Fier` isn't an input action in any document",
         ),
         (
-            "onfoot_pc_mapping.yaml",
+            "console_pc_mapping.yaml",
             "- MouseSensitivity",
             "- MouseSensitivty",
             "/bindings/4/modifiers/0",
@@ -421,7 +416,7 @@ modifiers:
 
 #[test]
 fn a_name_belongs_to_one_document() {
-    let text = "kind: Effect\nname: HeatBurnEffect\n---\nkind: AttributeSet\nname: Other\nattributes: [{name: Energy, defaultBaseValue: 1}]\n---\nkind: TagRegistry\ntags: [State.Dead]\n";
+    let text = "kind: Effect\nname: HeatEffect\n---\nkind: AttributeSet\nname: Other\nattributes: [{name: Charge, defaultBaseValue: 1}]\n---\nkind: TagRegistry\ntags: [State.Off]\n";
     let loaded = example_with("z.yaml", text);
     assert_eq!(
         found(&loaded.problems),
@@ -433,14 +428,14 @@ fn a_name_belongs_to_one_document() {
     );
     assert_eq!(
         loaded.problems[0].message,
-        "`HeatBurnEffect` is already an effect in heat_burn_effect.yaml: rename one of them"
+        "`HeatEffect` is already an effect in heat_effect.yaml: rename one of them"
     );
 }
 
 /// The other documents use what a broken one defines. That is no second problem.
 #[test]
 fn a_broken_document_gives_only_its_own_problems() {
-    let file = "vital_stats_attribute_set.yaml";
+    let file = "pressure_attribute_set.yaml";
     let loaded = example_changed(file, "category: Resource", "category: 7\n    colour: red");
     let problems = [
         (file, "type", "/attributes/1/category"),
@@ -454,7 +449,7 @@ fn a_broken_document_gives_only_its_own_problems() {
     assert!(loaded.game.is_none());
 
     // Nobody knows what this one defines.
-    let loaded = example_changed(file, "name: VitalStatsSet", "name: [");
+    let loaded = example_changed(file, "name: PressureSet", "name: [");
     assert_eq!(loaded.problems.len(), 1, "{:?}", loaded.problems);
     assert_eq!(loaded.problems[0].rule, "syntax");
     assert!(loaded.game.is_none());
@@ -466,16 +461,16 @@ fn what_the_engine_cannot_do_is_an_error() {
     let ability = |rest: &str| format!("kind: Ability\nname: GA_X\n{rest}\n");
     let controller = |rest: &str| format!("kind: Controller\nname: GC_X\n{rest}\n");
     let scene = |rest: &str| format!("kind: Scene\nname: X\n{rest}\n");
-    let walker = |rest: &str| scene(&format!("placements: [{{controller: Walker, {rest}}}]"));
+    let valve = |rest: &str| scene(&format!("placements: [{{controller: Valve, {rest}}}]"));
     let region = |rest: &str| {
         scene(&format!(
             "placements: []\nregions: [{{name: R, origin: [0, 0, 0], {rest}}}]"
         ))
     };
-    let heat = "appliedEffects: [HeatBurnEffect]";
+    let heat = "appliedEffects: [HeatEffect]";
     let magnitude = |m: &str| {
         effect(&format!(
-            "modifiers: [{{attribute: Health, operation: Add, magnitude: {{{m}}}}}]"
+            "modifiers: [{{attribute: Pressure, operation: Add, magnitude: {{{m}}}}}]"
         ))
     };
     for (text, path) in [
@@ -489,7 +484,7 @@ fn what_the_engine_cannot_do_is_an_error() {
         (effect("durationPolicy: Instant\nperiod: 1"), ""),
         (effect("durationPolicy: Infinite\nduration: 5"), "/duration"),
         (
-            magnitude("type: AttributeBased, backingAttribute: Health"),
+            magnitude("type: AttributeBased, backingAttribute: Pressure"),
             "/modifiers/0/magnitude/type",
         ),
         (
@@ -502,17 +497,17 @@ fn what_the_engine_cannot_do_is_an_error() {
             "/asyncValidation/required",
         ),
         (
-            ability("tasks: [{type: WaitTagAdded, params: {tag: State.Dead}}]"),
+            ability("tasks: [{type: WaitTagAdded, params: {tag: State.Off}}]"),
             "/tasks/0/type",
         ),
         (
-            controller("attributeSets: [VitalStatsSet]\nstartupEffects: [HeatBurnEffect]"),
+            controller("attributeSets: [PressureSet]\nstartupEffects: [HeatEffect]"),
             "/startupEffects",
         ),
-        (scene("placements: []\nextends: [Yard]"), "/extends"),
-        (walker("enabled: false"), "/placements/0/enabled"),
+        (scene("placements: []\nextends: [Plant]"), "/extends"),
+        (valve("enabled: false"), "/placements/0/enabled"),
         (
-            walker("startupEffects: [HeatBurnEffect]"),
+            valve("startupEffects: [HeatEffect]"),
             "/placements/0/startupEffects",
         ),
         (
@@ -553,25 +548,25 @@ fn rules_between_documents() {
     let ability = |rest: &str| format!("kind: Ability\nname: GA_X\n{rest}\n");
     let placements = |rest: &str| format!("kind: Scene\nname: X\nplacements: [{rest}]\n");
     for (text, rule, path) in [
-        (ability("cost: HeatBurnEffect"), "reference", "/cost"),
-        (ability("cooldown: HeatBurnEffect"), "reference", "/cooldown"),
+        (ability("cost: HeatEffect"), "reference", "/cost"),
+        (ability("cooldown: HeatEffect"), "reference", "/cooldown"),
         (
-            placements("{controller: Walker, instanceId: a}, {controller: Walker, instanceId: a}"),
+            placements("{controller: Valve, instanceId: a}, {controller: Valve, instanceId: a}"),
             "duplicate",
             "/placements/1/instanceId",
         ),
         (
-            placements("{controller: Walker, playerIndex: 0}, {controller: Walker, playerIndex: 0}"),
+            placements("{controller: Valve, playerIndex: 0}, {controller: Valve, playerIndex: 0}"),
             "duplicate",
             "/placements/1/playerIndex",
         ),
         (
-            "kind: Controller\nname: GC_X\nattributeSets: [VitalStatsSet, VitalStatsSet]\n".into(),
+            "kind: Controller\nname: GC_X\nattributeSets: [PressureSet, PressureSet]\n".into(),
             "duplicate",
             "/attributeSets/1",
         ),
         (
-            "kind: Controller\nname: GC_X\nattributeSets: [Need]\n---\nkind: AttributeSet\nname: Need\ndependencies: [VitalStatsSet]\nattributes: []\n".into(),
+            "kind: Controller\nname: GC_X\nattributeSets: [Need]\n---\nkind: AttributeSet\nname: Need\ndependencies: [PressureSet]\nattributes: []\n".into(),
             "reference",
             "/attributeSets/0",
         ),
@@ -581,12 +576,12 @@ fn rules_between_documents() {
             "/attributeSets/0",
         ),
         (
-            "kind: Controller\nname: GC_X\nattributeSets: [{name: VitalStatsSet, attributes: [{baseValue: 1}]}]\n".into(),
+            "kind: Controller\nname: GC_X\nattributeSets: [{name: PressureSet, attributes: [{baseValue: 1}]}]\n".into(),
             "required",
             "/attributeSets/0/attributes/0",
         ),
         (
-            "kind: Controller\nname: GC_X\nattributeSets: [{name: VitalStatsSet, attributes: [{name: Health}, {name: Health}]}]\n".into(),
+            "kind: Controller\nname: GC_X\nattributeSets: [{name: PressureSet, attributes: [{name: Pressure}, {name: Pressure}]}]\n".into(),
             "duplicate",
             "/attributeSets/0/attributes/1/name",
         ),
@@ -668,7 +663,7 @@ fn a_full_report_says_whether_there_is_more() {
         ([60, 41], true),
     ] {
         let texts = counts.map(|count| wrong_tags(&format!("GE_{count}"), count));
-        let tags = "kind: TagRegistry\ntags: [State.Dead]\n";
+        let tags = "kind: TagRegistry\ntags: [State.Off]\n";
         let loaded = load_texts(&[("a", &texts[0]), ("b", &texts[1]), ("tags", tags)]);
         assert_eq!(
             (loaded.problems.len(), loaded.more),
@@ -793,7 +788,7 @@ fn a_tag_has_a_longest_length() {
 fn a_save_is_left_out_with_a_note() {
     let loaded = example_with(
         "save.json",
-        "{kind: WorldSave, version: 1, scene: Yard, time: 0, instances: []}",
+        "{kind: WorldSave, version: 1, scene: Plant, time: 0, instances: []}",
     );
     assert_eq!(loaded.problems, []);
     let mut notes = loaded.notes.iter();
@@ -816,35 +811,35 @@ fn the_names_of_the_genre_packs_are_right() {
     assert_eq!(packs, 10);
 }
 
-/// The fields that the yard doesn't use. A mistake here would be silent: both sides are valid.
+/// The fields that the plant doesn't use. A mistake here would be silent: both sides are valid.
 #[test]
 fn every_field_reaches_the_engine() {
     let loaded = example_with(
         "x.yaml",
         "kind: Effect
 name: GE_X
-duration: {type: ScalableFloat, curve: DamageByLevel}
+duration: {type: ScalableFloat, curve: DropByLevel}
 period: 2
 executionPolicy: RunInSequence
 maxInstances: 3
 overflowPolicy: ReplaceOldest
 priority: -4
 modifiers:
-  - {attribute: Health, operation: Multiply, magnitude: 2, channel: Gear}
-  - {attribute: Health, operation: AddPost, magnitude: 3}
-  - {attribute: Health, operation: Override, magnitude: 4}
-effectTags: [DamageType.Fire]
-applicationRequiredTags: [State.Alive]
-applicationBlockedTags: [State.Dead]
+  - {attribute: Pressure, operation: Multiply, magnitude: 2, channel: Gear}
+  - {attribute: Pressure, operation: AddPost, magnitude: 3}
+  - {attribute: Pressure, operation: Override, magnitude: 4}
+effectTags: [Source.Heat]
+applicationRequiredTags: [State.On]
+applicationBlockedTags: [State.Off]
 removeEffectsWithTags: [State.Debuff]
-expirationEffects: [HeatBurnEffect]
-grantedAbilities: [{abilityClass: GA_X, level: 2, inputId: Aim}]
-gameplayCues: [GameplayCue.Character.Damage]
+expirationEffects: [HeatEffect]
+grantedAbilities: [{abilityClass: GA_X, level: 2, inputId: Focus}]
+gameplayCues: [GameplayCue.Machine.Drop]
 ---
 kind: Ability
 name: GA_X
-blockAbilitiesWithTags: [Ability.Offensive]
-cancelAbilitiesWithTags: [Ability.Magic]
+blockAbilitiesWithTags: [Ability.Outward]
+cancelAbilitiesWithTags: [Ability.Pump]
 maxRange: 7
 target: Allied
 tasks:
@@ -855,11 +850,11 @@ tasks:
     );
     assert_eq!(loaded.problems, []);
     let definitions = loaded.game.unwrap().definitions;
-    assert_eq!(definitions.inputs, ["Aim", "Fire"]);
+    assert_eq!(definitions.inputs, ["Flush", "Focus"]);
 
     let effect = definitions.effects.iter().find(|e| e.name == "GE_X");
     let modifier = |operation, value, channel: Option<&str>| Modifier {
-        attribute: AttributeId::of("Health"),
+        attribute: AttributeId::of("Pressure"),
         operation,
         magnitude: Magnitude::Value(value),
         channel: channel.map(str::to_owned),
@@ -867,7 +862,7 @@ tasks:
     let expected = EffectDef {
         name: "GE_X".into(),
         duration: Duration::HasDuration(Magnitude::Curve {
-            curve: CurveId::of("DamageByLevel"),
+            curve: CurveId::of("DropByLevel"),
             factor: 1.0,
         }),
         period: Some(Period {
@@ -882,18 +877,18 @@ tasks:
         granted_abilities: vec![AbilityGrant {
             ability: AbilityId::of("GA_X"),
             level: 2.try_into().unwrap(),
-            input: Some(InputId::of("Aim")),
+            input: Some(InputId::of("Focus")),
         }],
-        effect_tags: vec![Tag::new("DamageType.Fire")],
-        required_tags: vec![TagId::of("State.Alive")],
-        blocked_tags: vec![TagId::of("State.Dead")],
+        effect_tags: vec![Tag::new("Source.Heat")],
+        required_tags: vec![TagId::of("State.On")],
+        blocked_tags: vec![TagId::of("State.Off")],
         execution_policy: ExecutionPolicy::RunInSequence,
         max_instances: Some(3),
         overflow_policy: OverflowPolicy::ReplaceOldest,
         priority: -4,
-        cues: vec![Tag::new("GameplayCue.Character.Damage")],
+        cues: vec![Tag::new("GameplayCue.Machine.Drop")],
         remove_effects_with: vec![TagId::of("State.Debuff")],
-        expiration_effects: vec![EffectId::of("HeatBurnEffect")],
+        expiration_effects: vec![EffectId::of("HeatEffect")],
         ..EffectDef::default()
     };
     // An `EffectDef` can hold code, so it can't be compared itself.
@@ -903,8 +898,8 @@ tasks:
     let effect = EffectId::of("GE_X");
     let expected = AbilityDef {
         name: "GA_X".into(),
-        block_abilities_with: vec![TagId::of("Ability.Offensive")],
-        cancel_abilities_with: vec![TagId::of("Ability.Magic")],
+        block_abilities_with: vec![TagId::of("Ability.Outward")],
+        cancel_abilities_with: vec![TagId::of("Ability.Pump")],
         max_range: Some(7.0),
         target: Some(Affiliation::Allied),
         tasks: vec![
@@ -926,7 +921,7 @@ tasks:
 /// UGAS §10.8: a target can need tags, and may not have others.
 #[test]
 fn a_target_is_filtered_by_its_tags() {
-    let params = "{effectClass: GE_X, maxRange: 4, affiliation: Hostile, requireTags: [State.Alive], excludeTags: [State.Dead, State.Casting]}";
+    let params = "{effectClass: GE_X, maxRange: 4, affiliation: Hostile, requireTags: [State.On], excludeTags: [State.Off, State.Flushing]}";
     let text = format!(
         "kind: Effect\nname: GE_X\n---\nkind: Ability\nname: GA_X\ntasks: [{{type: ApplyEffectToTarget, params: {params}}}]\n"
     );
@@ -936,15 +931,15 @@ fn a_target_is_filtered_by_its_tags() {
         effect: EffectId::of("GE_X"),
         max_range: Some(4.0),
         affiliation: Some(Affiliation::Hostile),
-        require: vec![TagId::of("State.Alive")],
-        exclude: vec![TagId::of("State.Dead"), TagId::of("State.Casting")],
+        require: vec![TagId::of("State.On")],
+        exclude: vec![TagId::of("State.Off"), TagId::of("State.Flushing")],
     };
     assert_eq!(ability.unwrap().tasks, [expected]);
 }
 
 #[test]
 fn a_region_can_be_a_box() {
-    let region = "{name: Block, shape: Box, origin: [1, 2, 3], halfExtents: [4, 5, 6], appliedEffects: [HeatBurnEffect]}";
+    let region = "{name: Block, shape: Box, origin: [1, 2, 3], halfExtents: [4, 5, 6], appliedEffects: [HeatEffect]}";
     let text = format!("kind: Scene\nname: X\nplacements: []\nregions: [{region}]\n");
     let game = example_with("x.yaml", &text).game.unwrap();
     let scene = game.scenes.iter().find(|scene| scene.name == "X").unwrap();
@@ -958,9 +953,9 @@ fn a_region_can_be_a_box() {
 
 #[test]
 fn a_region_keeps_its_filter() {
-    let filter = "filter: {requireTags: [State.Alive, State.Debuff], excludeTags: [State.Dead]}";
+    let filter = "filter: {requireTags: [State.On, State.Debuff], excludeTags: [State.Off]}";
     let region = format!(
-        "{{name: Pit, shape: Sphere, origin: [0, 0, 0], radius: 2, appliedEffects: [HeatBurnEffect], {filter}}}"
+        "{{name: Pit, shape: Sphere, origin: [0, 0, 0], radius: 2, appliedEffects: [HeatEffect], {filter}}}"
     );
     let text = format!("kind: Scene\nname: X\nplacements: []\nregions: [{region}]\n");
     let loaded = example_with("x.yaml", &text);
@@ -970,9 +965,9 @@ fn a_region_keeps_its_filter() {
     let ids = |names: &[&str]| names.iter().map(|n| TagId::of(n)).collect::<Vec<_>>();
     assert_eq!(
         scene.regions[0].require_tags,
-        ids(&["State.Alive", "State.Debuff"])
+        ids(&["State.On", "State.Debuff"])
     );
-    assert_eq!(scene.regions[0].exclude_tags, ids(&["State.Dead"]));
+    assert_eq!(scene.regions[0].exclude_tags, ids(&["State.Off"]));
 }
 
 #[test]
@@ -1031,16 +1026,16 @@ fn every_choice_reaches_the_engine() {
 fn the_engine_has_the_last_word() {
     let loaded = example_with(
         "x.yaml",
-        "kind: Effect\nname: 'Yard#/regions/0/grantedTags'\n",
+        "kind: Effect\nname: 'Plant#/regions/0/grantedTags'\n",
     );
     assert!(loaded.game.is_none());
     assert_eq!(
         loaded.problems[0].to_string(),
-        "the whole game: Kepler can't run `Yard#/regions/0/grantedTags`: two definitions have this name"
+        "the whole game: Kepler can't run `Plant#/regions/0/grantedTags`: two definitions have this name"
     );
 }
 
-/// The project is the example of the specification with other names, so both load alike.
+/// The project is the example of the specification in other words, so both load alike.
 #[test]
 fn the_example_of_the_specification_loads_like_the_project() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas/schemas/examples");

@@ -1,16 +1,16 @@
-# Example: Damage Effect
-# Demonstrates an instant effect that reduces health. The amount scales with the level the effect
+# Pressure drop
+# An instant effect that lowers Pressure. The amount scales with the level the effect
 # is applied at: Value × Curve(Level), so -25 at level 1 and -60 at level 5 (§9.4.2).
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_effect.json
-name: SimpleDamageEffect
+name: PressureDropEffect
 durationPolicy: Instant
 modifiers:
-  - attribute: Health
+  - attribute: Pressure
     operation: Add
     magnitude:
       type: ScalableFloat
       value: -1.0
-      curve: DamageByLevel
+      curve: DropByLevel
 gameplayCues:
-  - GameplayCue.Character.Damage
+  - GameplayCue.Machine.Drop

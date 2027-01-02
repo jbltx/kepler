@@ -1,25 +1,25 @@
-# Example: Region-applied damage over time
-# Applied by the yard's HeatPit region while a controller stands in it (§17.4). The Period makes
+# Heat, applied by a region over time
+# Applied by the plant's HotZone region while a controller stands in it (§17.4). The Period makes
 # the modifier a periodic execution that writes the Base Value (§9.3); the granted tag lasts as
 # long as the effect does.
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_effect.json
-name: HeatBurnEffect
+name: HeatEffect
 durationPolicy: Infinite
 period:
   period: 1.0
   executeOnApplication: true
 modifiers:
-  - attribute: Health
+  - attribute: Pressure
     operation: Add
     magnitude:
       type: ScalableFloat
       value: -5.0
 grantedTags:
-  - State.Debuff.Burning
+  - State.Debuff.Overheating
 effectTags:
-  - DamageType.Fire
+  - Source.Heat
 metadata:
-  displayName: Burning
-  description: Standing in heat burns for 5 Health every second
-  icon: ui/icons/burning.png
+  displayName: Overheating
+  description: Standing in the hot zone lowers Pressure by 5 every second
+  icon: ui/icons/heat.png

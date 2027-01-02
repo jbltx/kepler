@@ -1,124 +1,124 @@
-# Example: Tag Registry
-# Demonstrates hierarchical tag definitions for a game
+# Tag registry
+# Hierarchical tag definitions for the plant
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_tag.json
 tags:
   # State tags
-  - tag: State.Alive
-    description: Entity is alive and active
+  - tag: State.On
+    description: Machine is on and running
     allowMultiple: false
 
-  - tag: State.Dead
-    description: Entity is dead
+  - tag: State.Off
+    description: Machine is off
     allowMultiple: false
 
-  - tag: State.Combat
-    description: Entity is in combat
+  - tag: State.Running
+    description: Machine is at work
     allowMultiple: false
 
   # Debuff tags
-  - tag: State.Debuff.Stunned
-    description: Entity is stunned and cannot act
+  - tag: State.Debuff.Stalled
+    description: Machine is stalled and cannot act
     allowMultiple: false
 
-  - tag: State.Debuff.Silenced
-    description: Entity cannot cast spells
+  - tag: State.Debuff.Locked
+    description: Machine's controls are locked
     allowMultiple: false
 
   # Buff tags
-  - tag: State.Buff.Regenerating
-    description: Entity is regenerating health over time
+  - tag: State.Buff.Recharging
+    description: Machine is recharging over time
     allowMultiple: false
 
   # Ability tags
-  - tag: Ability.Magic.Bolt
-    description: Bolt spell ability
+  - tag: Ability.Pump.Flush
+    description: The flush ability
     allowMultiple: false
 
-  - tag: Ability.Offensive
-    description: Ability that deals damage
+  - tag: Ability.Outward
+    description: Ability that acts on another machine
     allowMultiple: true
 
-  # Ability activation tags (bolt_ability.yaml)
-  - tag: State.CanCast
-    description: Entity is able to cast spells
+  # Ability activation tags (flush_ability.yaml)
+  - tag: State.CanFlush
+    description: Machine is able to flush
     allowMultiple: false
 
-  - tag: State.Silenced
-    description: Entity is silenced and cannot activate magic abilities
+  - tag: State.Locked
+    description: Machine is locked and cannot activate its abilities
     allowMultiple: false
 
-  - tag: State.Stunned
-    description: Entity is stunned and cannot activate abilities
+  - tag: State.Stalled
+    description: Machine is stalled and cannot activate abilities
     allowMultiple: false
 
-  - tag: State.Disarmed.Magic
-    description: Entity cannot use magic abilities
+  - tag: State.Sealed.Outlet
+    description: Machine's outlet is sealed
     allowMultiple: false
 
-  - tag: State.Casting
-    description: Entity is casting a spell
+  - tag: State.Flushing
+    description: Machine is flushing
     allowMultiple: false
 
   - tag: State.Busy
-    description: Entity is performing an action
+    description: Machine is performing an action
     allowMultiple: false
 
-  # Effect tags (damage_effect.yaml)
-  - tag: State.Damaged
-    description: Entity has just taken damage
+  # Effect tags (drop_effect.yaml)
+  - tag: State.Worn
+    description: Machine has just lost pressure
     allowMultiple: false
 
-  # Cooldown tags (bolt_cooldown_effect.yaml)
-  - tag: Cooldown.Ability.Bolt
-    description: Bolt is on cooldown
+  # Cooldown tags (flush_cooldown_effect.yaml)
+  - tag: Cooldown.Ability.Flush
+    description: Flush is on cooldown
     allowMultiple: false
 
   # Event tags
-  - tag: Event.Montage.CastPoint
-    description: Cast animation reached the point where the spell is released
+  - tag: Event.Montage.ReleasePoint
+    description: Animation reached the point where the water is released
     allowMultiple: false
 
   # Gameplay cue tags
-  - tag: GameplayCue.Character.Damage
-    description: Plays hit feedback when a character takes damage
+  - tag: GameplayCue.Machine.Drop
+    description: Plays feedback when a machine loses pressure
     allowMultiple: false
 
-  # Input action set tags (onfoot_action_set.yaml)
-  - tag: State.InVehicle
-    description: Entity is driving or riding a vehicle
+  # Input action set tags (console_action_set.yaml)
+  - tag: State.Docked
+    description: Machine is docked
     allowMultiple: false
 
-  - tag: State.Cutscene
-    description: A cutscene has taken control of the entity
+  - tag: State.Remote
+    description: A remote controller has taken control of the machine
     allowMultiple: false
 
-  # Input action tags (fire_action.yaml, onfoot_actions.yaml)
-  - tag: Input.Type.Combat
-    description: Combat input, disabled in bulk when combat is not allowed
+  # Input action tags (flush_action.yaml, console_actions.yaml)
+  - tag: Input.Type.Work
+    description: Work input, disabled in bulk when work is not allowed
     allowMultiple: false
 
   - tag: Input.Type.Movement
     description: Movement input
     allowMultiple: false
 
-  # Scene tags (yard_scene.yaml)
-  - tag: Rank.Runt
-    description: A weaker instance of its kind
+  # Scene tags (plant_scene.yaml)
+  - tag: Rank.Small
+    description: A smaller instance of its kind
     allowMultiple: false
 
-  - tag: Zone.Hazard.Fire
-    description: Occupant is standing in a fire hazard
+  - tag: Zone.Hazard.Heat
+    description: Occupant is standing in a hot zone
     allowMultiple: false
 
-  - tag: Spawn.Player
-    description: Spawn point usable by the player
+  - tag: Spawn.Pump
+    description: Restart point usable by the pump
     allowMultiple: false
 
-  # Region-applied burn (heat_burn_effect.yaml)
-  - tag: State.Debuff.Burning
-    description: Taking periodic fire damage
+  # Region-applied heat (heat_effect.yaml)
+  - tag: State.Debuff.Overheating
+    description: Taking periodic heat
     allowMultiple: true
 
-  - tag: DamageType.Fire
-    description: Effect-level tag (effectTags) classifying fire damage; never granted to a target
+  - tag: Source.Heat
+    description: Effect-level tag (effectTags) classifying heat; never granted to a target

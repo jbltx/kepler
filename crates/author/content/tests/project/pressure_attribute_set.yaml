@@ -1,0 +1,29 @@
+# Pressure
+# Registered by every machine in the plant. Pressure is bounded by MaxPressure, so a
+# MaxPressure buff raises the cap and its expiry lowers it again (§5.4).
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/attribute_set.json
+name: PressureSet
+attributes:
+  - name: MaxPressure
+    defaultBaseValue: 100.0
+    category: Statistic
+    replicationMode: All
+    metadata:
+      displayName: Maximum Pressure
+      description: Upper bound for the machine's Pressure
+      uiCategory: Gauges
+  - name: Pressure
+    defaultBaseValue: 100.0
+    category: Resource
+    min: 0
+    max: MaxPressure  # Reference to the MaxPressure attribute
+    replicationMode: All
+    metadata:
+      displayName: Pressure
+      description: The machine's current pressure
+      uiCategory: Gauges
+      icon: ui/icons/pressure.png
+metadata:
+  displayName: Pressure
+  description: Pressure and its upper bound

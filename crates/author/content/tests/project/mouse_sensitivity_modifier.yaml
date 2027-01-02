@@ -1,5 +1,5 @@
-# Example: Mouse Sensitivity Modifier
-# Demonstrates a user-configurable per-axis sensitivity multiplier for mouse look
+# Mouse sensitivity
+# A user-configurable per-axis sensitivity multiplier for mouse look
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_modifier.json
 name: MouseSensitivity

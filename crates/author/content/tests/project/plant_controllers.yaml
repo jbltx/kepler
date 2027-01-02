@@ -1,44 +1,44 @@
-# Example: Gameplay Controller configurations (§4.6)
-# The two controllers the yard scene places (yard_scene.yaml references them by Name).
+# Gameplay Controller configurations (§4.6)
+# The two controllers the plant scene places (plant_scene.yaml references them by Name).
 # These are configurations, not snapshots: no handles, no current values. ownedTags are tags the
 # controller always has; they are granted through a runtime-generated Infinite effect (§4.3).
 
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_controller.json
-name: PlayerCharacter
+name: Pump
 ownerActor:
-  actorType: PlayerState
+  actorType: Operator
 avatarActor:
-  actorType: PlayerCharacter
+  actorType: Pump
 attributeSets:
-  - name: VitalStatsSet
-  - name: SpellcastingSet
-  - name: CombatStatsSet
+  - name: PressureSet
+  - name: ChargeSet
+  - name: RatingSet
     attributes:
-      - name: AttackPower
+      - name: Throughput
         baseValue: 15.0
 abilities:
-  - abilityClass: BoltAbility
+  - abilityClass: FlushAbility
     level: 1
-    inputId: Fire
+    inputId: Flush
 ownedTags:
-  - State.Alive
-  - State.CanCast
+  - State.On
+  - State.CanFlush
 replicationMode: Mixed
 metadata:
-  displayName: Player Character
+  displayName: Pump
 ---
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_controller.json
-name: Walker
+name: Valve
 ownerActor:
-  actorType: Enemy
+  actorType: South
 attributeSets:
-  - name: VitalStatsSet
-  - name: CombatStatsSet
+  - name: PressureSet
+  - name: RatingSet
     attributes:
-      - name: Armor
+      - name: Casing
         baseValue: 5.0
 ownedTags:
-  - State.Alive
+  - State.On
 replicationMode: Minimal
 metadata:
-  displayName: Walker
+  displayName: Valve

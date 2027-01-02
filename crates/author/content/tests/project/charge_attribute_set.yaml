@@ -1,0 +1,21 @@
+# Charge
+# Registered only by controllers that flush. The valves of the plant do not have it,
+# so an effect that spends Charge changes nothing on them (§9.1).
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/attribute_set.json
+name: ChargeSet
+attributes:
+  - name: Charge
+    defaultBaseValue: 100.0
+    category: Resource
+    min: 0
+    max: 100
+    replicationMode: All
+    metadata:
+      displayName: Charge
+      description: What a flush spends
+      uiCategory: Gauges
+      icon: ui/icons/charge.png
+metadata:
+  displayName: Charge
+  description: Resources spent by abilities

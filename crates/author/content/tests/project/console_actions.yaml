@@ -1,5 +1,5 @@
-# Example: OnFoot Actions
-# The rest of the OnFoot set's actions (Fire lives in fire_action.yaml), one per document.
+# Console actions
+# The rest of the Console set's actions (Flush lives in flush_action.yaml), one per document.
 
 ---
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action.json
@@ -12,7 +12,7 @@ tags:
     - Input.Type.Movement
 metadata:
   displayName: Move
-  description: Omnidirectional ground movement
+  description: Moves the console's cursor
   category: Movement
 
 ---
@@ -26,40 +26,40 @@ tags:
     - Input.Type.Movement
 metadata:
   displayName: Look
-  description: Camera and aim direction
+  description: Turns the camera
   category: Movement
 
 ---
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action.json
-name: Aim
+name: Focus
 valueType: Digital
 triggerBehavior: WhileHeld
 consumeInput: true
 tags:
   actionTags:
-    - Input.Type.Combat
+    - Input.Type.Work
 metadata:
-  displayName: Aim Down Sights
-  description: Hold to aim down sights
-  category: Combat
+  displayName: Focus
+  description: Hold to focus the camera on a gauge
+  category: Work
 
 ---
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action.json
-name: Reload
+name: Refill
 valueType: Digital
 triggerBehavior: OnPressed
 consumeInput: true
 tags:
   actionTags:
-    - Input.Type.Combat
+    - Input.Type.Work
 metadata:
-  displayName: Reload
-  description: Reload the equipped weapon
-  category: Combat
+  displayName: Refill
+  description: Refills the tank
+  category: Work
 
 ---
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action.json
-name: Jump
+name: Lift
 valueType: Digital
 triggerBehavior: OnPressed
 consumeInput: true
@@ -67,13 +67,13 @@ tags:
   actionTags:
     - Input.Type.Movement
 metadata:
-  displayName: Jump
-  description: Jump or vault over obstacles
+  displayName: Lift
+  description: Lifts the inlet
   category: Movement
 
 ---
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action.json
-name: Sprint
+name: Boost
 valueType: Digital
 triggerBehavior: WhileHeld
 consumeInput: true
@@ -81,8 +81,8 @@ tags:
   actionTags:
     - Input.Type.Movement
 metadata:
-  displayName: Sprint
-  description: Hold to sprint
+  displayName: Boost
+  description: Hold to run the motor faster
   category: Movement
 
 ---
@@ -95,19 +95,19 @@ tags:
   actionTags: []
 metadata:
   displayName: Interact
-  description: Context-sensitive interaction (doors, pickups)
+  description: Uses what is in front (switches, hatches)
   category: General
 
 ---
 $schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action.json
-name: CycleWeapon
+name: CycleTool
 valueType: Digital
 triggerBehavior: OnPressed
 consumeInput: true
 tags:
   actionTags:
-    - Input.Type.Combat
+    - Input.Type.Work
 metadata:
-  displayName: Cycle Weapon
-  description: Switch to the next weapon
-  category: Combat
+  displayName: Cycle Tool
+  description: Switches to the next tool
+  category: Work

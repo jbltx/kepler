@@ -1,0 +1,42 @@
+# Plant scene
+# A small plant: a pump that a player drives, two valves of another team, a hot zone, and a
+# restart point. Pump and Valve name the controller configurations in plant_controllers.yaml
+# (§18.2). Team puts each instance on a side (§17.2): the valves are Hostile to the pump and
+# Allied with each other. startupTags classify an instance; they do not decide who is hostile.
+# The hot zone shows both region forms (§17.4): an effect applied on entry and removed on exit,
+# and the grantedTags shorthand.
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/scene.json
+name: Plant
+placements:
+  - controller: Pump
+    instanceId: pump-1
+    playerIndex: 0  # the first local player's input is routed to this instance (§11.9)
+    position: [0, 0, 0]
+    team: North
+  - controller: Valve
+    instanceId: valve-1
+    position: [5, 0, 3]
+    team: South
+    startupTags:
+      - Rank.Small
+    attributeOverrides:
+      Pressure: 60
+  - controller: Valve
+    instanceId: valve-2
+    position: [-4, 0, 6]
+    team: South
+regions:
+  - name: HotZone
+    shape: Sphere
+    origin: [0, 0, 10]
+    radius: 4
+    appliedEffects:
+      - HeatEffect
+    grantedTags:
+      - Zone.Hazard.Heat
+spawnPoints:
+  - name: PumpRestart
+    position: [0, 0, -8]
+    tags:
+      - Spawn.Pump

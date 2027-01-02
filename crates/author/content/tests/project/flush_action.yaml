@@ -1,0 +1,15 @@
+# Flush action
+# A digital action that triggers on a press
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/input_action.json
+name: Flush
+valueType: Digital
+triggerBehavior: OnPressed
+consumeInput: true
+tags:
+  actionTags:
+    - Input.Type.Work
+metadata:
+  displayName: Flush
+  description: Opens the pump's outlet
+  category: Work
