@@ -80,7 +80,9 @@ impl System for Match {
         if !tick.resource(OUTCOME).is_empty() {
             let counted = tick.resource(COUNTED);
             if counted.first() != Some(&round) {
-                let played = counted.get(1).copied().unwrap_or(0.0) + 1.0;
+                let before = counted.get(1).copied().unwrap_or(0.0);
+                // A round without a match counts for none that starts later.
+                let played = if wins.is_some() { before + 1.0 } else { 0.0 };
                 tick.set_resource(COUNTED, &[round, played]);
                 if let Some(wins) = wins {
                     count(tick, &units, wins);

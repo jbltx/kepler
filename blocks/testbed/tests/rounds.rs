@@ -359,6 +359,26 @@ fn counts(runtime: &Runtime, who: &str) -> [f64; 2] {
     ]
 }
 
+/// Rounds that a pause alone carried on belong to no match.
+#[test]
+fn a_match_that_starts_later_counts_no_round_before_it() {
+    let mut runtime = native("rounds-match-later");
+    set(&mut runtime, "rounds_team", "hero", &[1.0]);
+    set(&mut runtime, "rounds_team", "foe-1", &[2.0]);
+    set(&mut runtime, "rounds_pause", "hero", &[2.0]);
+    fell(&mut runtime, "foe-1");
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "foe-1"), [0.0, 0.0]);
+    next_round(&mut runtime);
+    set(&mut runtime, "rounds_match", "hero", &[3.0]);
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "foe-1"), [0.0, 0.0]);
+    fell(&mut runtime, "foe-1");
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "hero"), [1.0, 0.0]);
+    assert_eq!(counts(&runtime, "foe-1"), [0.0, 1.0]);
+}
+
 #[test]
 fn each_unit_shows_the_counts_of_its_team_also_one_that_came_in_or_changed_teams() {
     let mut runtime = native("rounds-match-join");
