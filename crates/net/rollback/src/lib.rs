@@ -31,6 +31,16 @@
 //! Each session keeps a [`Journal`] of the confirmed ticks: their pads and hashes, and with
 //! [`Config::systems`] the hash after each system. Each peer saves its own, and
 //! `kepler replay compare <a> <b>` names the first tick and the first system whose state differs.
+//!
+//! **Time.** Peers never start at the same moment, and one that runs ahead has the most to run
+//! again, and waits at each late datagram. Each datagram says how far its sender sees itself ahead
+//! of the receiver, so [`Session::early`] says how far this peer really is, whatever the lag. The
+//! caller runs a little slower until it isn't.
+//!
+//! **Other peers aren't trusted.** What one sends can make this peer wait, run ticks again or find
+//! a desync, but never more than [`Config::window`] ticks a frame, and it holds a bounded number of
+//! their inputs and hashes. Only the journal grows, by one entry a tick: a caller that plays for
+//! long takes its entries with [`Session::take_entries`].
 
 use kepler_ecs::World;
 use kepler_netsim::{Channel, SendError, Transport};
@@ -184,8 +194,9 @@ pub struct Entry {
     pub systems: Vec<(String, u64)>,
 }
 
-/// What a peer ran: every confirmed tick from the start of the session. Peers that ran the same
-/// have the same journal, but for [`me`](Journal::me) and [`desync`](Journal::desync).
+/// What a peer ran: every confirmed tick from the start of the session, or since the caller last
+/// [took them](Session::take_entries). Peers that ran the same have the same journal, but for
+/// [`me`](Journal::me) and [`desync`](Journal::desync).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     /// The [`NAME`](Game::NAME) of the game.
@@ -268,8 +279,8 @@ pub struct Stats {
     pub checked: u64,
 }
 
-/// Pads past this many ticks after the first one missing of a player are dropped: no peer runs
-/// that far ahead, so only a broken one sends them.
+/// Pads past this many ticks after the one that runs next are dropped: no peer runs that far ahead,
+/// so only a broken one sends them. Hashes of other peers that come this much too late too.
 const MOST_AHEAD: u64 = 1024;
 
 /// How many of its last checked hashes a peer sends with each datagram, so that a lost one comes
@@ -289,6 +300,10 @@ struct Packet<P> {
     /// The sender's state hashes of its last checked ticks.
     #[serde(default)]
     hashes: Vec<(u64, u64)>,
+    /// How many ticks the sender ran past what it has heard of the receiver. See
+    /// [`Session::early`].
+    #[serde(default)]
+    lead: i64,
 }
 
 /// One peer's copy of the game.
@@ -317,10 +332,15 @@ pub struct Session<G: Pads> {
     systems: BTreeMap<u64, Vec<(String, u64)>>,
     /// The hashes of the last checked ticks of this peer's, the newest last.
     checked: Vec<(u64, u64)>,
+    /// The hashes of this peer's checked ticks, for those of others that come late. Of the last
+    /// [`MOST_AHEAD`] ticks.
+    mine: BTreeMap<u64, u64>,
     /// Hashes of other peers, by tick and player, for ticks this one hasn't confirmed yet.
     theirs: BTreeMap<(u64, usize), u64>,
-    /// The ticks whose hash was compared with each peer's, by tick and player.
+    /// The ticks whose hash was compared with each peer's, by tick and player. Of those in `mine`.
     compared: BTreeSet<(u64, usize)>,
+    /// The `lead` that each other player said last.
+    leads: Vec<i64>,
     desync: Option<Desync>,
     /// Whether the caller has been told of the desync.
     told: bool,
@@ -357,8 +377,10 @@ impl<G: Pads> Session<G> {
             hashes: vec![],
             systems: BTreeMap::new(),
             checked: vec![],
+            mine: BTreeMap::new(),
             theirs: BTreeMap::new(),
             compared: BTreeSet::new(),
+            leads: vec![0; config.players],
             desync: None,
             told: false,
             journal: Journal {
@@ -420,6 +442,47 @@ impl<G: Pads> Session<G> {
         &self.journal
     }
 
+    /// The entries of the [`journal`](Self::journal) since the last call, in order of the ticks. The
+    /// journal forgets them, so that a long session doesn't grow.
+    pub fn take_entries(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.journal.ticks)
+    }
+
+    /// The player whom the session waits for, if [`advance`](Self::advance) wouldn't run the next
+    /// tick now: the one with the oldest input missing, or who acknowledged the fewest of ours.
+    #[must_use]
+    pub fn waits_for(&self) -> Option<usize> {
+        let others = || (0..self.config.players).filter(|&p| p != self.config.me);
+        if self.tick >= self.confirmed() + self.config.window {
+            return others().min_by_key(|&p| self.next[p]);
+        }
+        // A peer needs our inputs to run on, so it never sends its own far past the last of ours
+        // that it has. One that does would have us keep and send them all for ever.
+        let most = 2 * (self.config.window + self.config.delay) + 1;
+        others()
+            .min_by_key(|&p| self.acked[p])
+            .filter(|&p| self.tick >= self.acked[p] + most)
+    }
+
+    /// How many ticks this peer runs ahead of the one furthest behind, by what both see of each
+    /// other. Below 0 if it is itself behind them all. About 0 once the peers run side by side, at
+    /// any lag that is the same both ways. Slow down a little while it is above 1, so that no peer
+    /// always waits and runs the most again.
+    #[must_use]
+    pub fn early(&self) -> i64 {
+        (0..self.config.players)
+            .filter(|&p| p != self.config.me)
+            .map(|p| (self.lead(p) - self.leads[p]) / 2)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// How many ticks this peer ran past the last one that it knows `peer` ran.
+    fn lead(&self, peer: usize) -> i64 {
+        let signed = |tick: u64| i64::try_from(tick).unwrap_or(i64::MAX);
+        signed(self.tick) - signed(self.next[peer].saturating_sub(self.config.delay))
+    }
+
     /// The local player's input, for the first tick without one: given each frame, that is the
     /// tick [`delay`](Config::delay) after the one that runs next. A tick that runs without one
     /// takes the last one again. Returns the tick, or `None` while the session waits and every tick
@@ -479,6 +542,7 @@ impl<G: Pads> Session<G> {
                     first: rest.first().map_or(self.next[me], |(tick, _)| *tick),
                     pads: rest[..count].iter().map(|(_, pad)| pad.clone()).collect(),
                     hashes: hashes.clone(),
+                    lead: self.lead(peer),
                 };
                 let bytes = serde_json::to_vec(&packet).map_err(Error::Encode)?;
                 if bytes.len() <= transport.max_datagram() {
@@ -501,26 +565,41 @@ impl<G: Pads> Session<G> {
         }
     }
 
+    /// Runs again from the oldest wrong guess to the present, and no further: the same tick, as it
+    /// should have been. Returns how many ticks it ran again, 0 if no guess was wrong.
+    /// [`advance`](Self::advance) does it first too. Call it before, to see what a correction moved,
+    /// such as to smooth it.
+    ///
+    /// # Errors
+    /// If a system wrote a NaN, or the state can't be saved or loaded.
+    pub fn correct(&mut self) -> Result<u64, Error> {
+        let Some(wrong) = self.wrong.take() else {
+            return Ok(0);
+        };
+        let to = self.tick;
+        self.game.world_mut().load(&self.snapshots[&wrong])?;
+        self.tick = wrong;
+        while self.tick < to {
+            self.step()?;
+        }
+        let rolled_back = to - wrong;
+        self.stats.rollbacks += 1;
+        self.stats.rolled_back += rolled_back;
+        self.stats.most_rolled_back = self.stats.most_rolled_back.max(rolled_back);
+        Ok(rolled_back)
+    }
+
     /// Runs again from the oldest wrong guess to the present, then the next tick, unless that
     /// would run too far past the inputs that are missing.
     ///
     /// # Errors
     /// If a system wrote a NaN, or the state can't be saved or loaded.
     pub fn advance(&mut self) -> Result<Advance, Error> {
-        let mut advance = Advance::default();
-        if let Some(wrong) = self.wrong.take() {
-            let to = self.tick;
-            self.game.world_mut().load(&self.snapshots[&wrong])?;
-            self.tick = wrong;
-            while self.tick < to {
-                self.step()?;
-            }
-            advance.rolled_back = to - wrong;
-            self.stats.rollbacks += 1;
-            self.stats.rolled_back += advance.rolled_back;
-            self.stats.most_rolled_back = self.stats.most_rolled_back.max(advance.rolled_back);
-        }
-        if self.tick < self.confirmed() + self.config.window {
+        let mut advance = Advance {
+            rolled_back: self.correct()?,
+            ..Advance::default()
+        };
+        if self.waits_for().is_none() {
             self.step()?;
             advance.ran = true;
         } else {
@@ -540,11 +619,14 @@ impl<G: Pads> Session<G> {
         let me = self.config.me;
         // Never past what was sent: a broken peer's ack would skip inputs.
         self.acked[from] = self.acked[from].max(packet.ack.min(self.next[me]));
+        // No peer runs further ahead than both windows: a broken one can't slow us for ever.
+        let most = i64::try_from(2 * (self.config.window + self.config.delay)).unwrap_or(i64::MAX);
+        self.leads[from] = packet.lead.clamp(-most, most);
         let mut new = 0;
         // `receive` checked that the last tick counts.
         let end = packet.first + packet.pads.len() as u64;
         for (tick, pad) in (packet.first..end).zip(packet.pads) {
-            if tick < self.next[from] || tick > self.next[from] + MOST_AHEAD {
+            if tick < self.next[from] || tick > self.tick + MOST_AHEAD {
                 continue;
             }
             if self.known[from].contains_key(&tick) {
@@ -569,13 +651,8 @@ impl<G: Pads> Session<G> {
                 continue;
             }
             if tick < self.settled {
-                // The journal has each confirmed tick, at its index: a hash that came late
-                // still meets this peer's.
-                let mine = usize::try_from(tick)
-                    .ok()
-                    .and_then(|i| self.journal.ticks.get(i))
-                    .map(|entry| entry.hash);
-                if let Some(mine) = mine {
+                // A hash that came late still meets this peer's.
+                if let Some(mine) = self.mine.get(&tick).copied() {
                     self.compare(tick, from, mine, theirs);
                 }
             } else {
@@ -669,6 +746,7 @@ impl<G: Pads> Session<G> {
                     self.checked.remove(0);
                 }
                 self.checked.push((tick, hash));
+                self.mine.insert(tick, hash);
                 let waiting = self.theirs.range((tick, 0)..=(tick, usize::MAX));
                 let waiting: Vec<_> = waiting.map(|(&(_, p), &h)| (p, h)).collect();
                 for (peer, theirs) in waiting {
@@ -678,6 +756,9 @@ impl<G: Pads> Session<G> {
         }
         self.settled = self.settled.max(settled);
         self.theirs = self.theirs.split_off(&(settled, 0));
+        let late = settled.saturating_sub(MOST_AHEAD);
+        self.mine = self.mine.split_off(&late);
+        self.compared = self.compared.split_off(&(late, 0));
         self.snapshots = self.snapshots.split_off(&settled);
         self.used = self.used.split_off(&settled);
         self.systems = self.systems.split_off(&settled);
