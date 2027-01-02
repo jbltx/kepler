@@ -283,3 +283,39 @@ fn a_folder_that_is_no_project_has_no_playtests() {
     let (code, _) = play(&ada, &json!([]));
     assert_ne!(code, 0);
 }
+
+/// The hub's player and `kepler play` run the same project the same way, to the state hash.
+#[test]
+fn a_hub_playtest_ends_as_kepler_play_does() {
+    let (project, _hub) = project();
+    let ada = project.agent("ada");
+    let steps = json!([
+        { "set": { "Push": 1 } },
+        { "advance": 0.5 },
+        { "set": { "Push": 0.25 }, "player": 1 },
+        { "advance": 1 },
+    ]);
+    let script = json!({ "seed": "0000000000000007", "steps": steps });
+    let (code, answer) = ada.send_to(&["playtest", "Field"], &script);
+    assert_eq!(code, 0, "{answer}");
+    let report = &answer["reply"]["report"];
+
+    let root = project.root.to_str().unwrap();
+    let file = project.root.join("script.json");
+    std::fs::write(&file, script.to_string()).unwrap();
+    let out = project.root.join("script.replay");
+    let kepler = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_kepler"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let (file, out) = (file.to_str().unwrap(), out.to_str().unwrap());
+    kepler(&["play", root, "--script", file, "--out", out]);
+    let checked = kepler(&["replay", "check", out, "--project", root, "--json"]);
+    let checked: Value = serde_json::from_str(&checked).unwrap();
+    assert_eq!(checked["hash"], report["hash"], "{checked} {report}");
+    assert_eq!(report["ticks"], 90);
+}
