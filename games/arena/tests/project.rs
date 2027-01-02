@@ -175,6 +175,20 @@ fn the_hero_walks_at_its_speed() {
     assert!(z.abs() < 0.05, "{z}");
 }
 
+/// Nobody writes who walks the hero: the player who holds its role does, and nobody once they leave
+/// it. A goblin that a player controls has no walk speed, so the walk leaves it alone.
+#[test]
+fn the_walk_follows_the_seat_of_the_hero() {
+    let mut runtime = native();
+    assert!(runtime.seat(1, Some("goblin-mind")));
+    assert!(runtime.seat(0, None));
+    let goblin = runtime.entity("goblin-1").unwrap();
+    assert_eq!(runtime.player_of(goblin), Some(1));
+    play(&mut runtime, "move-right.json");
+    let [x, _, z] = place(&runtime, "player-1");
+    assert!(x.abs() < 0.05 && z.abs() < 0.05, "{x}, {z}");
+}
+
 /// The files of `folder`, by their paths in it.
 fn texts(folder: &Path, inside: &str, files: &mut BTreeMap<String, String>) {
     for entry in fs::read_dir(folder.join(inside)).unwrap() {

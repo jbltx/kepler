@@ -80,7 +80,7 @@ models = ["models"]
 figures = "figures.toml"
 cameras = "cameras.toml"
 
-# The first who joins plays the hero, and is player 0 of walk_driver below.
+# The first who joins plays the hero, and walks it.
 [[roles]]
 name = "hero"
 seats = 1
@@ -130,7 +130,7 @@ motion = "dynamic"
 [[starts]]
 scene = "Arena"
 placement = "player-1"
-components = { walk_driver = [0], perception_side = [1], rounds_team = [1], rounds_lives = [2], rounds_spawn = [0, 0.4, -8], rounds_cue = [1] }
+components = { perception_side = [1], rounds_team = [1], rounds_lives = [2], rounds_spawn = [0, 0.4, -8], rounds_cue = [1] }
 
 [[starts]]
 scene = "Arena"

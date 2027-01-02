@@ -1,11 +1,14 @@
-//! Walks each unit with `walk_driver` by what its player sends: `WalkForward` and `WalkRight`, at
-//! the unit's `WalkSpeed`. It sets the body's velocity along the ground each tick, and keeps how
-//! fast the body falls. Nothing sent stops the unit.
+//! Walks each unit by what its player sends: `WalkForward` and `WalkRight`, at the unit's
+//! `WalkSpeed`. The player is the one in its `walk_driver`, or without one, the player who controls
+//! it. It sets the body's velocity along the ground each tick, and keeps how fast the body falls.
+//! Nothing sent stops the unit.
 
+use kepler_sdk::alloc::collections::BTreeMap;
 use kepler_sdk::math;
 use kepler_sdk::{Access, Entity, System, Tick, component};
 
-/// `[player]`: who walks the unit, from 0 in the order the players joined. Only read.
+/// `[player]`: who walks the unit, from 0 in the order the players joined, instead of the player
+/// who controls it. Only read.
 const DRIVER: &str = "walk_driver";
 /// `[x, z]`: the way ahead on the ground, of any length. Without it, or at length 0, [`AHEAD`].
 /// Only read.
@@ -33,10 +36,7 @@ impl System for Walk {
     const WRITES: &'static [Access] = &[];
 
     fn run(tick: &mut Tick) {
-        for unit in tick.entities(DRIVER) {
-            let Some(player) = driver(tick, unit) else {
-                continue;
-            };
+        for (unit, player) in walkers(tick) {
             let forward = axis(tick.action(player, FORWARD));
             let right = axis(tick.action(player, RIGHT));
             // Both at once walk no faster than one.
@@ -70,11 +70,28 @@ fn within(x: f64, z: f64, most: f64) -> [f64; 2] {
     }
 }
 
-/// The player that walks `unit`, if it is one that plays.
+/// Each unit that a player walks, with that player, the lowest unit first: the one in its
+/// `walk_driver`, or without one, the player who controls it, if it has the attribute [`SPEED`]. A
+/// player who sends no actions walks nothing.
+fn walkers(tick: &Tick) -> BTreeMap<Entity, u32> {
+    let mut walkers: BTreeMap<Entity, u32> = (tick.controlled().into_iter())
+        .filter(|(unit, _)| tick.has_attribute(*unit, SPEED))
+        .collect();
+    for unit in tick.entities(DRIVER) {
+        match driver(tick, unit) {
+            Some(player) => walkers.insert(unit, player),
+            None => walkers.remove(&unit),
+        };
+    }
+    walkers.retain(|_, player| *player < tick.players());
+    walkers
+}
+
+/// The player in the `walk_driver` of `unit`, if it is a whole number.
 fn driver(tick: &Tick, unit: Entity) -> Option<u32> {
     let value = *tick.get(DRIVER, unit)?.first()?;
     let player = value as u32;
-    (f64::from(player) == value && player < tick.players()).then_some(player)
+    (f64::from(player) == value).then_some(player)
 }
 
 /// An action as a way along one axis, from -1 to 1.

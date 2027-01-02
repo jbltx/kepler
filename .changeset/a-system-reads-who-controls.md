@@ -13,4 +13,4 @@ Two changes of behaviour come with it:
 - A player's input activates abilities on the entity of their seat only, not on every entity that their role controls.
 - A role's `controls` counts also in a project where no ability is bound to an input: `seat_entity` gives the seat's entity there too, and the content hash holds what each role controls.
 
-The walk block, now 1.1.0, walks a unit for the player who controls it when no `walk_driver` says otherwise, if the unit has `WalkSpeed`.
+The walk block, now 1.1.0, walks a unit for the player who controls it when no `walk_driver` says otherwise, if the unit has `WalkSpeed`. Arena no longer writes `walk_driver`.
