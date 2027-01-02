@@ -9,7 +9,7 @@
 //!
 //! A player sends its actions when they change. The runtime forgets them after each tick, so the
 //! server gives the run again, before each tick, the last actions of each player that still plays.
-//! Those go in the replay too.
+//! Those go in the replay too. So each change counts, however late it comes: see [`Config::holds`].
 
 use std::{
     cell::RefCell,
@@ -41,6 +41,12 @@ pub const TAKE: &str = "take ";
 pub const SEAT: &str = "seat ";
 /// What the server answers when no role takes the player.
 pub const WATCH: &str = "watch";
+
+/// A player sends its actions once, when they change, so a change is never refused for its tick.
+const CONFIG: Config = Config {
+    holds: true,
+    ..Config::DEFAULT
+};
 
 /// The project's roles, and the runtime's player of each player on the wire that took a seat.
 #[derive(Clone)]
@@ -115,13 +121,15 @@ impl Rules<Input> for Seating {
 
 /// Gives the run, for its next tick, the last actions of each player that still plays: the runtime
 /// forgets them after each tick, and a player sends them only when they change. Those it sends for
-/// the tick come after, and replace them.
+/// the tick come after, and replace them. Actions that are all 0 are as none, so a player that let go
+/// of its keys adds nothing to the replay.
 fn hold(host: &mut Host<Run, Seating>, seating: &Seating) -> Result<(), Failure> {
     let playing: Vec<u32> = seating.players.borrow().values().copied().collect();
     let held: Vec<Input> = host
         .game()
         .held()
-        .filter(|actions| playing.contains(&actions.player) && !actions.values.is_empty())
+        .filter(|actions| playing.contains(&actions.player))
+        .filter(|actions| actions.values.values().any(|value| *value != 0.0))
         .map(|actions| actions.clone().into())
         .collect();
     for input in held {
@@ -141,7 +149,7 @@ pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
         tick_micros: 1_000_000 / options.tick_rate,
         most_players: options.players,
         keep: options.keep,
-        ..Config::DEFAULT
+        ..CONFIG
     };
     let mut host = Host::with_rules(
         project.start(SEED)?,
@@ -378,7 +386,7 @@ mod tests {
         let header = folder
             .header(SEED)
             .unwrap_or_else(|Failure(_, why)| panic!("{why}"));
-        let mut host = Host::with_rules(start(), header, Config::DEFAULT, seating.clone()).unwrap();
+        let mut host = Host::with_rules(start(), header, CONFIG, seating.clone()).unwrap();
         let mut now = 0;
         let mut ticks = |host: &mut Host<Run, Seating>, count: u32| {
             for _ in 0..count {
@@ -416,9 +424,86 @@ mod tests {
         assert_eq!(hums(&folder, host.game()), 7.0);
 
         let (replay, run) = host.finish().unwrap();
+        // The press before the seat at tick 0, one held for ticks 1 to 5, its release alone, then
+        // one held for 2 ticks. This test gives a press before the server looks at what is held, so
+        // the tick of a press has it twice.
+        let given = |tick| {
+            let inputs = replay.inputs_at(tick);
+            inputs.filter(|i| matches!(i, Input::Actions(_))).count()
+        };
+        let counts: Vec<usize> = (0..14).map(given).collect();
+        assert_eq!(counts, [1, 2, 1, 1, 1, 1, 1, 0, 0, 2, 1, 0, 0, 0]);
         let again = kepler_replay::play(&replay, start(), start).unwrap();
         assert_eq!(again.world().hash().unwrap(), run.world().hash().unwrap());
         assert_eq!(hums(&folder, &again), 7.0);
+    }
+
+    /// A stall of the network, longer than the window for late inputs, delays the changes of the
+    /// keys. They still reach the run when they come, and the newest one wins.
+    #[test]
+    fn a_change_that_comes_too_late_still_counts() {
+        use kepler_netsim::{Impairments, Network, Side};
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/seated");
+        let folder = Folder::read(&folder).unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        let seating = Seating::new(Seats::new(folder.project()));
+        let start = || {
+            folder
+                .start(SEED)
+                .unwrap_or_else(|Failure(_, why)| panic!("{why}"))
+        };
+        let header = folder
+            .header(SEED)
+            .unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        let mut host = Host::with_rules(start(), header, CONFIG, seating.clone()).unwrap();
+        let mut network = Network::symmetric(1, Impairments::NONE);
+        let mut client = kepler_wire::Client::new();
+        let pilot = host.connect();
+        client.join(&mut network.endpoint(Side::B), 0).unwrap();
+        host.receive(pilot, &mut network.endpoint(Side::A), 0)
+            .unwrap();
+        client.receive(&mut network.endpoint(Side::B), 0);
+        host.input(seating.take(pilot, b"take agent").1.unwrap())
+            .unwrap();
+        // The client sends its changes, and the server ticks without them, then reads them.
+        let mut late = |host: &mut Host<Run, Seating>, changes: &[(u64, f64)], ticks: u32| {
+            for (tick, value) in changes {
+                let bytes = serde_json::to_vec(&hum(*value)).unwrap();
+                client.input(*tick, bytes).unwrap();
+            }
+            client.send(&mut network.endpoint(Side::B), 0).unwrap();
+            let run = |host: &mut Host<Run, Seating>| {
+                hold(host, &seating).unwrap();
+                host.tick(0).unwrap();
+            };
+            (0..ticks).for_each(|_| run(host));
+            host.receive(pilot, &mut network.endpoint(Side::A), 0)
+                .unwrap();
+            // The server tells the client what it has.
+            run(host);
+            host.send(pilot, &mut network.endpoint(Side::A)).unwrap();
+            client.receive(&mut network.endpoint(Side::B), 0);
+            hums(&folder, host.game())
+        };
+        let stall = u32::try_from(CONFIG.late).unwrap() + 10;
+        // A press that is late: from its tick there on, the key is down.
+        assert_eq!(late(&mut host, &[(1, 1.0)], stall), 1.0);
+        // Its release is late too: the key stays down until then, and no longer.
+        let down = f64::from(1 + stall);
+        let next = host.next();
+        assert_eq!(late(&mut host, &[(next, 0.0)], stall), down);
+        assert_eq!(late(&mut host, &[], 5), down);
+        // More changes at once than a tick takes: the last is a release.
+        let next = host.next();
+        let changes: Vec<_> = (0..=CONFIG.inputs_per_tick + 2)
+            .map(|i| (next, if i % 2 == 0 { 1.0 } else { 0.0 }))
+            .chain([(next, 0.0)])
+            .collect();
+        assert_eq!(late(&mut host, &changes, stall), down);
+        assert_eq!(late(&mut host, &[], 5), down);
+
+        let (replay, run) = host.finish().unwrap();
+        let again = kepler_replay::play(&replay, start(), start).unwrap();
+        assert_eq!(again.world().hash().unwrap(), run.world().hash().unwrap());
     }
 
     #[test]

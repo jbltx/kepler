@@ -139,6 +139,52 @@ fn a_player_gives_a_tick_only_so_many_inputs() {
     assert_eq!(notes, [Note::Queued { tick: 3, at: 3 }]);
 }
 
+/// Where inputs hold, the newest always counts: late, early or one too many.
+#[test]
+fn a_host_whose_inputs_hold_refuses_none_for_its_tick() {
+    let mut host = host(Config {
+        late: 2,
+        early: 5,
+        inputs_per_tick: 2,
+        holds: true,
+        ..Config::DEFAULT
+    });
+    let (mut seat, _) = Seat::join(&mut host);
+    let (mut other, _) = Seat::join(&mut host);
+    run(&mut host, 10);
+    other.send(&mut host, &[(10, walk(1))]);
+    let notes = seat.send(
+        &mut host,
+        &[(3, walk(1)), (4, walk(1)), (5, walk(-1)), (90, walk(0))],
+    );
+    assert_eq!(
+        notes,
+        [
+            Note::Queued { tick: 3, at: 10 },
+            Note::Queued { tick: 4, at: 10 },
+            Note::Queued { tick: 5, at: 10 },
+            Note::Queued { tick: 90, at: 15 },
+        ]
+    );
+    other.send(&mut host, &[(10, walk(0))]);
+    run(&mut host, 7);
+    let (replay, _) = host.finish().unwrap();
+    let taken: Vec<_> = (replay.inputs.iter())
+        .map(|timed| (timed.tick, timed.input.clone()))
+        .collect();
+    assert_eq!(
+        taken,
+        [
+            (10, Action::Move([1, 0])),
+            (10, Action::Move([-1, 0])),
+            (10, Action::Move([1, 0])),
+            (10, Action::Move([0, 0])),
+            (15, Action::Move([0, 0])),
+        ],
+        "the third took the place of the second, and the other player's stay"
+    );
+}
+
 #[test]
 fn the_game_and_the_rules_refuse_what_they_dont_take() {
     let rules = |player: Player, input: &Action| player == Player(0) || *input != Action::Restart;

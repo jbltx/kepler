@@ -44,6 +44,12 @@ pub struct Config {
     pub early: u64,
     /// The most inputs that one player may give one tick.
     pub inputs_per_tick: usize,
+    /// Whether an input is all that its player holds until its next one, so that the game goes on
+    /// with the newest. Then the window and [`Config::inputs_per_tick`] refuse none, as a lost
+    /// release would leave a key down: a late input goes in at the next tick however late it is, one
+    /// that is too early at the last tick of the window, and one too many replaces the player's
+    /// last input of that tick. Inputs arrive in the order they were made, so the newest wins.
+    pub holds: bool,
     /// How many ticks of the run the host keeps for its replay, at least. It takes a snapshot each
     /// eighth of that, and the replay starts at the newest one that is old enough, so the memory
     /// stays flat however long the host runs. 0 keeps the whole run, and the memory then grows
@@ -52,14 +58,15 @@ pub struct Config {
 }
 
 impl Config {
-    /// 60 ticks a second, 8 players, inputs up to 10 ticks late and 2 seconds early, 8 per tick, and
-    /// a replay of the last minute.
+    /// 60 ticks a second, 8 players, inputs up to 10 ticks late and 2 seconds early, 8 per tick, each
+    /// for its tick alone, and a replay of the last minute.
     pub const DEFAULT: Config = Config {
         tick_micros: 16_667,
         most_players: 8,
         late: 10,
         early: 120,
         inputs_per_tick: 8,
+        holds: false,
         keep: 3600,
     };
 }
@@ -316,28 +323,38 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
     /// Checks an input against the window, the action set and the rules, and keeps it for its tick.
     fn queue(&mut self, player: Player, tick: u64, bytes: &[u8]) -> Result<u64, Refused> {
         let next = self.next();
-        if tick.saturating_add(self.config.late) < next {
-            return Err(Refused::TooLate { tick, next });
+        let last = next.saturating_add(self.config.early);
+        if !self.config.holds {
+            if tick.saturating_add(self.config.late) < next {
+                return Err(Refused::TooLate { tick, next });
+            }
+            if tick > last {
+                return Err(Refused::TooEarly { tick, next });
+            }
         }
-        if tick > next.saturating_add(self.config.early) {
-            return Err(Refused::TooEarly { tick, next });
-        }
-        let at = tick.max(next);
+        let at = tick.clamp(next, last);
         let input: G::Input =
             serde_json::from_slice(bytes).map_err(|e| Refused::NotAnInput(e.to_string()))?;
         if !self.rules.allows(player, &input) {
             return Err(Refused::NotAllowed);
         }
         let waiting = self.queued.entry(at).or_default();
-        if waiting.iter().filter(|q| q.player == player).count() >= self.config.inputs_per_tick {
-            return Err(Refused::TooMany { tick });
-        }
-        waiting.push(Queued {
+        let queued = Queued {
             player,
             tick,
             input,
-        });
-        Ok(at)
+        };
+        if waiting.iter().filter(|q| q.player == player).count() < self.config.inputs_per_tick {
+            waiting.push(queued);
+            return Ok(at);
+        }
+        match waiting.iter_mut().rfind(|q| q.player == player) {
+            Some(newest) if self.config.holds => {
+                *newest = queued;
+                Ok(at)
+            }
+            _ => Err(Refused::TooMany { tick }),
+        }
     }
 
     /// Gives the game the inputs of the next tick, by player and then in the order they came, runs

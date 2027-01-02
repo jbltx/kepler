@@ -426,6 +426,63 @@ bindings:
         assert!(sent.iter().all(|actions| actions.player == 1), "{sent:?}");
     }
 
+    /// A release that reaches the server too late for its tick goes in when it comes. Until then the
+    /// server's key is down and the player's is up. After it, the player predicts what the server has
+    /// again.
+    #[test]
+    fn the_prediction_follows_a_release_that_came_late() {
+        use crate::join::{Remote, tests::Sim};
+        use kepler_netsim::{Impairments, Network, Side};
+        use kepler_server::{Config, Host};
+        const TICK: u64 = 16_667;
+        let project = project(false);
+        let mut drive = Drive::new(&project);
+        let mut theirs = show(project.clone());
+        let config = Config {
+            holds: true,
+            ..Config::DEFAULT
+        };
+        let game = theirs.start();
+        let header = game.runtime().header();
+        let mut host = Host::new(game, header, config).unwrap();
+        let network = Rc::new(RefCell::new(Network::symmetric(7, Impairments::NONE)));
+        let mut link = Sim(network.clone(), Side::A);
+        let id = host.connect();
+        let now = Rc::new(std::cell::Cell::new(0));
+        let clock = now.clone();
+        let remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
+        let remote = remote.with_clock(move || clock.get());
+        let mut player = Player::owned(show(project), Some(Owner::Server(Box::new(remote))));
+        let (press, release) = (30, 60);
+        let stall = release..release + config.late + 15;
+        for tick in 0..150 {
+            now.set(now.get() + TICK);
+            network.borrow_mut().advance_to(now.get());
+            if !stall.contains(&tick) {
+                host.receive(id, &mut link, now.get()).unwrap();
+            }
+            host.tick(now.get()).unwrap();
+            if host.players().next().is_some() {
+                host.send(id, &mut link).unwrap();
+            }
+            if tick == press || tick == release {
+                player.input(drive.key("Key.K", tick == press));
+            }
+            player.advance(Duration::from_micros(TICK)).unwrap();
+            if tick == stall.end - 1 {
+                let pushed = offset(host.game()) - host.next() as f64;
+                assert!(pushed > (stall.end - press - 10) as f64, "{pushed}: held");
+            }
+        }
+        let pushed = |played: &Played| offset(played) - played.world().tick() as f64;
+        assert!(
+            pushed(host.game()) < (stall.end - press + 5) as f64,
+            "let go"
+        );
+        assert!(player.ticks() >= host.next(), "it predicts");
+        assert_eq!(pushed(player.game()), pushed(host.game()));
+    }
+
     /// A key held while the server's answer comes was captured for player 0. The seat comes in the
     /// frame's draw, after the window took the held keys, so they don't go to the server then: they
     /// are another player's.
