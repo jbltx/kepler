@@ -14,7 +14,7 @@ use kepler_protocol::playtest::{Expect, Script as Playtest, Step};
 use kepler_replay::Game;
 use kepler_runtime::{Actions, Runtime};
 use kepler_script::{Engine, Script};
-use kepler_ugas::{AttributeId, TagId};
+use kepler_ugas::{AttributeId, EffectId, EffectSpec, TagId, apply_from_world};
 
 const SEED: u64 = 7;
 
@@ -37,11 +37,30 @@ fn loaded() -> Project {
 }
 
 fn native() -> Runtime {
+    seated(run(&loaded()))
+}
+
+/// `project` with the blocks' native code, and nobody seated.
+fn run(project: &Project) -> Runtime {
     let scripts = BLOCKS.map(|(block, script)| {
         let script = Script::native(script).unwrap();
         (block.to_owned(), (script, 1))
     });
-    seated(Runtime::new(&loaded(), BTreeMap::from(scripts), SEED).unwrap())
+    Runtime::new(project, BTreeMap::from(scripts), SEED).unwrap()
+}
+
+/// Arena with more components on `player-1`.
+fn with_hero(components: &[(&str, &[f64])]) -> Project {
+    let mut project = loaded();
+    let hero = project
+        .starts
+        .iter_mut()
+        .find(|s| s.placement == "player-1");
+    let hero = hero.unwrap();
+    for (name, value) in components {
+        hero.components.insert((*name).to_owned(), value.to_vec());
+    }
+    project
 }
 
 /// Seats the player of a playtest as a server seats the first who joins.
@@ -187,6 +206,131 @@ fn the_walk_follows_the_seat_of_the_hero() {
     play(&mut runtime, "move-right.json");
     let [x, _, z] = place(&runtime, "player-1");
     assert!(x.abs() < 0.05 && z.abs() < 0.05, "{x}, {z}");
+}
+
+/// The options of arena's copy of the walk block that arena doesn't use: a player who walks the
+/// hero without its seat, and another way ahead. A driver that is no player walks nobody.
+#[test]
+fn a_walk_driver_and_a_facing_replace_the_seat_and_the_way_ahead() {
+    let back: &[f64] = &[0.0, 2.0];
+    for (driver, facing, want) in [
+        (0.0, [0.0, 0.0], 5.0),
+        (0.0, [0.0, 2.0], -5.0),
+        (0.5, [0.0, 2.0], 0.0),
+    ] {
+        let project = with_hero(&[("walk_driver", &[driver]), ("walk_facing", &facing)]);
+        let mut runtime = run(&project);
+        play(&mut runtime, "move-right.json");
+        let [x, _, _] = place(&runtime, "player-1");
+        assert!(
+            (f64::from(x) - want).abs() < 0.2,
+            "{driver} {facing:?}: {x}"
+        );
+    }
+    // The seat's player still walks it if the project says only the way ahead.
+    let mut runtime = seated(run(&with_hero(&[("walk_facing", back)])));
+    play(&mut runtime, "move-right.json");
+    let [x, _, _] = place(&runtime, "player-1");
+    assert!((x + 5.0).abs() < 0.2, "{x}");
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Changes one place of a file.
+fn edit(file: &Path, from: &str, to: &str) {
+    let text = fs::read_to_string(file).unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    fs::write(file, text.replace(from, to)).unwrap();
+}
+
+/// A copy of arena that plays a match, as the rounds block's KB says: with the document that arena
+/// left out, its set on the hero, and `Match` after `Rounds`.
+fn with_match() -> Project {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("arena-match");
+    let _ = fs::remove_dir_all(&root);
+    copy(&folder(), &root);
+    let document = "rounds/entities/rounds_match.yaml";
+    fs::copy(
+        folder().join("../../blocks").join(document),
+        root.join("blocks").join(document),
+    )
+    .unwrap();
+    edit(
+        &root.join("entities/controllers.yaml"),
+        "  - name: SpellcastingSet\n",
+        "  - name: SpellcastingSet\n  - name: RoundsMatchAttributeSet\n",
+    );
+    let project = root.join("project.toml");
+    edit(
+        &project,
+        "    \"rounds/Rounds\",\n",
+        "    \"rounds/Rounds\",\n    \"rounds/Match\",\n",
+    );
+    edit(
+        &project,
+        "systems = [\"Rounds\"]",
+        "systems = [\"Rounds\", \"Match\"]",
+    );
+    edit(
+        &project,
+        "rounds_lives = [2]",
+        "rounds_lives = [2], rounds_match = [2], rounds_pause = [30]",
+    );
+    kepler_project::load(&root).unwrap_or_else(|problems| panic!("{problems:#?}"))
+}
+
+/// Arena leaves the block's match out, and can take it in. Then a round that the hero wins counts,
+/// the next one starts after the pause, and two won rounds end the match.
+#[test]
+fn arena_can_take_in_the_match_of_its_rounds() {
+    let project = with_match();
+    let mut runtime = seated(run(&project));
+    let win = |runtime: &mut Runtime| {
+        for goblin in ["goblin-1", "goblin-2"] {
+            let goblin = runtime.entity(goblin).unwrap();
+            let health = AttributeId::of("Health");
+            let up = |runtime: &Runtime| {
+                let view = kepler_ugas::view(runtime.world(), goblin).unwrap();
+                view.current(health) > Some(0.0)
+            };
+            while up(runtime) {
+                let claw = EffectSpec::new(EffectId::of("ReachEffect"));
+                apply_from_world(runtime.world_mut(), goblin, claw).unwrap();
+            }
+        }
+        runtime.tick().unwrap();
+        assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    };
+    win(&mut runtime);
+    let score = |runtime: &Runtime| runtime.values("rounds_score").unwrap();
+    assert_eq!(score(&runtime), [1.0, 1.0, 2.0, 0.0]);
+    for _ in 0..30 {
+        runtime.tick().unwrap();
+    }
+    assert_eq!(runtime.values("rounds_clock").unwrap()[0], 2.0);
+    win(&mut runtime);
+    assert_eq!(score(&runtime), [1.0, 2.0, 2.0, 0.0]);
+    let hero = runtime.entity("player-1").unwrap();
+    let view = kepler_ugas::view(runtime.world(), hero).unwrap();
+    assert_eq!(view.current(AttributeId::of("RoundsWon")), Some(2.0));
+    assert_eq!(view.all_tag_count(TagId::of("Match.Won")), 1);
+    drop(view);
+    for _ in 0..30 {
+        runtime.tick().unwrap();
+    }
+    assert_eq!(score(&runtime), Vec::<f64>::new());
+    assert_eq!(runtime.values("rounds_clock").unwrap()[0], 1.0);
 }
 
 /// The files of `folder`, by their paths in it.
