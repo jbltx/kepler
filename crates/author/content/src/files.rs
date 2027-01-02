@@ -30,6 +30,21 @@ pub trait Files {
     /// If it isn't a file that can be read.
     fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>>;
 
+    /// The whole file at `path`, which may have at most `most` bytes. A part of a file would read
+    /// as a shorter one that is whole, and lose what it says at its end.
+    ///
+    /// # Errors
+    /// As [`read`](Self::read), or `FileTooLarge` if it has more than `most` bytes.
+    fn read_whole(&self, path: &Path, most: u64) -> io::Result<Vec<u8>> {
+        // One byte more than allowed is enough to see that it's too long.
+        let bytes = self.read(path, most.saturating_add(1))?;
+        if bytes.len() as u64 > most {
+            let message = format!("{} has more than {most} bytes", path.display());
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, message));
+        }
+        Ok(bytes)
+    }
+
     /// The names in the folder at `path`, each with what it is, in no given order.
     ///
     /// # Errors
@@ -250,5 +265,31 @@ mod tests {
         assert_eq!(files.read(Path::new("project.toml"), 2).unwrap(), b"na");
         assert_eq!(files.read(Path::new("project.toml"), 99).unwrap(), b"name");
         assert!(files.read(Path::new("documents"), 9).is_err());
+    }
+
+    fn refuses_more_than_the_most(files: &dyn Files, path: &Path) {
+        assert_eq!(files.read_whole(path, 4).unwrap(), b"name");
+        let error = files.read_whole(path, 3).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge, "{error}");
+        assert!(error.to_string().contains("more than 3 bytes"), "{error}");
+        assert_eq!(files.read_whole(path, 0).unwrap_err().kind(), error.kind());
+    }
+
+    #[test]
+    fn memory_reads_a_whole_file_or_refuses_it() {
+        let files = memory();
+        refuses_more_than_the_most(&files, Path::new("project.toml"));
+        let missing = files.read_whole(Path::new("gone.toml"), 9).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn the_disk_reads_a_whole_file_or_refuses_it() {
+        let folder = std::env::temp_dir().join(format!("kepler-files-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("project.toml");
+        std::fs::write(&path, b"name").unwrap();
+        refuses_more_than_the_most(&Disk, &path);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

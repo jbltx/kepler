@@ -73,7 +73,7 @@ impl Look {
         const MOST_BYTES: u64 = 1 << 24;
         let text = |path: &std::path::Path| -> Result<String> {
             let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-            let bytes = files.read(path, MOST_BYTES).map_err(|e| failed(&e))?;
+            let bytes = files.read_whole(path, MOST_BYTES).map_err(|e| failed(&e))?;
             Ok(String::from_utf8(bytes).map_err(|e| failed(&e))?)
         };
         let mut look = Self::plain();

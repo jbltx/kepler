@@ -117,7 +117,7 @@ impl Table {
 const MOST_BYTES: u64 = 1 << 30;
 
 fn read(files: &dyn Files, path: &Path) -> std::io::Result<Vec<u8>> {
-    files.read(path, MOST_BYTES)
+    files.read_whole(path, MOST_BYTES)
 }
 
 fn read_text(files: &dyn Files, path: &Path) -> Result<String, String> {

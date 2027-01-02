@@ -538,7 +538,7 @@ pub fn code_in(
         } else {
             folder.join(file)
         };
-        let bytes = files.read(&file, MOST_CODE).map_err(|e| {
+        let bytes = files.read_whole(&file, MOST_CODE).map_err(|e| {
             format!(
                 "the code of the block `{}`: {}: {e}",
                 block.name,
@@ -614,7 +614,7 @@ pub fn shown_in(
     for path in &project.presentation.screens {
         let file = folder.join(path);
         let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
-        let bytes = files.read(&file, MOST_CODE).map_err(|e| failed(&e))?;
+        let bytes = files.read_whole(&file, MOST_CODE).map_err(|e| failed(&e))?;
         let text = String::from_utf8(bytes).map_err(|e| failed(&e))?;
         texts.push((path.to_string_lossy().into_owned(), text));
     }
