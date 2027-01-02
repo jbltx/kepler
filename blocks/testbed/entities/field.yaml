@@ -115,6 +115,36 @@ modifiers:
       type: ScalableFloat
       value: 0.0005
 ---
+kind: GameplayEffect
+name: NoReach
+durationPolicy: Infinite
+modifiers:
+  - attribute: ChaseReach
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 0.0
+---
+kind: GameplayEffect
+name: TinyReach
+durationPolicy: Infinite
+modifiers:
+  - attribute: ChaseReach
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 0.005
+---
+kind: GameplayEffect
+name: LessReach
+durationPolicy: Infinite
+modifiers:
+  - attribute: ChaseReach
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: -1.0
+---
 kind: Scene
 name: Field
 placements:

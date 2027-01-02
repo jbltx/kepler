@@ -38,7 +38,7 @@ Both are attributes, so each controller, level or effect can change them.
 - Of all it perceives, an agent walks to the nearest one. Of two as near, to the lower entity.
 - Whom it stands right under or on it reaches, and it keeps the way it last faced.
 - Whoever has the tag `State.Dead` neither chases nor is chased. A dead agent stands.
-- The agent walks by setting the velocity of its body along X and Z, and keeps how fast it falls. It stops a little inside its reach, and never walks past it in one tick.
+- The agent walks by setting the velocity of its body along X and Z, and keeps how fast it falls. It stops a little inside its reach, and never walks past whom it chases. A `ChaseReach` below 0 counts as 0. With 0 it walks up to them, but the rounding of the physics may keep it from ever reaching them: give it a millimetre or more.
 - A number in `chase_targets` that is no entity is skipped. An entity there without a body or a controller fails the system for that tick.
 - An agent whose controller lacks `ChaseAttributeSet` fails the system too.
 

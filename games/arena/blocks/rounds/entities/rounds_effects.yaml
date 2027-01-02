@@ -34,8 +34,8 @@ modifiers:
     operation: Override
     magnitude:
       type: ScalableFloat
-      value: 100.0  # at most the MaxHealth of the unit
-  # Arena's change: who casts gets all Mana back.
+      value: 100.0
+  # Arena's change: Health goes up to the MaxHealth of the unit at most, and who casts gets all Mana back.
   - attribute: Mana
     operation: Override
     magnitude:

@@ -4,9 +4,11 @@
 mod support;
 
 use kepler_ecs::Part;
+use kepler_physics::Physics;
 use kepler_replay::Game;
 use kepler_runtime::Runtime;
 use kepler_script::Table;
+use kepler_ugas::{EffectId, EffectSpec, apply_from_world};
 use support::{
     apart, at, component, cooked, down, entity, native, number, perceive, perceive_numbers,
     seconds, start_with,
@@ -139,6 +141,34 @@ fn whom_it_stands_right_under_it_reaches_and_keeps_its_facing() {
     assert_eq!(component(&runtime, "chase_facing", "walker-2"), None);
     let [x, z] = at(&runtime, "walker-2");
     assert!(x.abs() < 0.01 && (z + 10.0).abs() < 0.01, "{x}, {z}");
+}
+
+/// The margin inside the reach never sends an agent past whom it chases. Without a reach, or with
+/// less than one, it walks up to right under the lamp, and stands there. A walker is a ball, which
+/// rolls on a little: less than a millimetre.
+#[test]
+fn a_small_reach_never_walks_past_the_target() {
+    for (reach, at_most) in [("NoReach", 1e-4), ("TinyReach", 0.005), ("LessReach", 1e-4)] {
+        let mut runtime = native(&format!("small-{reach}"));
+        let walker = entity(&runtime, "walker-2");
+        let spec = EffectSpec::new(EffectId::of(reach));
+        apply_from_world(runtime.world_mut(), walker, spec).unwrap();
+        let mut physics = runtime.world_mut().part_mut::<Physics>(Physics::NAME);
+        let mut beside = physics.transform(walker).unwrap();
+        beside.position.x = 0.01;
+        physics.set_transform(walker, beside).unwrap();
+        drop(physics);
+        perceive(&mut runtime, "walker-2", &["lamp"]);
+        for _ in 0..120 {
+            runtime.tick().unwrap();
+            let [x, _] = at(&runtime, "walker-2");
+            assert!((-1e-3..=0.0101).contains(&x), "{reach}: {x}");
+        }
+        let [x, _] = at(&runtime, "walker-2");
+        assert!(x.abs() <= at_most, "{reach}: {x}");
+        let reached = component(&runtime, "chase_reached", "walker-2");
+        assert!(reached.is_some() || reach != "TinyReach", "{reach}");
+    }
 }
 
 /// The block's crate cooked to wasm gives the bits of the native one.

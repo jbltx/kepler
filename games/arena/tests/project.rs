@@ -175,6 +175,67 @@ fn the_hero_walks_at_its_speed() {
     assert!(z.abs() < 0.05, "{z}");
 }
 
+/// The files of `folder`, by their paths in it.
+fn texts(folder: &Path, inside: &str, files: &mut BTreeMap<String, String>) {
+    for entry in fs::read_dir(folder.join(inside)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let path = if inside.is_empty() {
+            name
+        } else {
+            format!("{inside}/{name}")
+        };
+        if entry.file_type().unwrap().is_dir() {
+            texts(folder, &path, files);
+        } else if !path.ends_with(".DS_Store") {
+            files.insert(path, fs::read_to_string(entry.path()).unwrap());
+        }
+    }
+}
+
+/// Arena plays the blocks of `blocks/` as they are, code above all. Besides the names of the
+/// packages, only what these lists say differs.
+#[test]
+fn the_blocks_are_those_of_the_registry() {
+    /// Documents to which arena adds lines, after a comment that says so.
+    const ADDED_TO: [&str; 4] = [
+        "fireball/entities/fireball_ability.yaml",
+        "fireball/entities/mana_cost_effect.yaml",
+        "lava/entities/lava_burn_effect.yaml",
+        "rounds/entities/rounds_effects.yaml",
+    ];
+    /// Arena has these attributes in a set of its own.
+    const LEFT_OUT: &str = "entities/rounds_attribute_set.yaml";
+
+    let blocks = loaded().blocks;
+    assert_eq!(blocks.len(), 8);
+    for block in blocks {
+        let block = block.name;
+        let (mut ours, mut theirs) = (BTreeMap::new(), BTreeMap::new());
+        texts(&folder().join("blocks").join(&block), "", &mut ours);
+        texts(&folder().join("../../blocks").join(&block), "", &mut theirs);
+        if block == "rounds" {
+            assert!(theirs.remove(LEFT_OUT).is_some());
+            let manifest = theirs.get_mut("block.toml").unwrap();
+            *manifest = manifest.replace(&format!("    \"{LEFT_OUT}\",\n"), "");
+        }
+        assert!(ours.keys().eq(theirs.keys()), "the files of {block}");
+        for (file, theirs) in theirs {
+            let path = format!("{block}/{file}");
+            let ours = ours[&file].replace("\"kepler-arena-block-", "\"kepler-block-");
+            if ADDED_TO.contains(&path.as_str()) {
+                // Each line of theirs is still there, in its order.
+                let mut lines = ours.lines();
+                let gone = theirs.lines().find(|line| !lines.any(|ours| ours == *line));
+                assert_eq!(gone, None, "{path}");
+                assert!(ours.contains("# Arena's change: "), "{path}");
+            } else {
+                assert_eq!(ours, theirs, "{path} isn't the registry's");
+            }
+        }
+    }
+}
+
 /// The player puts the mapping's keys on the actions of a role, so each must be one it may send.
 #[test]
 fn the_look_and_the_roles_are_those_of_the_project() {
