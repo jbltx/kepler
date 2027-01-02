@@ -13,7 +13,7 @@ use kepler_protocol::InputValue;
 use kepler_protocol::playtest::{Expect, Script as Playtest, Step};
 use kepler_replay::Game;
 use kepler_runtime::{Actions, Runtime};
-use kepler_script::{Engine, Script};
+use kepler_script::{Engine, Script, Table};
 use kepler_ugas::{AttributeId, EffectId, EffectSpec, TagId, apply_from_world};
 
 const SEED: u64 = 7;
@@ -256,8 +256,8 @@ fn edit(file: &Path, from: &str, to: &str) {
 
 /// A copy of arena that plays a match, as the rounds block's KB says: with the document that arena
 /// left out, its set on the hero, and `Match` after `Rounds`.
-fn with_match() -> Project {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("arena-match");
+fn with_match(test: &str) -> Project {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = fs::remove_dir_all(&root);
     copy(&folder(), &root);
     let document = "rounds/entities/rounds_match.yaml";
@@ -290,28 +290,57 @@ fn with_match() -> Project {
     kepler_project::load(&root).unwrap_or_else(|problems| panic!("{problems:#?}"))
 }
 
+/// Claws each of `who` down to 0 Health, and runs a tick.
+fn fall(runtime: &mut Runtime, who: &[&str]) {
+    for who in who {
+        let who = runtime.entity(who).unwrap();
+        let is_up = |runtime: &Runtime| {
+            let view = kepler_ugas::view(runtime.world(), who).unwrap();
+            view.current(AttributeId::of("Health")) > Some(0.0)
+        };
+        while is_up(runtime) {
+            let claw = EffectSpec::new(EffectId::of("ReachEffect"));
+            apply_from_world(runtime.world_mut(), who, claw).unwrap();
+        }
+    }
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+}
+
+/// The last of both teams fall in one tick: nobody wins, and the match counts a lost round for
+/// both. A goblin that lost its team is in no round, so it neither holds it open nor loses it.
+#[test]
+fn a_draw_counts_for_nobody_and_a_unit_without_a_team_takes_no_part() {
+    let mut runtime = seated(run(&with_match("arena-draw")));
+    let hero = runtime.entity("player-1").unwrap();
+    let goblin = runtime.entity("goblin-1").unwrap();
+    for (component, who, value) in [
+        ("rounds_lives", hero, vec![1.0]),
+        ("rounds_team", goblin, vec![]),
+    ] {
+        let mut table = runtime.world_mut().part_mut::<Table>(component);
+        table.insert(who, value);
+    }
+    fall(&mut runtime, &["player-1", "goblin-2"]);
+    assert_eq!(runtime.values("rounds_outcome").unwrap(), [0.0]);
+    let score = runtime.values("rounds_score").unwrap();
+    assert_eq!(score, [1.0, 0.0, 2.0, 0.0]);
+    let view = kepler_ugas::view(runtime.world(), hero).unwrap();
+    assert_eq!(view.current(AttributeId::of("RoundsLost")), Some(1.0));
+    for (who, lost) in [("player-1", 1), ("goblin-2", 1), ("goblin-1", 0)] {
+        let entity = runtime.entity(who).unwrap();
+        let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+        assert_eq!(view.all_tag_count(TagId::of("Round.Lost")), lost, "{who}");
+    }
+}
+
 /// Arena leaves the block's match out, and can take it in. Then a round that the hero wins counts,
 /// the next one starts after the pause, and two won rounds end the match.
 #[test]
 fn arena_can_take_in_the_match_of_its_rounds() {
-    let project = with_match();
+    let project = with_match("arena-match");
     let mut runtime = seated(run(&project));
-    let win = |runtime: &mut Runtime| {
-        for goblin in ["goblin-1", "goblin-2"] {
-            let goblin = runtime.entity(goblin).unwrap();
-            let health = AttributeId::of("Health");
-            let up = |runtime: &Runtime| {
-                let view = kepler_ugas::view(runtime.world(), goblin).unwrap();
-                view.current(health) > Some(0.0)
-            };
-            while up(runtime) {
-                let claw = EffectSpec::new(EffectId::of("ReachEffect"));
-                apply_from_world(runtime.world_mut(), goblin, claw).unwrap();
-            }
-        }
-        runtime.tick().unwrap();
-        assert_eq!(runtime.take_failures(), Vec::<String>::new());
-    };
+    let win = |runtime: &mut Runtime| fall(runtime, &["goblin-1", "goblin-2"]);
     win(&mut runtime);
     let score = |runtime: &Runtime| runtime.values("rounds_score").unwrap();
     assert_eq!(score(&runtime), [1.0, 1.0, 2.0, 0.0]);
