@@ -1,7 +1,8 @@
 {
   "from": "../..",
   "without": [
-    "entities/rounds_attribute_set.yaml"
+    "entities/rounds_attribute_set.yaml",
+    "entities/rounds_match.yaml"
   ],
-  "sha256": "0e04559c241f3ccd8ab2c6baad38f309754ed51a58863f65a5370a4b8a6a0b52"
+  "sha256": "e7a998266b5fce1560751fdb0046b6f56027747292c8773aeb69137fa5c84891"
 }

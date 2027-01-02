@@ -16,6 +16,7 @@ input = ["input"]
 # The walk first, so that the hero moves with the next physics step. Perception, then the minds:
 # each writes whom a goblin chases, and a decision that holds wins. The chase, then the reach, which
 # claws whom the chase reached. The rounds last: who goes down in this tick is out of the next one.
+# Without rounds/Match: arena plays rounds, not a match, and a player starts the next one.
 tick = [
     "walk/Walk",
     "perception/Perception",

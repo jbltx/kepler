@@ -206,8 +206,11 @@ fn the_blocks_are_those_of_the_registry() {
         "lava/entities/lava_burn_effect.yaml",
         "rounds/entities/rounds_effects.yaml",
     ];
-    /// Arena has these attributes in a set of its own.
-    const LEFT_OUT: &str = "entities/rounds_attribute_set.yaml";
+    /// Arena has the attributes of the first in a set of its own, and plays no match.
+    const LEFT_OUT: [&str; 2] = [
+        "entities/rounds_attribute_set.yaml",
+        "entities/rounds_match.yaml",
+    ];
 
     let blocks = loaded().blocks;
     assert_eq!(blocks.len(), 8);
@@ -217,9 +220,11 @@ fn the_blocks_are_those_of_the_registry() {
         texts(&folder().join("blocks").join(&block), "", &mut ours);
         texts(&folder().join("../../blocks").join(&block), "", &mut theirs);
         if block == "rounds" {
-            assert!(theirs.remove(LEFT_OUT).is_some());
-            let manifest = theirs.get_mut("block.toml").unwrap();
-            *manifest = manifest.replace(&format!("    \"{LEFT_OUT}\",\n"), "");
+            for left_out in LEFT_OUT {
+                assert!(theirs.remove(left_out).is_some(), "{left_out}");
+                let manifest = theirs.get_mut("block.toml").unwrap();
+                *manifest = manifest.replace(&format!("    \"{left_out}\",\n"), "");
+            }
         }
         assert!(ours.keys().eq(theirs.keys()), "the files of {block}");
         for (file, theirs) in theirs {

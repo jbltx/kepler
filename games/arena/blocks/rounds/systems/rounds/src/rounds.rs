@@ -3,7 +3,8 @@
 //! again after `StandUpDelay` while it has lives left. A round ends once one team or none has a
 //! unit that stands or will stand up again: the units of that team get `RoundWonEffect`, the others
 //! `RoundLostEffect`. A unit with `rounds_cue` also tells its end as a gameplay cue, once. Then a
-//! player's `RoundsRestart` starts the next round.
+//! player's `RoundsRestart` starts the next round, or [`Match`](crate::matches::Match) after a
+//! pause.
 //!
 //! All of it is in the world: the clock of the round, who is down until when, and the handle of
 //! each effect that the block applied.
@@ -21,19 +22,19 @@ const SPAWN: &str = "rounds_spawn";
 /// Only read.
 const CUE: &str = "rounds_cue";
 /// `[lives]`: how often the unit can still go down. Without it, once.
-const LIVES: &str = "rounds_lives";
+pub(crate) const LIVES: &str = "rounds_lives";
 /// `[lives]`: [`LIVES`] when the block first met the unit. Each round starts with it.
-const START: &str = "rounds_start";
+pub(crate) const START: &str = "rounds_start";
 /// `[since, stands_at, handle]`: the tick of the round it went down at, the one it stands up at or
 /// -1 if it stays down, and its instance of [`KNOCKED_OUT`] or 0.
-const DOWN: &str = "rounds_down";
+pub(crate) const DOWN: &str = "rounds_down";
 /// `[handle]`: the unit's instance of [`WON`] or [`LOST`], or 0, once the round is over.
-const RESULT: &str = "rounds_result";
+pub(crate) const RESULT: &str = "rounds_result";
 /// `[round, tick]`: which round it is, from 1, and the ticks since it started.
-const CLOCK: &str = "rounds_clock";
+pub(crate) const CLOCK: &str = "rounds_clock";
 /// `[1, team]` once `team` won, `[0]` once none did, and empty while the round goes on. A count
 /// first, so that every number can be a team.
-const OUTCOME: &str = "rounds_outcome";
+pub(crate) const OUTCOME: &str = "rounds_outcome";
 
 const HEALTH: &str = "Health";
 const DELAY: &str = "StandUpDelay";
@@ -209,7 +210,7 @@ fn tells_cue(tick: &Tick, unit: Entity) -> bool {
         .is_some_and(|c| c != 0.0)
 }
 
-fn team(tick: &Tick, unit: Entity) -> Option<f64> {
+pub(crate) fn team(tick: &Tick, unit: Entity) -> Option<f64> {
     tick.get(TEAM, unit)?.first().copied()
 }
 
@@ -219,7 +220,7 @@ fn wants_restart(tick: &Tick) -> bool {
 }
 
 /// Starts round `round`: every unit is in play again, with the lives it first had.
-fn restart(tick: &mut Tick, units: &[Entity], round: f64) {
+pub(crate) fn restart(tick: &mut Tick, units: &[Entity], round: f64) {
     for unit in tick.entities(RESULT) {
         let handle = tick.get(RESULT, unit).and_then(|r| r.first().copied());
         if let Some(handle) = handle.and_then(whole).filter(|h| *h != 0) {
@@ -245,13 +246,13 @@ fn restart(tick: &mut Tick, units: &[Entity], round: f64) {
 }
 
 /// A handle as a number of a component. Exact below 2^53, which holds every one.
-fn number(value: EffectHandle) -> f64 {
+pub(crate) fn number(value: EffectHandle) -> f64 {
     value as f64
 }
 
 /// The handle that a number of a component names, if it is a whole number that comes back as
 /// itself.
-fn whole(value: f64) -> Option<EffectHandle> {
+pub(crate) fn whole(value: f64) -> Option<EffectHandle> {
     let whole = value as u64;
     (value >= 0.0 && number(whole) == value).then_some(whole)
 }

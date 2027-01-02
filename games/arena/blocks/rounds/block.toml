@@ -1,12 +1,13 @@
 name = "rounds"
-version = "1.1.0"
-about = "Units of teams go down at 0 Health and stand up again while they have lives. A round ends once one team or none is left, told as a gameplay cue, and a player starts the next."
+version = "1.2.0"
+about = "Units of teams go down at 0 Health and stand up while they have lives. A round ends once one team or none is left. A player or a pause starts the next. A match counts won rounds."
 license = "MIT"
 adds = [
     "entities/rounds_actions.yaml",
     "entities/rounds_effects.yaml",
     "systems/rounds/Cargo.toml",
     "systems/rounds/src/lib.rs",
+    "systems/rounds/src/matches.rs",
     "systems/rounds/src/rounds.rs",
 ]
 
@@ -18,3 +19,10 @@ name = "Rounds"
 crate = "rounds"
 reads = { components = ["rounds_team", "rounds_spawn", "rounds_cue"] }
 writes = { components = ["rounds_lives", "rounds_start", "rounds_down", "rounds_result"], resources = ["rounds_clock", "rounds_outcome"] }
+
+# Optional: put it into `tick` right after `rounds/Rounds`, for a match or a pause.
+[[system]]
+name = "Match"
+crate = "rounds"
+reads = { components = ["rounds_team", "rounds_spawn", "rounds_match", "rounds_pause"] }
+writes = { components = ["rounds_lives", "rounds_start", "rounds_down", "rounds_result", "rounds_match_result"], resources = ["rounds_clock", "rounds_outcome", "rounds_score", "rounds_counted", "rounds_next"] }

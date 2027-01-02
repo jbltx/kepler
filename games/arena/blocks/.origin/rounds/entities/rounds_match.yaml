@@ -1,0 +1,93 @@
+# A match of rounds, for a game that sets `rounds_match`. Give this set to the controller of each
+# unit, beside the one with Health. Keep MatchWonEffect and MatchLostEffect Infinite and without
+# stacking, and let only the block remove them. Keep the other three Instant. See KB.md.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: RoundsMatchAttributeSet
+attributes:
+  - name: RoundsWon
+    defaultBaseValue: 0.0
+    category: Statistic
+    metadata:
+      displayName: Rounds won
+      description: The rounds that the unit's team won in this match
+  - name: RoundsLost
+    defaultBaseValue: 0.0
+    category: Statistic
+    metadata:
+      displayName: Rounds lost
+      description: The rounds of this match that the unit's team didn't win
+metadata:
+  displayName: Match
+  description: How a match of rounds stands, for the unit's team
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Match.Won
+    description: The unit's team won the match
+    allowMultiple: false
+  - tag: Match.Lost
+    description: The unit's team didn't win the match
+    allowMultiple: false
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: MatchWonEffect
+durationPolicy: Infinite
+grantedTags:
+  - Match.Won
+metadata:
+  displayName: Match won
+  description: The unit's team won enough rounds
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: MatchLostEffect
+durationPolicy: Infinite
+grantedTags:
+  - Match.Lost
+metadata:
+  displayName: Match lost
+  description: Another team won enough rounds
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundCountedWonEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: RoundsWon
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+metadata:
+  displayName: Round won, counted
+  description: One more won round in the match
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundCountedLostEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: RoundsLost
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+metadata:
+  displayName: Round lost, counted
+  description: One more round of the match that the team didn't win
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: NewMatchEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: RoundsWon
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 0.0
+  - attribute: RoundsLost
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 0.0
+metadata:
+  displayName: New match
+  description: The next match starts from zero
