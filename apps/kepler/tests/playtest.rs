@@ -182,6 +182,44 @@ fn a_typo_is_no_result() {
     assert!(!project.text("entities/field.yaml").contains("Thang"));
 }
 
+/// The documents of a workspace pass the checks of a whole project, as in a normal load.
+#[test]
+fn a_workspace_that_would_not_load_as_a_project_does_not_play_or_merge() {
+    let (project, _hub) = project();
+    let ada = project.agent("ada");
+    let tags = json!({ "kind": "TagRegistry", "tags": [{ "tag": "State.Lost" }] });
+    for (path, value, why) in [
+        (
+            "input/tags.yaml",
+            tags,
+            "input/tags.yaml: TagRegistry isn't an input document",
+        ),
+        // A role of project.toml controls this one.
+        (
+            "entities/field.yaml#/2/placements/0/instanceId",
+            json!("thing-9"),
+            "roles[0].controls[0]: no placement instance or controller is named thing-1",
+        ),
+    ] {
+        let base = ada.ok(&["read", SPEED])["reply"]["revision"].clone();
+        ada.ok(&["fork"]);
+        let wrong = json!([{ "do": "set", "path": path, "value": value }]);
+        change(&ada, &base, wrong, "no project any more");
+        let (code, reply) = play(&ada, &json!([]));
+        assert_eq!((code, &reply["type"]), (1, &json!("unplayable")), "{reply}");
+        let problem = reply["problems"][0]["untrustedText"].as_str().unwrap();
+        assert!(problem.contains(why), "{problem}");
+        let (code, answer) = ada.run(&["submit", "no project any more"]);
+        assert_eq!(
+            (code, &answer["reply"]["problems"]),
+            (1, &reply["problems"])
+        );
+        ada.ok(&["discard"]);
+    }
+    assert!(!project.root.join("input/tags.yaml").exists());
+    passes(&ada, &push(1.0));
+}
+
 /// What people read in a terminal.
 #[test]
 fn a_report_as_text_has_the_verdict_first() {

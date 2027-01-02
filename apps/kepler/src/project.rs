@@ -225,12 +225,9 @@ impl Folder {
         &self.project
     }
 
-    /// The same project and code with other documents, such as those that a hub has now.
-    pub fn with_game(&self, game: kepler_content::Game) -> Self {
-        let project = Project {
-            game,
-            ..self.project.clone()
-        };
+    /// The same code with the project as it is with other documents, such as those that a hub has
+    /// now.
+    pub fn with_project(&self, project: Project) -> Self {
         let code = self.code.clone();
         Self { project, code }
     }

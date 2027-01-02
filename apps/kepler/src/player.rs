@@ -14,10 +14,10 @@ use std::{
     time::Duration,
 };
 
-use kepler_content::{Format, Kind, Value as Node, check, load};
+use kepler_content::{Disk, Entry, Files, Format, Kind, Memory, Value as Node, check};
 use kepler_hub::{Game, Load, Playtests, World, serve_playtests};
 use kepler_project::PROJECT_FILE;
-use kepler_protocol::{InputValue, Pattern, Seed, StateHash};
+use kepler_protocol::{InputValue, Path as Document, Pattern, Seed, StateHash};
 use kepler_replay::Game as _;
 use kepler_runtime::{Actions, MAX_PLAYERS};
 use kepler_ugas::{AttributeId, TagId};
@@ -65,16 +65,6 @@ impl Folders {
             _ => "**".into(),
         };
         Pattern::parse(&text).map_err(|e| e.to_string())
-    }
-
-    fn has(&self, document: &str) -> bool {
-        let under = |folder: &String| match folder.as_str() {
-            "" | "." => true,
-            folder => document
-                .strip_prefix(folder)
-                .is_some_and(|rest| rest.starts_with('/')),
-        };
-        self.names().iter().any(under)
     }
 }
 
@@ -129,10 +119,71 @@ pub fn run(folder: &Path) -> io::Result<()> {
     })
 }
 
+/// The project's folder, with the hub's documents in place of those on the disk.
+struct Overlay<'a> {
+    folder: &'a Path,
+    /// What the hub gives. A document on the disk that matches but isn't in `documents` is gone.
+    pattern: &'a Pattern,
+    documents: Memory,
+}
+
+impl Overlay<'_> {
+    fn inside<'p>(&self, path: &'p Path) -> io::Result<&'p Path> {
+        path.strip_prefix(self.folder).map_err(io::Error::other)
+    }
+
+    /// Whether only the hub says what is in the file with this name. A name that the hub can't
+    /// have stays as it is on the disk.
+    fn is_hubs(&self, inside: &Path) -> bool {
+        let names: Option<Vec<_>> = inside.iter().map(|name| name.to_str()).collect();
+        let Some(name) = names.map(|names| names.join("/")) else {
+            return false;
+        };
+        let document = Document::parse(&name);
+        Format::of(&name).is_some() && document.is_ok_and(|path| self.pattern.matches(&path))
+    }
+}
+
+impl Files for Overlay<'_> {
+    fn entry(&self, path: &Path) -> io::Result<Entry> {
+        let inside = self.inside(path)?;
+        match Disk.entry(path) {
+            Ok(Entry::File) if self.is_hubs(inside) => self.documents.entry(inside),
+            // It may be new in the workspace.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.documents.entry(inside),
+            found => found,
+        }
+    }
+
+    fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let inside = self.inside(path)?;
+        if self.is_hubs(inside) {
+            self.documents.read(inside, limit)
+        } else {
+            Disk.read(path, limit)
+        }
+    }
+
+    fn list(&self, path: &Path) -> io::Result<Vec<(String, Entry)>> {
+        let inside = self.inside(path)?;
+        let hubs = self.documents.list(inside);
+        let mut all: BTreeMap<String, Entry> = match Disk.list(path) {
+            Ok(found) => found.into_iter().collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && hubs.is_ok() => BTreeMap::new(),
+            Err(e) => return Err(e),
+        };
+        all.retain(|name, entry| *entry != Entry::File || !self.is_hubs(&inside.join(name)));
+        for (name, entry) in hubs.unwrap_or_default() {
+            all.entry(name).or_insert(entry);
+        }
+        Ok(all.into_iter().collect())
+    }
+}
+
 struct Loader {
     folder: PathBuf,
-    /// The project and the code of its blocks, read at the first playtest: the code may cook.
-    read: OnceLock<Result<(Folders, Folder), String>>,
+    /// Which documents the hub gives, the project and the code of its blocks, read at the first playtest: the code may cook.
+    read: OnceLock<Result<(Pattern, Folder), String>>,
 }
 
 /// A project with the hub's documents. To load them is the slow part. A game at tick 0 follows from
@@ -158,24 +209,22 @@ impl Load for Loader {
         documents: &BTreeMap<String, String>,
     ) -> Result<Loaded, Vec<String>> {
         let read = self.read.get_or_init(|| {
-            let folders = Folders::read(&self.folder)?;
+            let pattern = Folders::read(&self.folder)?.pattern()?;
             let folder = Folder::read(&self.folder).map_err(|failure| failure.1)?;
-            Ok((folders, folder))
+            Ok((pattern, folder))
         });
-        let (folders, folder) = read.as_ref().map_err(|why| vec![why.clone()])?;
-        let reports = documents
-            .iter()
-            .filter(|(name, _)| folders.has(name))
-            // The hub gives only documents whose format has a name.
-            .map(|(name, text)| check(name, text, Format::of(name).unwrap_or(Format::Yaml)));
-        let loaded = load(reports.collect());
-        let Some(game) = loaded.game else {
-            let problems = loaded.problems.iter().map(|p| {
-                let at = [&p.source[..], &p.path].join(" ");
-                format!("{}: {}", at.trim(), p.message)
-            });
-            return Err(problems.collect());
+        let (pattern, folder) = read.as_ref().map_err(|why| vec![why.clone()])?;
+        let bytes = |(name, text): (&String, &String)| (name.clone(), text.clone().into_bytes());
+        let files = Overlay {
+            folder: &self.folder,
+            pattern,
+            documents: Memory::new(documents.iter().map(bytes).collect())
+                .map_err(|e| vec![e.to_string()])?,
         };
+        // All the checks of a normal load, so that what plays here also loads once it's merged.
+        let project = kepler_project::load_in(&files, &self.folder)
+            .map_err(|all| all.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+        let game = &project.game;
         let mut names = Names {
             actions: BTreeSet::new(),
             tags: BTreeSet::new(),
@@ -202,7 +251,7 @@ impl Load for Loader {
                 had.join(", ")
             )]);
         }
-        let folder = folder.with_game(game);
+        let folder = folder.with_project(project);
         // Whatever can't start fails here, and not in each playtest.
         folder.start(0).map_err(|failure| vec![failure.1])?;
         Ok(Loaded {
@@ -379,11 +428,47 @@ mod tests {
         };
         let one = folders(&["./entities/"], &[]);
         assert_eq!(one.pattern().unwrap().as_str(), "entities/**");
-        assert!(one.has("entities/a.yaml") && one.has("entities/b/c.yaml"));
-        assert!(!one.has("entitiesx/a.yaml") && !one.has("playtests/a.json"));
         let two = folders(&["entities"], &["input"]);
         assert_eq!(two.pattern().unwrap().as_str(), "**");
-        assert!(two.has("input/actions.yaml") && !two.has("project.toml"));
-        assert!(folders(&["."], &[]).has("a.yaml"));
+    }
+
+    #[test]
+    fn the_hubs_documents_replace_those_of_the_folder() {
+        let root = env::temp_dir().join(format!("kepler-overlay-{}", std::process::id()));
+        fs::create_dir_all(root.join("entities/old")).unwrap();
+        for file in ["a.yaml", "gone.yaml", "notes.txt", "old/b.json"] {
+            fs::write(root.join("entities").join(file), "disk").unwrap();
+        }
+        fs::write(root.join("other.yaml"), "disk").unwrap();
+        let documents = ["entities/a.yaml", "entities/new/c.yaml"];
+        let files = Overlay {
+            folder: &root,
+            pattern: &Pattern::parse("entities/**").unwrap(),
+            documents: Memory::new(documents.map(|n| (n.into(), b"hub".to_vec())).into()).unwrap(),
+        };
+        let entry = |name: &str| files.entry(&root.join(name)).ok();
+        let list = |name: &str| files.list(&root.join(name)).unwrap();
+        let text = |name: &str| files.read(&root.join(name), 9).ok();
+        let (file, folder) = (Entry::File, Entry::Folder);
+        let entities = [
+            ("a.yaml", file),
+            ("new", folder),
+            ("notes.txt", file),
+            ("old", folder),
+        ];
+        assert_eq!(list("entities"), entities.map(|(n, e)| (n.to_owned(), e)));
+        assert_eq!(list("entities/new"), [("c.yaml".to_owned(), file)]);
+        assert_eq!(list("entities/old"), []);
+        assert!(files.list(&root.join("nowhere")).is_err());
+        assert_eq!(entry("entities/a.yaml"), Some(file));
+        assert_eq!(entry("entities/new"), Some(folder));
+        assert_eq!(entry("entities/new/c.yaml"), Some(file));
+        assert_eq!(entry("entities/gone.yaml"), None);
+        assert_eq!(text("entities/a.yaml").as_deref(), Some(&b"hub"[..]));
+        assert_eq!(text("entities/gone.yaml"), None);
+        // The hub doesn't give these.
+        assert_eq!(text("entities/notes.txt").as_deref(), Some(&b"disk"[..]));
+        assert_eq!(text("other.yaml").as_deref(), Some(&b"disk"[..]));
+        fs::remove_dir_all(&root).unwrap();
     }
 }
