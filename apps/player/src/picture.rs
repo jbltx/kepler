@@ -145,40 +145,42 @@ fn save(path: &Path, pixels: &[u8]) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        arena::{ArenaShow, screens},
-        follow::Follow,
-    };
-    use kepler_arena::{DOCUMENTS, Setup};
-    use std::sync::Arc;
+
+    /// A look with a post effect, and two presets.
+    const LOOK: [(&str, &str); 2] = [
+        ("post.toml", "[[stage]]\nuse = \"tone_map\"\n"),
+        (
+            "presets.toml",
+            "[preset.high]\nsamples = 4\n\n[preset.low]\nsamples = 1\n",
+        ),
+    ];
 
     /// On a device that draws nothing, so that it also runs on CI. wgpu still checks each call.
     #[test]
-    fn arena_and_its_screens_are_drawn_and_saved() {
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    fn a_project_and_its_screens_are_drawn_and_saved() {
         let folder = std::env::temp_dir().join(format!("kepler-picture-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let (screenshot, replay) = (folder.join("a.png"), folder.join("a.replay"));
+        let screenshot = folder.join("a.png");
         let presses = [Press {
             tick: 1,
-            key: "Mouse.LeftButton".into(),
+            key: "Key.K".into(),
             down: true,
         }];
+        let hud = r#"{"kind": "Screen", "name": "Hud", "root": {"text": "Offset {drift.offset}"}}"#;
         // As the window has it, and with a preset and its menu.
-        let look = crate::arena::look();
+        let look = Look::from_files(&LOOK);
         for preset in [None, Some("low")] {
             let out = Out {
                 look: &look,
                 screenshot: Some(&screenshot),
-                replay: Some(&replay),
+                replay: None,
                 post: true,
                 preset,
             };
-            let screens = screens().unwrap();
-            let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
-            play(&Gpu::noop(), show, follow, &presses, 3, out, screens).unwrap();
+            let (show, drive) = crate::drive::neutral();
+            let screens = show.screens(&[("ui/hud.json", hud)]).unwrap();
+            play(&Gpu::noop(), show, drive, &presses, 3, out, screens).unwrap();
             assert!(std::fs::metadata(&screenshot).unwrap().len() > 0);
-            assert!(std::fs::metadata(&replay).unwrap().len() > 0);
         }
         let wrong = Out {
             look: &look,
@@ -187,8 +189,8 @@ mod tests {
             post: false,
             preset: Some("ultra"),
         };
-        let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
-        let why = play(&Gpu::noop(), show, follow, &[], 1, wrong, vec![]).unwrap_err();
+        let (show, drive) = crate::drive::neutral();
+        let why = play(&Gpu::noop(), show, drive, &[], 1, wrong, vec![]).unwrap_err();
         assert!(
             why.to_string().starts_with("ultra isn't a preset on"),
             "{why}"

@@ -1,4 +1,4 @@
-//! A run that a host owns, such as `kepler play arena --hub`. The player shows it and sends the
+//! A run that a host owns, such as `kepler play <project> --hub`. The player shows it and sends the
 //! inputs of the person, but runs no tick of its own: it runs those of the host, with their inputs,
 //! and checks each hash. See [`kepler_replay::live`]. Only the page has a way to a host yet, see
 //! `web.rs`.

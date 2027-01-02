@@ -9,7 +9,7 @@ use std::{
 };
 
 /// Where a replay goes if nobody says so.
-pub const DEFAULT: &str = "arena.replay";
+pub const DEFAULT: &str = "run.replay";
 
 /// Writes a replay. An older one goes, but any other file stays.
 pub fn save(path: &Path, replay: &[u8]) -> Result {

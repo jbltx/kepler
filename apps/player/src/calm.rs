@@ -37,11 +37,11 @@ impl Calm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{follow::Follow, show::Controls};
-    use kepler_arena::{DOCUMENTS, Setup};
+    use crate::{orbit::Orbit as Follow, show::Controls};
 
+    /// A camera that zooms, of a pile.
     fn follow() -> Follow {
-        Follow::new(&Setup::from_texts(&DOCUMENTS).unwrap())
+        Follow::new(100)
     }
 
     /// What the window does with a wheel event.

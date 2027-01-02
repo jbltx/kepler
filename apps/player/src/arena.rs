@@ -2621,7 +2621,7 @@ mod tests {
         player.restart();
         assert_eq!(size(&player), (0, 0));
         let pile = Player::new(crate::scene::Pile { bodies: 1 }).replay();
-        assert_eq!(pile.unwrap_err().to_string(), "only arena writes a replay");
+        assert_eq!(pile.unwrap_err().to_string(), "this game writes no replay");
     }
 
     /// The keys change the state from the first of them on.

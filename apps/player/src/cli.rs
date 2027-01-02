@@ -87,7 +87,7 @@ In the window:
   Enter        start again
   C            put the camera back, or only the zoom in arena
   E            post effects off, and on again
-  V            write a replay since the start, to --replay or else to arena.replay. Once
+  V            write a replay since the start, to --replay or else to run.replay. Once
                joined: the hashes restored from the server, to --hashes or else to restored.hashes
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 

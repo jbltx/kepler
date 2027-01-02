@@ -62,10 +62,11 @@ pub struct Player<S: Show> {
     predicting: bool,
     /// The hash of each tick that the player predicted, from the newest snapshot on.
     predicted: BTreeMap<u64, u64>,
-    /// How far each part of the own hero is shown from where it is predicted, after a correction.
+    /// How far each part of the own character is shown from where it is predicted, after a
+    /// correction.
     offsets: BTreeMap<(Entity, u16), kepler_client::Offset>,
     /// While predicting, where the others are shown: slightly in the past, between the server's
-    /// snapshots, never predicted. The own hero is the only one that the person's inputs move
+    /// snapshots, never predicted. The own character is the only one that the person's inputs move
     /// at once, so a move that the server refuses never shows on the others.
     others: kepler_client::Delayed<Entity>,
     /// Where each character is at each tick that the player predicted, from the newest snapshot
@@ -79,7 +80,7 @@ pub struct Player<S: Show> {
     /// The newest snapshot of the server, to go back to when the person stops driving.
     snapshot: Option<Vec<u8>>,
     /// The server's snapshot corrected the prediction in this frame: where each part of the own
-    /// hero was shown before, and how far the correction moved the hero at that same tick.
+    /// character was shown before, and how far the correction moved it at that same tick.
     /// [`predict`](Self::predict) shows it.
     corrected: Option<Corrected>,
     /// What the person holds now, which goes to the server again for each tick if the game
@@ -94,8 +95,8 @@ pub struct Player<S: Show> {
 
 /// Who owns a run that the player only shows.
 pub enum Owner<I> {
-    /// A host that sends each tick's inputs, such as `kepler play arena --hub`. Only the page has
-    /// a way to one yet.
+    /// A host that sends each tick's inputs, such as `kepler play <project> --hub`. Only the page
+    /// has a way to one yet.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Host(Box<dyn Link<I>>),
     /// A server that sends snapshots, such as `kepler serve-game`.
@@ -357,8 +358,8 @@ impl<S: Show> Player<S> {
     }
 
     /// The newest snapshot of the server. While predicting: if the game predicted that state, it
-    /// goes on. Else it loads it and runs the person's inputs since then again, and the hero is
-    /// shown where it was and moves to where it is a step a frame.
+    /// goes on. Else it loads it and runs the person's inputs since then again, and the own
+    /// character is shown where it was and moves to where it is a step a frame.
     fn restore(&mut self, state: &[u8]) -> Result {
         if self.predicting
             && let Some(hash) = kepler_client::snapshot_hash(state)
@@ -374,11 +375,11 @@ impl<S: Show> Player<S> {
             self.forget_before(tick);
             return Ok(());
         }
-        // Where each part of the own hero was predicted, to show it there after the correction.
-        // The others are the server's anyway.
+        // Where each part of the own character was predicted, to show it there after the
+        // correction. The others are the server's anyway.
         let focus = self.focus();
-        // Where the hero was predicted at the tick that the player runs to again, to measure the
-        // correction there: what the hero goes on to do on this frame's new ticks is no correction.
+        // Where the character was predicted at the tick that the player runs to again, to measure
+        // the correction there: what it goes on to do on this frame's new ticks is no correction.
         let from = focus.and_then(|focus| self.places_now().get(&focus).copied());
         let was: BTreeMap<_, _> = if self.predicting && self.loaded {
             self.now
@@ -441,7 +442,7 @@ impl<S: Show> Player<S> {
         Ok(())
     }
 
-    /// Shows each part of the own hero where it was before the correction that the game shows
+    /// Shows each part of the own character where it was before the correction that the game shows
     /// now, and moves it to where it is a step a frame.
     fn correct(&mut self, corrected: &Corrected) {
         let smoothing = kepler_client::Smoothing::DEFAULT;
@@ -453,7 +454,7 @@ impl<S: Show> Player<S> {
             if let Some(was) = was.get(&seen.key) {
                 let offset = offsets.entry(seen.key).or_default();
                 match corrected.moved {
-                    // Measured at one tick: the ticks that ran since move the hero as they should.
+                    // Measured at one tick: the ticks that ran since move it as they should.
                     Some(moved) => offset.correct(&smoothing, moved, [0.0; 3]),
                     // A show without places: what was shown against what is predicted now.
                     None => offset.correct(&smoothing, array(*was), array(seen.thing.at.position)),
@@ -562,7 +563,7 @@ impl<S: Show> Player<S> {
         places.map(|(entity, at)| (entity, array(at))).collect()
     }
 
-    /// The entity of the own hero, which the camera follows.
+    /// The entity of the own character, which the camera follows.
     fn focus(&self) -> Option<Entity> {
         self.now
             .iter()
@@ -732,7 +733,7 @@ impl<S: Show> Player<S> {
         Ok(self.game.world().hash()?)
     }
 
-    /// How far the own hero is shown from where it is predicted, after a correction.
+    /// How far the own character is shown from where it is predicted, after a correction.
     #[cfg(test)]
     pub fn correcting(&self) -> f32 {
         let focus = self.now.iter().find(|seen| seen.is_focus);
@@ -776,7 +777,7 @@ impl<S: Show> Player<S> {
         if self.is_owned() {
             return Err("the host writes the replay of a live run".into());
         }
-        let (game, header) = self.show.record().ok_or("only arena writes a replay")?;
+        let (game, header) = self.show.record().ok_or("this game writes no replay")?;
         let mut recorder = Recorder::new(game, header, EVERY);
         // Those of the current tick come later: the next tick applies them.
         for (tick, inputs) in self.inputs.range(..self.ticks()) {
@@ -969,13 +970,13 @@ fn end_tag(at: Vec3, result: &str, next: &str) -> kepler_ui::Tag {
     }
 }
 
-/// A correction of the own hero by a snapshot of the server.
+/// A correction of the own character by a snapshot of the server.
 #[derive(Default)]
 struct Corrected {
-    /// Where each part of the hero was shown before.
+    /// Where each part of the character was shown before.
     was: BTreeMap<(Entity, u16), Vec3>,
-    /// How far the correction moved the hero, from where it was predicted to where it is, at the
-    /// same tick. `None` if the show doesn't say where the hero is.
+    /// How far the correction moved the character, from where it was predicted to where it is, at
+    /// the same tick. `None` if the show doesn't say where the character is.
     moved: Option<[f32; 3]>,
 }
 
