@@ -61,6 +61,8 @@ fn project(
     block: &[(&str, &str)],
     change: impl FnOnce(&Path),
 ) -> Result<Project, Vec<String>> {
+    // Each test names its own, so that tests running at once never share a folder.
+    let name: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
     let root = std::env::temp_dir().join(format!("kepler-tables-{}-{name}", std::process::id()));
     if root.exists() {
         fs::remove_dir_all(&root).unwrap();
@@ -147,7 +149,7 @@ fn a_name_that_both_define_is_refused() {
         let text = tables[at].1.replace(old, new);
         assert_ne!(text, tables[at].1, "{old}");
         tables[at].1 = Box::leak(text.into_boxed_str());
-        project(file, &tables, |_| {}).unwrap_err()
+        project(&format!("twice-{file}-{old}"), &tables, |_| {}).unwrap_err()
     };
     assert_eq!(
         with("sounds.toml", "Motion.Start", "Motion.Stop"),
@@ -194,7 +196,7 @@ fn a_block_table_names_only_files_in_its_folder() {
         let mut tables = all();
         let at = tables.iter().position(|(name, _)| *name == file).unwrap();
         tables[at].1 = Box::leak(tables[at].1.replace(old, new).into_boxed_str());
-        project(file, &tables, |_| {}).unwrap_err()
+        project(&format!("outside-{file}-{new}"), &tables, |_| {}).unwrap_err()
     };
     assert_eq!(
         with(
@@ -219,5 +221,24 @@ fn a_block_table_names_only_files_in_its_folder() {
         [
             "blocks/motion/figures.toml: figure[0].model: blocks/motion/models/other.gltf isn't there"
         ]
+    );
+}
+
+/// A list of the wrong type is its own file's problem, also if another table has the list.
+#[test]
+fn a_list_of_the_wrong_type_is_refused_in_its_own_file() {
+    let wrong = "sound = \"invalid\"\n";
+    let own = project("wrong-own", &all(), |root| {
+        fs::write(root.join("sounds.toml"), wrong).unwrap();
+    });
+    assert_eq!(
+        own.unwrap_err(),
+        ["sounds.toml: sound: is a string, but must be a list: [[sound]]"]
+    );
+    let mut tables = all();
+    tables[0].1 = wrong;
+    assert_eq!(
+        project("wrong-block", &tables, |_| {}).unwrap_err(),
+        ["blocks/motion/sounds.toml: sound: is a string, but must be a list: [[sound]]"]
     );
 }

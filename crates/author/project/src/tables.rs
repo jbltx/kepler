@@ -81,9 +81,10 @@ pub(crate) fn join(
                 joined.entry(key).or_insert(value);
                 continue;
             }
+            // Said here, against its own file: the entries of another table would take its place.
             let toml::Value::Array(items) = value else {
-                // The reader of the table says what is wrong with it.
-                joined.insert(key, value);
+                let what = value.type_str();
+                add(key, format!("is a {what}, but must be a list: [[{list}]]"));
                 continue;
             };
             for (i, mut item) in items.into_iter().enumerate() {

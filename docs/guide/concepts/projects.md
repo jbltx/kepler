@@ -188,6 +188,18 @@ max = 2
 
 Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`. `turns` says how much of the turn of what it follows the camera's offset and facing take: `all` of it, only the `heading`, its turn about the up axis, so that the camera stays level behind a body that rolls, or `none`. Only a camera with `follow` can have `heading` or `none`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
 
+## A block's own tables
+
+A block's folder can hold its own `sounds.toml`, `states.toml`, `figures.toml` and `cameras.toml`, in the same form as the project's. Each path in them is relative to the block's folder, so a block's figure draws a model of the block, and its sound plays a file of the block. A block's model needs no place in `presentation.models`.
+
+The engine reads one table of each, so the loader joins each block's table with the project's own, in the order of `[[blocks]]`. `Project::sound_table` and `Project::state_table` hold the joined text, with each sound file relative to the project. `Project::figures` and `Project::cameras` hold the entries of all of them.
+
+A name that two tables define is a problem that names both files, and neither wins: a sound for the same tag and effect, a state, a figure for the same instance, controller or tag, a camera, or a key at the top such as `rest`.
+
+```text
+blocks/motion/cameras.toml: camera[0].name: the camera along is also in cameras.toml: rename one of them
+```
+
 ## Problems
 
 Each problem is one line: the file, the field, and what is wrong.
