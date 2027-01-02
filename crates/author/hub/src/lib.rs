@@ -46,6 +46,7 @@
 //! watch the files, so a change without it is news only once somebody needs that document.
 
 mod access;
+mod asked;
 mod blocks;
 mod client;
 mod data;
@@ -91,6 +92,7 @@ use kepler_protocol::{
 use serde::Deserialize;
 
 pub use access::{Access, Remote, There};
+pub use asked::{asked_blocks, is_block_name};
 pub use client::{Answer, Client, Trouble};
 pub use disk::{Disk, Folder, Kind};
 use files::{New, OUTSIDE};
@@ -402,9 +404,10 @@ impl Hub {
             | Request::Settle { .. }
             | Request::Claim { .. }
             | Request::Decide { .. } => matches!(role, Role::Author | Role::Coordinator),
-            Request::AddTask { .. } | Request::UpdateTask { .. } | Request::Look { .. } => {
-                role != Role::Player
-            }
+            Request::AddTask { .. }
+            | Request::AskBlock { .. }
+            | Request::UpdateTask { .. }
+            | Request::Look { .. } => role != Role::Player,
             // It is for adding a block, which is an edit.
             Request::ReadBlock { .. } => matches!(role, Role::Author | Role::Coordinator),
             Request::Drive { .. } | Request::Sense {} | Request::Act { .. } => role == Role::Player,
@@ -446,10 +449,7 @@ impl Hub {
                 links,
             } => self.say(id, to, thread, &text, links),
             Request::AddTask { title, done_when } => self.add_task(id, by, &title, &done_when),
-            Request::AskBlock { .. } => refuse(
-                Code::Unsupported,
-                "this hub can't take requests for blocks yet",
-            ),
+            Request::AskBlock { name, why } => self.ask_block(id, by, &name, &why),
             Request::UpdateTask { task, state } => self.update_task(id, by, &task, state),
             Request::Decide { title, why } => self.decide(id, by, &title, &why),
             Request::Fork {} => self.fork(id),

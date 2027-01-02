@@ -15,7 +15,7 @@ use crate::{
     disk::{
         Blocked, Disk, Kind, LOCAL, Listed, Reader, locate, locate_folder, make_folders, sync_names,
     },
-    is_id, is_name, refuse,
+    is_block_name, is_id, is_name, refuse,
     state::{Pending, Record},
     versions::{Content, FileVersion, Place, Stored},
     workspace::Step,
@@ -477,7 +477,8 @@ impl Hub {
             TaskState::Taken(agent) => is_name(agent),
             _ => true,
         };
-        if task.id.0 != id || !is_name(&task.by) || !taken_well {
+        let block_well = task.block.as_deref().is_none_or(is_block_name);
+        if task.id.0 != id || !is_name(&task.by) || !taken_well || !block_well {
             return broken_note(&format!("{TASKS}/{id}.json"));
         }
         let known = self.state.tasks.iter().find(|known| known.id == task.id);

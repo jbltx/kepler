@@ -1,0 +1,247 @@
+//! Requests for blocks. A block of a project has code, which the machine that plays the project
+//! builds, so no agent adds one through the hub. An agent asks for it by name, and the project's
+//! owner adds it with `kepler block add`, or refuses it. Nothing of the project changes here.
+//!
+//! A request is a task with its [`Task::block`]. The hub sets it done once the project has
+//! `blocks/<name>/block.toml`, which is what `kepler block add` writes.
+
+use kepler_protocol::{
+    AgentId, SessionId, TaskId, Text,
+    hub::{Author, Code, Event, Refusal, Reply, Role, Task, TaskState, Untrusted},
+};
+
+use crate::{
+    Hub, TASKS, check_text,
+    disk::{Blocked, Listed, locate},
+    files::{New, disk},
+    is_id, is_name, refuse,
+    state::untrusted,
+    talk::note,
+};
+
+/// The file that makes a folder a project.
+const PROJECT: &str = "project.toml";
+/// The longest name of a block, as `kepler-blocks` allows.
+const MAX_NAME: usize = 40;
+/// The owner reads the reason in a list, in a terminal.
+const MAX_WHY: usize = 500;
+/// The most open requests of one agent, and of all agents together. The owner reads each one.
+const MOST_EACH: usize = 8;
+const MOST: usize = 64;
+
+/// Whether this can be the name of a block, as `kepler-blocks` allows: small ASCII letters, digits
+/// and `-`, starting with a letter. So it is safe in a command line and in a terminal.
+#[must_use]
+pub fn is_block_name(name: &str) -> bool {
+    let letters = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    (1..=MAX_NAME).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(letters)
+}
+
+fn is_open(task: &Task) -> bool {
+    matches!(task.state, TaskState::Open | TaskState::Taken(_))
+}
+
+impl Hub {
+    /// Answers a [`Request::AskBlock`](kepler_protocol::hub::Request::AskBlock).
+    pub(crate) fn ask_block(
+        &mut self,
+        id: &SessionId,
+        by: Author,
+        name: &str,
+        why: &Text,
+    ) -> Result<Reply, Refusal> {
+        if !is_block_name(name) {
+            return refuse(
+                Code::BadRequest,
+                format!(
+                    "the name of a block has 1 to {MAX_NAME} small ASCII letters, digits and `-`, \
+                     and starts with a letter, such as `mist`"
+                ),
+            );
+        }
+        check_text(why)?;
+        if why.as_str().len() > MAX_WHY {
+            return refuse(
+                Code::BadRequest,
+                format!("`why` has at most {MAX_WHY} bytes: the owner reads it in a list"),
+            );
+        }
+        if !self.is_there(PROJECT)? {
+            return refuse(
+                Code::BadRequest,
+                "this game has no project.toml, so a block comes in as an edit. Read it with \
+                 `readBlock` and edit",
+            );
+        }
+        self.settle_asked()?;
+        let asked = self
+            .state
+            .tasks
+            .iter()
+            .filter(|t| t.block.as_deref() == Some(name));
+        let asked: Vec<_> = asked.collect();
+        if let Some(open) = asked.iter().find(|task| is_open(task)) {
+            let task = (*open).clone();
+            return Ok(Reply::BlockAsked { task });
+        }
+        if self.has_block(name)? {
+            let Some(last) = asked.last() else {
+                return refuse(
+                    Code::BadRequest,
+                    format!("the project has the block already, in blocks/{name}/. Read its KB.md"),
+                );
+            };
+            let task = (*last).clone();
+            return Ok(Reply::BlockAsked { task });
+        }
+        let open = self
+            .state
+            .tasks
+            .iter()
+            .filter(|t| t.block.is_some() && is_open(t));
+        let (all, mine) = open.fold((0, 0), |(all, mine), task| {
+            (all + 1, mine + usize::from(task.by == by.agent))
+        });
+        if mine >= MOST_EACH {
+            return refuse(
+                Code::NotAllowed,
+                format!(
+                    "you have {MOST_EACH} open requests for blocks. Wait until the owner adds or \
+                     refuses one"
+                ),
+            );
+        }
+        if all >= MOST {
+            return refuse(
+                Code::NotAllowed,
+                format!(
+                    "the owner has {MOST} open requests for blocks. Wait until there are fewer"
+                ),
+            );
+        }
+        let task = Task {
+            id: TaskId(self.new_id()?),
+            by: by.agent.clone(),
+            title: untrusted(why),
+            done_when: Untrusted {
+                untrusted_text: format!("the project has blocks/{name}/block.toml"),
+            },
+            state: TaskState::Open,
+            block: Some(name.into()),
+        };
+        self.commit(New {
+            files: note(TASKS, &task.id.0, &task)?,
+            ..New::by(id, by, Event::TaskAdded { task: task.clone() })
+        })?;
+        Ok(Reply::BlockAsked { task })
+    }
+
+    /// Sets each open request done whose block the project has now.
+    pub(crate) fn settle_asked(&mut self) -> Result<(), Refusal> {
+        let open = self.state.tasks.iter().filter(|task| is_open(task));
+        let asked: Vec<_> = open.filter(|task| task.block.is_some()).cloned().collect();
+        for task in asked {
+            let Some(name) = &task.block else { continue };
+            if !self.has_block(name)? {
+                continue;
+            }
+            let done = Task {
+                state: TaskState::Done,
+                ..task.clone()
+            };
+            let state = TaskState::Done;
+            // Nobody vouches for it: the owner added the block without the hub.
+            self.commit(New {
+                entries: vec![(
+                    None,
+                    Event::TaskUpdated {
+                        task: task.id,
+                        state,
+                    },
+                )],
+                files: note(TASKS, &done.id.0, &done)?,
+                ..New::default()
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether `state` may follow for a request for a block. `None` if it may.
+    pub(crate) fn asked_update(
+        task: &Task,
+        by: &Author,
+        state: &TaskState,
+    ) -> Option<&'static str> {
+        task.block.as_ref()?;
+        match state {
+            TaskState::Dropped if by.role == Role::Coordinator => None,
+            TaskState::Dropped => Some("only a coordinator refuses a request for a block"),
+            _ => Some(
+                "the hub sets a request for a block done once the project has it. A coordinator \
+                 refuses one with `dropped`",
+            ),
+        }
+    }
+
+    fn has_block(&self, name: &str) -> Result<bool, Refusal> {
+        self.is_there(&format!("blocks/{name}/block.toml"))
+    }
+
+    /// Whether the project has this file.
+    fn is_there(&self, file: &str) -> Result<bool, Refusal> {
+        match locate(&*self.disk, &mut Listed::default(), file) {
+            Ok((_, there)) => Ok(there),
+            // A folder, or a file on the way: no such file.
+            Err(Blocked::File(_)) => Ok(false),
+            Err(Blocked::Disk(e)) => disk(Err(e)),
+        }
+    }
+}
+
+/// Whether the asker of a request for a block hears of this change.
+pub(crate) fn hears(tasks: &[Task], task: &TaskId, agent: &AgentId) -> bool {
+    tasks
+        .iter()
+        .any(|known| known.id == *task && known.block.is_some() && known.by == *agent)
+}
+
+/// The open requests for blocks of the project in `project`, from the hub's files, for its owner,
+/// by block. Those whose block the project has now are left out, as the hub sets them done. The
+/// hub need not run.
+///
+/// # Errors
+/// If a file of a task can't be read or isn't what the hub writes. The error names it.
+pub fn asked_blocks(project: &std::path::Path) -> Result<Vec<Task>, String> {
+    let folder = project.join(TASKS);
+    let entries = match std::fs::read_dir(&folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        entries => entries.map_err(|e| format!("{TASKS}: {e}"))?,
+    };
+    let mut asked = vec![];
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{TASKS}: {e}"))?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+            continue;
+        };
+        let file = format!("{TASKS}/{id}.json");
+        let text = std::fs::read(entry.path()).map_err(|e| format!("{file}: {e}"))?;
+        let task: Task = serde_json::from_slice(&text).map_err(|_| {
+            format!("{file} isn't what the hub writes there. Repair or remove it by hand")
+        })?;
+        let Some(block) = &task.block else { continue };
+        if task.id.0 != id || !is_id(id) || !is_name(&task.by) || !is_block_name(block) {
+            return Err(format!(
+                "{file} isn't what the hub writes there. Repair or remove it by hand"
+            ));
+        }
+        let there = project.join(format!("blocks/{block}/block.toml")).is_file();
+        if is_open(&task) && !there {
+            asked.push(task);
+        }
+    }
+    asked.sort_by(|a, b| (&a.block, &a.id.0).cmp(&(&b.block, &b.id.0)));
+    Ok(asked)
+}

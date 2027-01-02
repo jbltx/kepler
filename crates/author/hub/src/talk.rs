@@ -19,7 +19,11 @@ use crate::{
 /// A message to documents also reaches whoever changed them in the last day.
 const RECENT: u64 = 24 * 60 * 60 * 1000;
 
-fn note(folder: &str, id: &str, note: &impl Serialize) -> Result<Vec<FileVersion>, Refusal> {
+pub(crate) fn note(
+    folder: &str,
+    id: &str,
+    note: &impl Serialize,
+) -> Result<Vec<FileVersion>, Refusal> {
     let text = serde_json::to_string_pretty(note).or_else(|e| {
         refuse(
             Code::Internal,
@@ -130,6 +134,9 @@ impl Hub {
         let Some(known) = self.state.tasks.iter().find(|known| known.id == *task) else {
             return refuse(Code::NotFound, "there is no such task");
         };
+        if let Some(why) = Self::asked_update(known, &by, &state) {
+            return refuse(Code::NotAllowed, why);
+        }
         let is_other = |agent: &AgentId| *agent != by.agent && by.role != Role::Coordinator;
         if let TaskState::Taken(agent) = &state {
             if self.member(agent).is_none() {

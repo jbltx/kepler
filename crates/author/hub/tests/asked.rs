@@ -1,0 +1,275 @@
+//! An agent asks the project's owner for a block. The hub keeps the request and changes no file of
+//! the project: the owner adds the block with `kepler block add`, or refuses it.
+
+mod support;
+
+use kepler_hub::{Config, Hub, Member, asked_blocks, is_block_name};
+use kepler_protocol::{
+    TaskId,
+    hub::{Code, Event, Reply, Request, Role, Task, TaskState},
+};
+use support::{Agent, Project, agent, pattern, text};
+
+const PROJECT: &str = "name = \"moors\"\n";
+
+fn ask(name: &str, why: &str) -> Request {
+    Request::AskBlock {
+        name: name.into(),
+        why: text(why),
+    }
+}
+
+fn asked(agent: &mut Agent, hub: &mut Hub, name: &str, why: &str) -> Task {
+    match agent.call(hub, ask(name, why)) {
+        Ok(Reply::BlockAsked { task }) => task,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn update(task: &TaskId, state: TaskState) -> Request {
+    Request::UpdateTask {
+        task: task.clone(),
+        state,
+    }
+}
+
+fn heard_state(agent: &Agent, wanted: &TaskId) -> Option<TaskState> {
+    agent.heard().into_iter().find_map(|event| match event {
+        Event::TaskUpdated { task, state } if task == wanted => Some(state.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_agent_asks_the_owner_adds_and_the_agent_sees_it() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+
+    let task = asked(&mut ada, hub, "mist", "the moor needs fog");
+    assert_eq!(task.block.as_deref(), Some("mist"));
+    assert_eq!(task.by, agent("ada"));
+    assert_eq!(task.title.untrusted_text, "the moor needs fog");
+    assert_eq!(task.state, TaskState::Open);
+    // No file of the project changes, only the hub's own.
+    assert_eq!(project.text("project.toml").unwrap(), PROJECT);
+    assert!(project.files("blocks").is_empty());
+    assert!(
+        project
+            .json(&format!(".kepler/tasks/{}.json", task.id))
+            .is_some()
+    );
+
+    // Asking again, also as another agent, gives the open request.
+    assert_eq!(asked(&mut ada, hub, "mist", "again"), task);
+    assert_eq!(asked(&mut bob, hub, "mist", "me too"), task);
+    assert!(ada.brief(hub).tasks.contains(&task));
+    let open = asked_blocks(&project.root).unwrap();
+    assert_eq!(open, vec![task.clone()]);
+
+    // Only the hub sets it done.
+    let refused = ada
+        .call(hub, update(&task.id, TaskState::Done))
+        .unwrap_err();
+    assert_eq!(refused.code, Code::NotAllowed);
+    assert!(
+        refused.message.contains("once the project has it"),
+        "{refused:?}"
+    );
+    let taken = update(&task.id, TaskState::Taken(agent("ada")));
+    assert_eq!(ada.code(hub, taken), Code::NotAllowed);
+
+    // The owner adds the block without the hub.
+    project.write("blocks/mist/block.toml", "name = \"mist\"\n");
+    assert!(asked_blocks(&project.root).unwrap().is_empty());
+    let done = asked(&mut bob, hub, "mist", "is it there?");
+    assert_eq!(
+        (done.id.clone(), done.state),
+        (task.id.clone(), TaskState::Done)
+    );
+    // The one who asked hears of it.
+    ada.brief(hub);
+    assert_eq!(heard_state(&ada, &task.id), Some(TaskState::Done));
+    assert!(!ada.brief(hub).tasks.iter().any(|t| t.id == task.id));
+    assert_eq!(
+        asked(&mut ada, hub, "mist", "and now?").state,
+        TaskState::Done
+    );
+
+    // Without the block, a new request starts.
+    std::fs::remove_dir_all(project.root.join("blocks")).unwrap();
+    let again = asked(&mut ada, hub, "mist", "it went away");
+    assert_ne!(again.id, task.id);
+    assert_eq!(again.state, TaskState::Open);
+}
+
+#[test]
+fn a_coordinator_refuses_a_request_and_the_agent_hears_it() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let mut cora = Agent::join(hub, "cora");
+    let task = asked(&mut ada, hub, "mist", "fog");
+    let refused = bob
+        .call(hub, update(&task.id, TaskState::Dropped))
+        .unwrap_err();
+    assert_eq!(refused.code, Code::NotAllowed);
+    assert!(
+        refused.message.contains("only a coordinator"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        ada.code(hub, update(&task.id, TaskState::Dropped)),
+        Code::NotAllowed
+    );
+
+    cora.call(hub, update(&task.id, TaskState::Dropped))
+        .unwrap();
+    ada.brief(hub);
+    assert_eq!(heard_state(&ada, &task.id), Some(TaskState::Dropped));
+    // Bob didn't ask, so it isn't news for him.
+    bob.brief(hub);
+    assert_eq!(heard_state(&bob, &task.id), None);
+    assert!(asked_blocks(&project.root).unwrap().is_empty());
+
+    // An ordinary task goes on as before.
+    let plain = Request::AddTask {
+        title: text("tidy"),
+        done_when: text("tidy"),
+    };
+    let Ok(Reply::TaskAdded { task: plain }) = ada.call(hub, plain) else {
+        panic!("no task");
+    };
+    ada.call(hub, update(&plain, TaskState::Done)).unwrap();
+}
+
+#[test]
+fn a_request_holds_a_plain_name_and_a_short_reason() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let long = "a".repeat(41);
+    let names = [
+        "",
+        "Mist",
+        "-mist",
+        "1mist",
+        "mi st",
+        "mi/st",
+        "mist\u{1b}[2J",
+        "mïst",
+        &long,
+    ];
+    for name in names {
+        assert!(!is_block_name(name), "{name}");
+        let refused = ada.call(hub, ask(name, "fog")).unwrap_err();
+        assert_eq!(refused.code, Code::BadRequest, "{name}");
+        assert!(refused.message.contains("such as `mist`"), "{refused:?}");
+    }
+    assert!(is_block_name(&"a".repeat(40)) && is_block_name("mist-2"));
+    let refused = ada.call(hub, ask("mist", &"w".repeat(501))).unwrap_err();
+    assert_eq!(refused.code, Code::BadRequest);
+    assert!(refused.message.contains("at most 500 bytes"), "{refused:?}");
+    let refused = ada
+        .call(hub, ask("mist", &"w".repeat(9 << 10)))
+        .unwrap_err();
+    assert_eq!(refused.code, Code::BadRequest);
+    assert!(project.files(".kepler/tasks").is_empty());
+
+    // A player only plays.
+    let mut pat = Agent::join(hub, "pat");
+    assert_eq!(pat.code(hub, ask("mist", "fog")), Code::NotAllowed);
+
+    // A block that the project has already needs no request.
+    project.write("blocks/fog/block.toml", "name = \"fog\"\n");
+    let refused = ada.call(hub, ask("fog", "fog")).unwrap_err();
+    assert!(
+        refused.message.contains("has the block already"),
+        "{refused:?}"
+    );
+    // A file where the folder would be is no block.
+    project.write("blocks/smoke", "");
+    assert_eq!(asked(&mut ada, hub, "smoke", "x").state, TaskState::Open);
+}
+
+#[test]
+fn a_game_without_project_toml_takes_blocks_as_edits() {
+    let project = Project::new(&[("effects/burn.json", "{}")]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let refused = ada.call(hub, ask("mist", "fog")).unwrap_err();
+    assert_eq!(refused.code, Code::BadRequest);
+    assert!(refused.message.contains("no project.toml"), "{refused:?}");
+    assert!(asked_blocks(&project.root).unwrap().is_empty());
+}
+
+#[test]
+fn each_agent_and_all_together_have_few_open_requests() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let names: Vec<_> = (0..10).map(|i| format!("a{i}")).collect();
+    let config = Config {
+        members: names
+            .iter()
+            .map(|name| Member {
+                agent: agent(name),
+                roles: vec![Role::Author],
+                writes: vec![pattern("**")],
+            })
+            .collect(),
+        lease: support::LEASE,
+    };
+    let clock = Box::new(project.clock.clone());
+    let hub = &mut Hub::open(Box::new(project.folder()), clock, config).unwrap();
+    let mut agents: Vec<_> = names.iter().map(|name| join(hub, name)).collect();
+    for (i, agent) in agents.iter_mut().take(8).enumerate() {
+        for j in 0..8 {
+            asked(agent, hub, &format!("b{i}-{j}"), "why");
+        }
+    }
+    let refused = agents[0].call(hub, ask("one-more", "why")).unwrap_err();
+    assert_eq!(refused.code, Code::NotAllowed);
+    assert!(
+        refused.message.contains("you have 8 open requests"),
+        "{refused:?}"
+    );
+    let refused = agents[8].call(hub, ask("one-more", "why")).unwrap_err();
+    assert_eq!(refused.code, Code::NotAllowed);
+    assert!(refused.message.contains("64 open requests"), "{refused:?}");
+    // An open one that is asked for again is no new request.
+    assert_eq!(asked(&mut agents[9], hub, "b0-0", "me too").by, agent("a0"));
+    assert_eq!(asked_blocks(&project.root).unwrap().len(), 64);
+}
+
+fn join(hub: &mut Hub, name: &str) -> Agent {
+    match support::call(hub, None, support::open(name, Role::Author)) {
+        (Ok(Reply::Opened { session }), inbox) => Agent { session, inbox },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_request_written_by_hand_is_checked() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let task = asked(&mut ada, hub, "mist", "fog");
+    let file = format!(".kepler/tasks/{}.json", task.id);
+    let mut json = project.json(&file).unwrap();
+    json["block"] = "mist; rm -rf ~".into();
+    project.write(&file, &json.to_string());
+    let broken = asked_blocks(&project.root).unwrap_err();
+    assert!(
+        broken.contains(&file) && broken.contains("Repair or remove it"),
+        "{broken}"
+    );
+    let refused = ada.call(hub, Request::Brief {}).unwrap_err();
+    assert_eq!(refused.code, Code::Internal);
+    assert!(refused.message.contains(&file), "{refused:?}");
+
+    project.write(&file, "not json");
+    assert!(asked_blocks(&project.root).unwrap_err().contains(&file));
+    // A task that isn't a request, and a file that isn't a task, are no business of the owner.
+    std::fs::remove_file(project.root.join(&file)).unwrap();
+    project.write(".kepler/tasks/notes.txt", "hello");
+    assert!(asked_blocks(&project.root).unwrap().is_empty());
+}

@@ -60,7 +60,10 @@ impl State {
                     .is_some_and(|t| t.agents.contains(&me.agent) || t.roles.contains(&me.role));
                 mine || matches!(to, Recipient::Role(role) if *role == me.role)
             }
-            Event::TaskUpdated { state, .. } => *state == TaskState::Taken(me.agent.clone()),
+            Event::TaskUpdated { task, state } => {
+                *state == TaskState::Taken(me.agent.clone())
+                    || crate::asked::hears(&self.tasks, task, &me.agent)
+            }
             _ => false,
         }
     }
@@ -162,6 +165,7 @@ impl Hub {
 
     pub(crate) fn brief(&mut self, id: &SessionId) -> Result<Reply, Refusal> {
         self.sync_notes()?;
+        self.settle_asked()?;
         let known: Vec<_> = self.state.known().cloned().collect();
         let known: Vec<_> = known
             .into_iter()
