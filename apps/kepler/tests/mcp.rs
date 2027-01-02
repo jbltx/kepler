@@ -378,13 +378,14 @@ fn a_cancelled_call_gets_no_answer_and_loses_no_news() {
     bob.ok("say", say("hello"));
     let news = ada.ok("wait", json!({ "seconds": 120 }));
     assert!(news.contains("hello"), "{news}");
-    // No answer to the first one came in between, and none comes now.
-    assert!(ada.from.recv_timeout(Duration::from_secs(6)).is_err());
     // Cancelling what is over or unknown is fine.
     ada.cancel(waits);
     ada.cancel(12345);
     let quiet = ada.ok("wait", json!({ "seconds": 0 }));
     assert_eq!(quiet, "no news in that time");
+    // The news woke the cancelled call too, so an answer to it would have come by now, and
+    // before one of the answers above, which each have the id of their own call.
+    assert!(ada.from.try_recv().is_err());
 }
 
 #[test]
