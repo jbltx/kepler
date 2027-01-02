@@ -182,6 +182,9 @@ numbered! {
         /// space, then the ability, such as `12 Strike`. 1 if it started, else 0. An ability that
         /// the game lacks is an error.
         Activate,
+        /// Whether `entity` has an attribute: 1 or 0, as one byte. An attribute that it lacks is
+        /// no error here.
+        HasAttribute,
     }
 }
 
@@ -237,6 +240,8 @@ pub trait Host {
     fn despawn(&self, entity: u64) -> bool;
     fn players(&self) -> u32;
     fn action(&self, player: u32, name: &str) -> f64;
+    /// Each entity that a player controls, with that player, the lowest entity first.
+    fn controlled(&self) -> Vec<(u64, u32)>;
     /// `entity` and `other` are 0 where the question has none. The answer's bytes are as [`Ask`]
     /// says.
     fn ask(&self, ask: Ask, entity: u64, other: u64, numbers: &[f64]) -> Vec<u8>;

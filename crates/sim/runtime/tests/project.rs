@@ -338,7 +338,9 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cooked = cook.cook(&manifest).unwrap();
     assert_eq!(
         cooked.names,
-        ["Drift", "Pace", "Score", "Shun", "Strike", "Twice", "Warm"]
+        [
+            "Drift", "Owner", "Pace", "Score", "Shun", "Strike", "Twice", "Warm"
+        ]
     );
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
@@ -399,6 +401,12 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert!(paced.take_failures().is_empty());
     assert_eq!(counted(&paced, "fast"), Some(vec![10.0 + 2.0 * 40.0]));
     assert_eq!(hashes, strike(&mut native));
+
+    // The example of #1040: `Owner` reads who controls each entity, as the seats change.
+    let mut owned = wasm(&owning());
+    let hashes = own(&mut owned);
+    assert!(owned.take_failures().is_empty());
+    assert_eq!(hashes, own(&mut start(&owning())));
 }
 
 /// The project of `tests/strike`, with `Strike` of the drift block as its only system.
@@ -409,6 +417,119 @@ fn striking() -> Project {
 /// The project of `tests/starts`, with `Pace` of the drift block as its only system.
 fn pacing() -> Project {
     with_one_system("tests/starts", "Pace")
+}
+
+/// The project of `tests/starts`, with `Owner` of the drift block as its only system, and a role
+/// of 2 seats that controls `slow` and `fast`, after a role of 1 seat that controls nothing.
+fn owning() -> Project {
+    let mut project = owned_paces();
+    let role = |name: &str, seats, controls: &[&str]| kepler_project::Role {
+        name: name.into(),
+        seats: Some(seats),
+        people: true,
+        agents: true,
+        sets: vec![],
+        actions: vec![],
+        controls: controls.iter().map(|c| (*c).to_owned()).collect(),
+        camera: None,
+    };
+    project.roles = vec![role("lead", 1, &[]), role("pilot", 2, &["slow", "fast"])];
+    project
+}
+
+fn owner(runtime: &Runtime, instance: &str) -> Option<Vec<f64>> {
+    component(runtime, "drift_owner", instance)
+}
+
+/// Seats players 1 and 2 as pilots, lets player 1 go, and seats them again, with a tick after each
+/// and the hash after each tick.
+fn own(runtime: &mut Runtime) -> Vec<u64> {
+    let mut hashes = vec![];
+    for (player, role) in [
+        (1, Some("pilot")),
+        (2, Some("pilot")),
+        (1, None),
+        (1, Some("pilot")),
+    ] {
+        assert!(runtime.seat(player, role));
+        runtime.tick().unwrap();
+        hashes.push(runtime.world().hash().unwrap());
+    }
+    hashes
+}
+
+/// A system reads who controls an entity by the rule of the seats: a seat keeps its entity when
+/// another one leaves, and a restore takes the seats back with the world.
+#[test]
+fn a_system_reads_the_player_who_controls_an_entity() {
+    let mut runtime = start(&owning());
+    let (slow, fast) = (
+        runtime.entity("slow").unwrap(),
+        runtime.entity("fast").unwrap(),
+    );
+    runtime.tick().unwrap();
+    assert_eq!(owner(&runtime, "slow"), None, "nobody holds a seat");
+    assert!(runtime.seat(0, Some("lead")));
+    assert!(runtime.seat(1, Some("pilot")));
+    assert!(runtime.seat(2, Some("pilot")));
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert_eq!(owner(&runtime, "slow"), Some(vec![1.0]));
+    assert_eq!(owner(&runtime, "fast"), Some(vec![2.0]));
+    assert_eq!(owner(&runtime, "still"), None, "no role controls it");
+    assert_eq!(runtime.player_of(slow), Some(1));
+    assert_eq!(runtime.player_of(fast), Some(2));
+    let saved = runtime.world().save().unwrap();
+    // Player 1 leaves: player 2 keeps theirs, and nobody has the other.
+    assert!(runtime.seat(1, None));
+    runtime.tick().unwrap();
+    assert_eq!(owner(&runtime, "slow"), None);
+    assert_eq!(owner(&runtime, "fast"), Some(vec![2.0]));
+    assert_eq!(runtime.player_of(slow), None);
+    // A holder outside of the numbered seats takes the free one.
+    assert!(runtime.seat(5, Some("pilot")));
+    runtime.tick().unwrap();
+    assert_eq!(owner(&runtime, "slow"), Some(vec![5.0]));
+    // Player 1 comes back to their numbered seat, and player 5 has the first entity too: the first
+    // player controls it.
+    assert!(runtime.seat(1, Some("pilot")));
+    runtime.tick().unwrap();
+    assert_eq!(runtime.seat_entity(5), Some(slow));
+    assert_eq!(owner(&runtime, "slow"), Some(vec![1.0]));
+    assert_eq!(runtime.player_of(slow), Some(1));
+    // A restore, as a rollback does, takes the seats back.
+    runtime.world_mut().load(&saved).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(owner(&runtime, "slow"), Some(vec![1.0]));
+    assert_eq!(owner(&runtime, "fast"), Some(vec![2.0]));
+}
+
+/// The project of `tests/starts` with `Owner` as its only system, and no starts: `Owner` declares
+/// none of their components.
+fn owned_paces() -> Project {
+    let mut project = with_one_system("tests/starts", "Owner");
+    project.starts.clear();
+    project
+}
+
+/// Where no role `controls` anything, a player controls the first placement with their
+/// `playerIndex`, with a seat or without.
+#[test]
+fn without_roles_that_control_a_player_has_their_player_index() {
+    let mut project = owned_paces();
+    for placement in &mut project.game.scenes[0].placements {
+        placement.player = match placement.instance.as_deref() {
+            Some("slow" | "still") => Some(3),
+            _ => None,
+        };
+    }
+    let mut runtime = start(&project);
+    runtime.tick().unwrap();
+    assert_eq!(owner(&runtime, "slow"), Some(vec![3.0]));
+    assert_eq!(owner(&runtime, "fast"), None);
+    assert_eq!(runtime.seat_entity(3), runtime.entity("slow"));
+    let still = runtime.entity("still").unwrap();
+    assert_eq!(runtime.player_of(still), None, "only the first");
 }
 
 fn with_one_system(folder: &str, system: &str) -> Project {

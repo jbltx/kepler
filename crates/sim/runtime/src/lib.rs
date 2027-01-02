@@ -24,16 +24,18 @@
 //!   applied, and keep it out of all regions until it lets it in again.
 //! - Its input is general: for one player, the values of the project's input actions for the next
 //!   tick. An action that a player doesn't send is 0 for that tick.
+//! - [`Runtime::seat_entity`] is the one rule of who controls what, for input, cameras, screens and
+//!   systems: the entity of a player's seat among those that their role `controls`, as
+//!   [`Runtime::seat`] gave it, with the seats numbered over the roles. In a project where no role
+//!   `controls` anything, the entity of the placement with that player's `playerIndex`.
+//!   [`Runtime::player_of`] says it the other way round, and a block system reads that through
+//!   `kepler_sdk::Tick::player_of` and `kepler_sdk::Tick::controlled`.
 //! - Before UGAS ticks, a player's input actions activate the abilities granted with their
-//!   `inputId` on the entities that the player's role `controls`, as [`Runtime::seat`] gave it. In a
-//!   project where no role `controls` anything, on the entity of the placement with that player's
-//!   `playerIndex` (UGAS §11.9). An action activates them at the
+//!   `inputId` on the entity that the player controls (UGAS §11.9). An action activates them at the
 //!   press of an `OnPressed` action, the release of an `OnReleased` one, and at each tick that a
 //!   `WhileHeld` one is on. An action is on while its value isn't 0.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
 //!   an input. A server's `Rules` is a closure over it.
-//! - [`Runtime::seat_entity`] says which entity a seat controls, for its camera and screens: the
-//!   one of its role's entities at the seat's place, with the seats numbered over the roles.
 //! - An [`Input`] is actions or a seat, so that the replay of a server's run records the seats it
 //!   gave. [`Runtime::apply`] takes either.
 //! - [`Runtime::session`] says how many times the world started again, and the outcome that the
@@ -295,6 +297,8 @@ impl Resource for Stream {
 struct Host {
     actions: Vec<BTreeMap<String, f64>>,
     random: Pcg32,
+    /// Who controls each entity, as [`Runtime::player_of`] says.
+    controlled: BTreeMap<Entity, u32>,
 }
 
 impl SystemHost for Host {
@@ -303,6 +307,9 @@ impl SystemHost for Host {
     }
     fn random(&mut self) -> &mut Pcg32 {
         &mut self.random
+    }
+    fn controlled(&self) -> BTreeMap<Entity, u32> {
+        self.controlled.clone()
     }
     fn space(&self) -> Option<kepler_script::Space> {
         Some(space::answer)
@@ -363,6 +370,9 @@ pub struct Runtime {
     /// The entity that each player controls: the first placement with their `playerIndex`. Only
     /// when no role `controls` anything.
     controlled: BTreeMap<u32, Entity>,
+    /// Whether input activates abilities: some ability is granted with an input action, and some
+    /// player controls an entity. Only then does the world hold the actions of the last tick.
+    triggers_abilities: bool,
     /// The entities that each role controls, in the order of the placements, by the role's name.
     roles: BTreeMap<String, Vec<Entity>>,
     /// The actions that each role may send, by its name. Empty for a project without roles.
@@ -486,12 +496,6 @@ impl Runtime {
         scene::regions(&mut world, &regions);
         world.set_resource(Pending::default());
         world.set_resource(Stream(Pcg32::new(seed, 2)));
-        // Without a grant bound to an input, no input activates anything: the world holds no state
-        // for it.
-        if !project.game.documents.iter().any(|d| binds_input(&d.value)) {
-            controlled.clear();
-            roles.values_mut().for_each(Vec::clear);
-        }
         let by_role = roles.values().any(|entities| !entities.is_empty());
         if by_role {
             controlled.clear();
@@ -499,7 +503,11 @@ impl Runtime {
         if !project.roles.is_empty() {
             world.set_resource(Seated::default());
         }
-        if by_role || !controlled.is_empty() {
+        // Without a grant bound to an input, no input activates anything: the world holds no state
+        // for it. Who controls what still counts, for systems and cameras.
+        let binds = project.game.documents.iter().any(|d| binds_input(&d.value));
+        let triggers_abilities = binds && (by_role || !controlled.is_empty());
+        if triggers_abilities {
             world.set_resource(On::default());
         }
         let allowed: BTreeMap<String, BTreeSet<String>> = (project.roles.iter())
@@ -570,6 +578,7 @@ impl Runtime {
             actions: input_actions(&project.game.documents),
             triggers: triggers(&project.game.documents),
             controlled,
+            triggers_abilities,
             roles,
             allowed,
             by_role,
@@ -635,19 +644,27 @@ impl Runtime {
         &self.placements
     }
 
-    /// The entity of `player`'s seat, for a camera and a screen of that person. Seats are numbered
+    /// The entity that `player` controls: the one rule of their input, of a camera and a screen of
+    /// that person, and of the systems that ask who controls an entity ([`Runtime::player_of`]).
+    ///
+    /// Where a role `controls` entities, the entity of the player's seat. Seats are numbered
     /// over the roles in the project's order: with a role of 1 seat first, the 2 seats of the next
     /// are players 1 and 2. A player whose number is among the seats of their role has the entity
     /// that the role `controls` at that place, so a seat keeps its entity when another one leaves.
     /// Another holder, such as one who chose the role, has the first entity that no such holder
     /// has, by their numbers, and the first one if none is left. A role without a limit has the
     /// numbers from its first on, as [`Seats`] gives it every newcomer then: a role after it has
-    /// none. Reads the world only, so who watches changes no state. `None` for a player without a
-    /// role, or in a world where input doesn't go by role.
+    /// none. `None` for a player without a role, or whose role controls nothing.
+    ///
+    /// Where no role `controls` anything, the first placement with the player's `playerIndex`,
+    /// whatever their role.
+    ///
+    /// Reads the world only, so who watches changes no state, and a rollback or a restore takes the
+    /// seats back with the world.
     #[must_use]
     pub fn seat_entity(&self, player: u32) -> Option<Entity> {
         if !self.by_role {
-            return None;
+            return self.controlled.get(&player).copied();
         }
         let seated = self.world.resource::<Seated>();
         let index = usize::try_from(player).ok()?;
@@ -677,6 +694,24 @@ impl Runtime {
             }
         }
         entities.get(free(&taken).unwrap_or(0)).copied()
+    }
+
+    /// The player who controls `entity`, from 0: the first whose [`Runtime::seat_entity`] it is.
+    /// `None` if nobody does. Block systems read it through `kepler_sdk::Tick::player_of`.
+    #[must_use]
+    pub fn player_of(&self, entity: Entity) -> Option<u32> {
+        (0..MAX_PLAYERS).find(|player| self.seat_entity(*player) == Some(entity))
+    }
+
+    /// The player who controls each entity that somebody controls, as [`Runtime::player_of`] says.
+    fn controlled(&self) -> BTreeMap<Entity, u32> {
+        let mut found = BTreeMap::new();
+        for player in 0..MAX_PLAYERS {
+            if let Some(entity) = self.seat_entity(player) {
+                found.entry(entity).or_insert(player);
+            }
+        }
+        found
     }
 
     fn check(&self, actions: &BTreeMap<String, f64>) -> Result<(), Error> {
@@ -739,8 +774,9 @@ impl Runtime {
         }
         seated.0[index] = role;
         drop(seated);
-        if !self.by_role {
-            // Input goes by `playerIndex`: the role only says which actions the player may send.
+        if !self.by_role || !self.triggers_abilities {
+            // Input goes by `playerIndex`, or activates nothing: the role only says which actions
+            // the player may send.
             return true;
         }
         // The edges of the last role end with it: the new one sees held actions as pressed now,
@@ -772,31 +808,18 @@ impl Runtime {
         }
     }
 
-    /// The entities whose abilities the input of `player` activates.
-    fn controlled_by(&self, player: usize) -> Vec<Entity> {
-        if !self.by_role {
-            return u32::try_from(player)
-                .ok()
-                .and_then(|player| self.controlled.get(&player))
-                .into_iter()
-                .copied()
-                .collect();
-        }
-        let seated = self.world.resource::<Seated>();
-        seated
-            .0
-            .get(player)
-            .and_then(Option::as_ref)
-            .and_then(|role| self.roles.get(role))
-            .cloned()
-            .unwrap_or_default()
+    /// The entity whose abilities the input of `player` activates: the one they control.
+    fn controlled_by(&self, player: usize) -> Option<Entity> {
+        u32::try_from(player)
+            .ok()
+            .and_then(|player| self.seat_entity(player))
     }
 
     /// Activates the abilities that the actions of this tick trigger, for each player in order, and
     /// each action by name. Every grant of the action is tried, as UGAS §11.9 says: one that fails
     /// its checks says so in the events of UGAS, like any other activation.
     fn trigger_abilities(&mut self) {
-        if !self.by_role && self.controlled.is_empty() {
+        if !self.triggers_abilities {
             return;
         }
         let pending = self.world.resource::<Pending>().0.clone();
@@ -813,7 +836,7 @@ impl Runtime {
                 .map(|(name, _)| name.clone())
                 .collect();
             let was = before.get(player).unwrap_or(&none);
-            for entity in self.controlled_by(player) {
+            if let Some(entity) = self.controlled_by(player) {
                 for name in on.union(was) {
                     let trigger = self.triggers.get(name).copied().unwrap_or(Trigger::Never);
                     if trigger.fires(was.contains(name), on.contains(name)) {
@@ -831,7 +854,12 @@ impl Runtime {
         self.trigger_abilities();
         let actions = self.world.resource::<Pending>().0.clone();
         let random = self.world.resource::<Stream>().0.clone();
-        let mut host = Host { actions, random };
+        let controlled = self.controlled();
+        let mut host = Host {
+            actions,
+            random,
+            controlled,
+        };
         for phase in &self.order {
             let step = match phase {
                 Phase::Ugas => {

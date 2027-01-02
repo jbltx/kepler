@@ -15,12 +15,25 @@ use kepler_content::Memory;
 use kepler_project::{Project, Step, SystemRef};
 use kepler_replay::Game;
 use kepler_runtime::{Actions, Runtime};
-use kepler_script::Script;
+use kepler_script::{Script, Table};
 use kepler_ugas::AttributeId;
 
 /// The systems of the drift block that run after `Drift`, and for how many ticks. `Warm` is the
-/// example of #943, `Shun` the one of #976.
-pub const RUNS: [(&str, u32); 2] = [("Warm", 40), ("Shun", 120)];
+/// example of #943, `Shun` the one of #976, `Owner` the one of #1040, where player 0 takes the
+/// role that controls `thing-1`, leaves it, and takes it again.
+pub const RUNS: [(&str, u32); 3] = [("Warm", 40), ("Shun", 120), ("Owner", 40)];
+
+/// The seats of the `Owner` run, by tick.
+fn seat(system: &str, tick: u32) -> Option<Option<&'static str>> {
+    match (system, tick) {
+        ("Owner", 5 | 30) => Some(Some("pilot")),
+        ("Owner", 20) => Some(None),
+        _ => None,
+    }
+}
+
+/// Where `Owner` writes who controls each entity.
+const OWNER: &str = "drift_owner";
 
 /// The seed of each run, as in the runtime's own tests.
 const SEED: u64 = 7;
@@ -83,7 +96,7 @@ fn push(player: u32, name: &str, value: f64) -> Actions {
 
 /// Runs each of [`RUNS`] with a script of the drift block from `script`, with the players' pushes
 /// and pulls of the runtime's own tests. A line for the state hash after each tick, then the `Speed`
-/// of each thing. Each line starts with the name of the system, and a failure says so on it.
+/// of each thing, and who controls it where `Owner` says. Each line starts with the name of the system, and a failure says so on it.
 ///
 /// # Panics
 /// If the project doesn't load or start.
@@ -93,6 +106,9 @@ pub fn play(files: &Memory, mut script: impl FnMut() -> Script) -> String {
         let scripts = BTreeMap::from([("drift".to_string(), (script(), 1))]);
         let mut runtime = Runtime::new(&with(files, system), scripts, SEED).unwrap();
         for tick in 0..ticks {
+            if let Some(role) = seat(system, tick) {
+                assert!(runtime.seat(0, role));
+            }
             if tick % 7 == 3 {
                 runtime.input(&push(0, "Push", 0.5)).unwrap();
             }
@@ -113,6 +129,14 @@ pub fn play(files: &Memory, mut script: impl FnMut() -> Script) -> String {
             let view = kepler_ugas::view(runtime.world(), entity).unwrap();
             let speed = view.current(AttributeId::of("Speed"));
             writeln!(log, "{system} {thing}: Speed {speed:?}").unwrap();
+            if runtime.world().has_part::<Table>(OWNER) {
+                let owner = runtime
+                    .world()
+                    .part::<Table>(OWNER)
+                    .get(entity)
+                    .map(<[f64]>::to_vec);
+                writeln!(log, "{system} {thing}: owner {owner:?}").unwrap();
+            }
         }
     }
     log

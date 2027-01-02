@@ -318,12 +318,48 @@ fn a_role_without_a_limit_has_the_numbers_from_its_first_on() {
     assert_eq!(runtime.seat_entity(4), free);
 }
 
-/// Where input goes by `playerIndex`, no seat has an entity of its role.
+/// Where input goes by `playerIndex`, a player's entity is the one of their `playerIndex`, with a
+/// seat or without.
 #[test]
-fn no_seat_entity_without_roles_that_control() {
+fn without_roles_that_control_the_entity_is_that_of_the_player_index() {
     let mut runtime = native(&project());
+    let mine = runtime.entity("mine");
+    assert_eq!(runtime.seat_entity(0), mine);
     assert!(runtime.seat(0, None));
-    assert_eq!(runtime.seat_entity(0), None);
+    assert_eq!(runtime.seat_entity(0), mine);
+    assert_eq!(runtime.seat_entity(1), None);
+    assert_eq!(runtime.player_of(mine.unwrap()), Some(0));
+    assert_eq!(runtime.player_of(runtime.entity("free").unwrap()), None);
+}
+
+/// Where input goes by `playerIndex`, a seat changes no edge: an action held across it is let go as
+/// usual.
+#[test]
+fn a_seat_keeps_the_edges_where_input_goes_by_player_index() {
+    let mut project = project();
+    project.roles = vec![by_role().roles[1].clone()];
+    let mut runtime = native(&project);
+    runtime.input(&press(0, &["Let"])).unwrap();
+    runtime.tick().unwrap();
+    assert!(runtime.seat(0, Some("watcher")));
+    runtime.tick().unwrap();
+    assert_eq!(count(&runtime, "mine", "Lets"), 1.0);
+}
+
+/// The input of a seat activates the abilities of the entity of that seat only, as its camera and
+/// systems see it, also where its role controls more.
+#[test]
+fn input_goes_to_the_entity_of_the_seat() {
+    let mut runtime = native(&numbered(Some(2)));
+    assert!(runtime.seat(1, Some("pilot")));
+    assert!(runtime.seat(2, Some("pilot")));
+    runtime.input(&press(1, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
+    assert_eq!(counts(&runtime, "free"), [3.0, 0.0, 0.0, 0.0]);
+    runtime.input(&press(2, &["Zap"])).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(counts(&runtime, "free"), [2.0, 1.0, 0.0, 0.0]);
 }
 
 /// A runtime whose inputs are seats as well as actions, as the run of a server records them.

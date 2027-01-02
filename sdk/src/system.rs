@@ -158,6 +158,24 @@ impl Tick<'_> {
         self.host.action(player, name)
     }
 
+    /// Each entity that a player controls, with that player, from 0 in the order the players
+    /// joined, the lowest entity first. The engine decides it by the rule of its input: a role's
+    /// `controls` and who holds which seat of it, or a placement's `playerIndex` where no role
+    /// `controls` anything. Where several players have the same entity, the first of them. It
+    /// follows the seats as they change, also after a rollback or a restore.
+    #[must_use]
+    pub fn controlled(&self) -> Vec<(Entity, u32)> {
+        self.host.controlled()
+    }
+
+    /// The player who controls an entity, as [`Tick::controlled`] says, or `None` if nobody does.
+    #[must_use]
+    pub fn player_of(&self, entity: Entity) -> Option<u32> {
+        let all = self.host.controlled();
+        let found = all.binary_search_by_key(&entity, |(e, _)| *e);
+        found.ok().map(|at| all[at].1)
+    }
+
     /// The next random number in `[0, 1)`, from the world's stream for systems.
     pub fn random(&mut self) -> f64 {
         self.host.random()
@@ -317,6 +335,13 @@ impl Tick<'_> {
     #[must_use]
     pub fn attribute(&self, entity: Entity, name: &str) -> f64 {
         self.number_of(Gameplay::Attribute, entity, name)
+    }
+
+    /// Whether an entity has an attribute, from an attribute set of its controller. Unlike
+    /// [`Tick::attribute`], one that it lacks is no error: a system can leave such an entity alone.
+    #[must_use]
+    pub fn has_attribute(&self, entity: Entity, name: &str) -> bool {
+        self.host.gameplay(Gameplay::HasAttribute, entity, name) == [1]
     }
 
     /// The Base Value of an attribute.

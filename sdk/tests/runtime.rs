@@ -107,7 +107,8 @@ fn same(left: &str, right: &str) {
 }
 
 /// `Warm`, the example of #943, warms `thing-1` once. `Shun`, the example of #976, keeps `thing-2`
-/// out of the region that would warm it.
+/// out of the region that would warm it. `Owner`, the example of #1040, follows who holds the seat
+/// that controls `thing-1`.
 #[test]
 fn the_runtime_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let source = root().join("crates/sim/runtime/tests/project");
@@ -147,10 +148,13 @@ fn the_runtime_gives_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
         let hashes = lines.filter(|l| l.rsplit(' ').next().unwrap().len() == 16);
         assert_eq!(hashes.count(), ticks as usize, "{native}");
     }
-    assert_eq!(native.lines().count(), 40 + 120 + 4, "{native}");
+    assert_eq!(native.lines().count(), 40 + 120 + 40 + 8, "{native}");
     for speed in [
         "Warm thing-1: Speed Some(2.0)",
         "Shun thing-2: Speed Some(1.0)",
+        // Player 0 holds the role that controls `thing-1` again.
+        "Owner thing-1: owner Some([0.0])",
+        "Owner thing-2: owner None",
     ] {
         assert!(native.lines().any(|l| l == speed), "{native}");
     }

@@ -172,6 +172,10 @@ pub(crate) fn answer(
         }
         Gameplay::RemoveHandle => remove_one(world, entity, name),
         Gameplay::Activate => Ok(one(try_ability(world, entity, name)?)),
+        Gameplay::HasAttribute => {
+            let seen = view(world, entity).ok_or_else(|| no_controller(entity))?;
+            Ok(one(seen.current(AttributeId::of(name)).is_some()))
+        }
         // The runtime answers these from its scenes, before it asks here.
         Gameplay::LeaveRegions | Gameplay::KeepOut | Gameplay::LetIn => {
             Err(Error::Gameplay("the game has no regions".into()))
@@ -238,6 +242,17 @@ mod tests {
         let (mut world, _, target) = world();
         let nobody = world.spawn().to_bits();
         let failed = try_ability(&mut world, nobody, &format!("{target} Strike"));
+        assert!(matches!(failed, Err(Error::NoController(_))), "{failed:?}");
+    }
+
+    #[test]
+    fn an_attribute_that_an_entity_lacks_is_no_error_to_ask_for() {
+        let (mut world, owner, _) = world();
+        let owner = kepler_ecs::Entity::from_bits(owner);
+        let has = answer(&mut world, Gameplay::HasAttribute, owner, "Speed");
+        assert_eq!(has.unwrap(), [0]);
+        let nobody = world.spawn();
+        let failed = answer(&mut world, Gameplay::HasAttribute, nobody, "Speed");
         assert!(matches!(failed, Err(Error::NoController(_))), "{failed:?}");
     }
 

@@ -540,8 +540,8 @@ impl kepler_sdk::System for SystemAsks {
     }
 }
 
-/// Reads and changes attributes, tags and effects, and writes the answers, in order, to
-/// `played.answers`.
+/// Reads and changes attributes, tags and effects, reads who controls two entities, and writes the
+/// answers, in order, to `played.answers`.
 struct SystemPlays;
 impl kepler_sdk::System for SystemPlays {
     const READS: &'static [kepler_sdk::Access] = &[];
@@ -570,6 +570,13 @@ impl kepler_sdk::System for SystemPlays {
         answers.push(yes(tick.keep_out_of_regions(6, false)));
         answers.push(yes(tick.try_ability(5, "Strike", 6)));
         answers.push(yes(tick.try_ability(5, "Strike", 7)));
+        answers.push(yes(tick.has_attribute(5, "Health")));
+        answers.push(yes(tick.has_attribute(5, "Speed")));
+        let player = |entity| tick.player_of(entity).map_or(-1.0, f64::from);
+        answers.extend([player(5), player(6)]);
+        for (entity, player) in tick.controlled() {
+            answers.extend([entity as f64, f64::from(player)]);
+        }
         tick.set_resource("played.answers", &answers);
     }
 }

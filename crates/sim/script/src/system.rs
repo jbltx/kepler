@@ -107,6 +107,9 @@ pub struct Tick {
     /// Those that it reads first, then those that it writes.
     pub parts: Vec<(Access, bool)>,
     pub actions: Vec<BTreeMap<String, f64>>,
+    /// The player who controls each entity that some player controls, as
+    /// [`crate::SystemHost::controlled`] says.
+    pub controlled: BTreeMap<Entity, u32>,
     /// The game's world, for the time of the call.
     pub world: World,
     /// `None` if the game has no bodies.
@@ -235,6 +238,18 @@ impl Tick {
         };
         Ok(actions.get(name).copied().unwrap_or(0.0))
     }
+
+    /// For each entity that a player controls, the lowest first, 8 bytes of the entity and 4 of
+    /// the player. Pays for the bytes before it makes them, as [`Tick::entities`] does.
+    pub fn controlled(&mut self, budget: &mut Budget) -> Result<Vec<u8>, Error> {
+        budget.pay(self.controlled.len().saturating_mul(12))?;
+        let pair = |(entity, player): (&Entity, &u32)| {
+            let mut bytes = entity.to_bits().to_le_bytes().to_vec();
+            bytes.extend(player.to_le_bytes());
+            bytes
+        };
+        Ok(self.controlled.iter().flat_map(pair).collect())
+    }
 }
 
 impl Tick {
@@ -315,6 +330,7 @@ mod tests {
         Tick {
             parts,
             actions: vec![],
+            controlled: BTreeMap::new(),
             world,
             space: None,
             play: None,
@@ -359,6 +375,21 @@ mod tests {
         assert_eq!(tick.entities(0, &mut budget).unwrap().len(), 8);
         budget.pay(MAX_BYTES - 2 * ITEM_COST - 8).unwrap();
         assert!(matches!(tick.entities(0, &mut budget), Err(Error::TooMuch)));
+    }
+
+    #[test]
+    fn the_controlled_entities_pay_before_they_copy() {
+        let mut tick = tick(World::new(), vec![]);
+        let [mine, theirs] = [4, 3].map(kepler_ecs::Entity::from_bits);
+        tick.controlled = BTreeMap::from([(mine, 0), (theirs, 2)]);
+        let mut budget = Budget::default();
+        let bytes = tick.controlled(&mut budget).unwrap();
+        assert_eq!(bytes[..12], [3, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(bytes[12..], [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // One byte short of 12 for each of the two.
+        let mut budget = Budget::default();
+        budget.pay(MAX_BYTES - 2 * ITEM_COST - 23).unwrap();
+        assert!(matches!(tick.controlled(&mut budget), Err(Error::TooMuch)));
     }
 
     /// Spawns one entity more than the budget allows.

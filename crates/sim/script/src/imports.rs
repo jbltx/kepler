@@ -41,6 +41,7 @@ macro_rules! functions {
             despawn(entity: u64) -> u32;
             players() -> u32;
             action(player: u32, at: u32, length: u32) -> f64;
+            controlled() -> u32;
             ask(what: u32, entity: u64, other: u64, at: u32, length: u32) -> u32;
             gameplay(what: u32, entity: u64, at: u32, length: u32) -> u32;
             fail(reason: u32, at: u32, length: u32) -> ();
@@ -209,6 +210,12 @@ pub fn players(g: &mut impl Guest) -> Result<u32, Error> {
 pub fn action(g: &mut impl Guest, player: u32, at: u32, length: u32) -> Result<f64, Error> {
     let name = string(g, at, length)?;
     tick(&mut g.call().tick)?.action(player, &name)
+}
+
+pub fn controlled(g: &mut impl Guest) -> Result<u32, Error> {
+    let call = g.call();
+    let answer = tick(&mut call.tick)?.controlled(&mut call.budget)?;
+    offer(call, answer)
 }
 
 pub fn ask(

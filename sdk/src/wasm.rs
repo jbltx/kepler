@@ -49,6 +49,9 @@ mod imports {
         pub safe fn players() -> u32;
         /// Safe, as `put` is.
         pub safe fn action(player: u32, name: *const u8, length: usize) -> f64;
+        /// Returns a length in bytes, like `text`: for each entity, 8 bytes of it and 4 of its
+        /// player.
+        pub safe fn controlled() -> usize;
         /// Returns a length in bytes, like `text`. Safe, as `put` is.
         pub safe fn ask(
             what: u32,
@@ -146,6 +149,17 @@ impl Host for Engine {
     }
     fn action(&self, player: u32, name: &str) -> f64 {
         imports::action(player, name.as_ptr(), name.len())
+    }
+    fn controlled(&self) -> Vec<(u64, u32)> {
+        let bytes = take(imports::controlled());
+        let (each, _) = bytes.as_chunks::<12>();
+        let pair = |b: &[u8; 12]| {
+            let (entity, player) = b.split_at(8);
+            let entity = u64::from_le_bytes(entity.try_into().expect("8 bytes"));
+            let player = u32::from_le_bytes(player.try_into().expect("4 bytes"));
+            (entity, player)
+        };
+        each.iter().map(pair).collect()
     }
     fn ask(&self, ask: Ask, entity: u64, other: u64, numbers: &[f64]) -> Vec<u8> {
         let bytes: Vec<u8> = numbers.iter().flat_map(|v| v.to_le_bytes()).collect();

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kepler_ecs::World;
+use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
 use kepler_sdk::{
     CaptureTime,
@@ -76,6 +76,11 @@ pub trait SystemHost {
     fn actions(&self) -> Vec<BTreeMap<String, f64>>;
     /// The world's stream for systems.
     fn random(&mut self) -> &mut Pcg32;
+    /// The player who controls each entity, for [`kepler_sdk::Tick::controlled`]: an entity that
+    /// isn't there has nobody. Empty, the default, if nobody controls anything.
+    fn controlled(&self) -> BTreeMap<Entity, u32> {
+        BTreeMap::new()
+    }
     /// How the game answers questions about bodies and space. `None`, the default, if it has no
     /// bodies: then each question fails.
     fn space(&self) -> Option<system::Space> {
@@ -297,6 +302,7 @@ impl Script {
             tick: Some(Box::new(system::Tick {
                 parts,
                 actions: host.actions(),
+                controlled: host.controlled(),
                 world: std::mem::take(world),
                 space: host.space(),
                 play: host.play(),

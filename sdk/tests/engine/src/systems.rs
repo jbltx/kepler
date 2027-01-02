@@ -33,6 +33,10 @@ impl SystemHost for Players {
     fn random(&mut self) -> &mut Pcg32 {
         &mut self.random
     }
+    /// The second player controls entity 5, the first entity 7, and nobody entity 6.
+    fn controlled(&self) -> BTreeMap<Entity, u32> {
+        BTreeMap::from([(Entity::from_bits(7), 0), (Entity::from_bits(5), 1)])
+    }
     fn space(&self) -> Option<Space> {
         Some(space)
     }
@@ -72,6 +76,7 @@ fn play(_: &mut World, what: Gameplay, entity: Entity, name: &str) -> Result<Vec
         Gameplay::LetIn => vec![u8::from(bits == 6)],
         // Only entity 5 striking entity 6 starts.
         Gameplay::Activate => vec![u8::from(bits == 5 && name == "6 Strike")],
+        Gameplay::HasAttribute => vec![u8::from(length.is_multiple_of(2))],
     })
 }
 

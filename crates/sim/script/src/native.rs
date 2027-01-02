@@ -151,6 +151,17 @@ impl Host for Native {
     fn players(&self) -> u32 {
         self.with(|call| tick(&mut call.tick)?.players())
     }
+    fn controlled(&self) -> Vec<(u64, u32)> {
+        let bytes = self.with(|call| tick(&mut call.tick)?.controlled(&mut call.budget));
+        let (each, _) = bytes.as_chunks::<12>();
+        let pair = |b: &[u8; 12]| {
+            let (entity, player) = b.split_at(8);
+            let entity = u64::from_le_bytes(entity.try_into().expect("8 bytes"));
+            let player = u32::from_le_bytes(player.try_into().expect("4 bytes"));
+            (entity, player)
+        };
+        each.iter().map(pair).collect()
+    }
     fn action(&self, player: u32, name: &str) -> f64 {
         self.take(name.len(), |call| {
             tick(&mut call.tick)?.action(player, name)
