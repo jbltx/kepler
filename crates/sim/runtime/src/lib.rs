@@ -59,8 +59,8 @@ use kepler_project::{Body, Motion, Project, Shape, Step as Planned};
 use kepler_replay::{Game, Header};
 use kepler_rollback::Pads;
 use kepler_script::{Access, Script, SystemHost, Table, Values};
+use kepler_ugas::InputId;
 use kepler_ugas::content::Content;
-use kepler_ugas::{EffectId, InputId};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -255,8 +255,8 @@ pub struct Runtime {
     scripts: Vec<Script>,
     tick: Vec<Step>,
     order: Vec<Phase>,
-    /// The effects of each region, in the order of the regions.
-    regions: Vec<Vec<EffectId>>,
+    /// What each region does, and to whom, in the order of the regions.
+    regions: Vec<scene::Rule>,
     /// The entity of each placement instance.
     instances: BTreeMap<String, Entity>,
     actions: BTreeSet<String>,

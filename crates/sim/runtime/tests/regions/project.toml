@@ -1,0 +1,12 @@
+# A neutral project for the runtime's tests of region filters (UGAS §17.4). Each scene follows one
+# engine case of the UGAS corpus, far from the others: Keep is E25, Harbour E26 and Road E32.
+name = "region-filters"
+documents = ["entities"]
+
+# E26 teleports the sailor. Here it crosses from the dock into the ship in one tick, at 500 m/s.
+[[bodies]]
+placement = "sailor"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+velocity = [500, 0, 0]

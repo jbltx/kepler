@@ -536,12 +536,6 @@ fn what_the_engine_cannot_do_is_an_error() {
             )),
             "/regions/0/orientation",
         ),
-        (
-            region(&format!(
-                "shape: Sphere, radius: 1, filter: {{requireTags: [State.Alive]}}, {lava}"
-            )),
-            "/regions/0/filter",
-        ),
     ] {
         let loaded = example_with("x.yaml", &text);
         assert!(loaded.game.is_none(), "{text}");
@@ -946,6 +940,27 @@ fn a_region_can_be_a_box() {
     assert_eq!(scene.regions[0].shape, Shape::Box { half_extents });
     assert_eq!(scene.regions[0].origin, [1.0, 2.0, 3.0]);
     assert_eq!(scene.regions[0].tags, None);
+    assert_eq!(scene.regions[0].require_tags, []);
+    assert_eq!(scene.regions[0].exclude_tags, []);
+}
+
+#[test]
+fn a_region_keeps_its_filter() {
+    let filter = "filter: {requireTags: [State.Alive, State.Debuff], excludeTags: [State.Dead]}";
+    let region = format!(
+        "{{name: Pit, shape: Sphere, origin: [0, 0, 0], radius: 2, appliedEffects: [LavaBurnEffect], {filter}}}"
+    );
+    let text = format!("kind: Scene\nname: X\nplacements: []\nregions: [{region}]\n");
+    let loaded = example_with("x.yaml", &text);
+    assert_eq!(loaded.problems, []);
+    let game = loaded.game.unwrap();
+    let scene = game.scenes.iter().find(|scene| scene.name == "X").unwrap();
+    let ids = |names: &[&str]| names.iter().map(|n| TagId::of(n)).collect::<Vec<_>>();
+    assert_eq!(
+        scene.regions[0].require_tags,
+        ids(&["State.Alive", "State.Debuff"])
+    );
+    assert_eq!(scene.regions[0].exclude_tags, ids(&["State.Dead"]));
 }
 
 #[test]

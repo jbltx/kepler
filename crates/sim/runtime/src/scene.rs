@@ -12,7 +12,7 @@ use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::{Body, Motion, Physics, Shape};
 use kepler_project::Project;
 use kepler_spatial::{Region, RegionId, Regions};
-use kepler_ugas::{Anchor, EffectId};
+use kepler_ugas::{Anchor, EffectId, TagId, view};
 
 use crate::Error;
 use crate::crossing::{self, Applied, Rooms};
@@ -43,14 +43,34 @@ fn place(position: [f64; 3], rotation: Option<[f64; 4]>) -> Transform {
     }
 }
 
+/// What a region does, and to whom.
+pub(crate) struct Rule {
+    /// Applied in this order to who enters, and taken back from who leaves.
+    effects: Vec<EffectId>,
+    /// An anchor inside counts only with each of these tags or one below it.
+    require: Vec<TagId>,
+    /// An anchor inside counts only with none of these tags nor one below.
+    exclude: Vec<TagId>,
+}
+
+impl Rule {
+    /// Whether the entity's tags pass the filter now (UGAS §17.4). Without a controller it has no
+    /// tags.
+    fn admits(&self, world: &World, entity: Entity) -> bool {
+        let seen = view(world, entity);
+        let has = |tag: &TagId| seen.as_ref().is_some_and(|s| s.all_tag_count(*tag) > 0);
+        self.require.iter().all(has) && !self.exclude.iter().any(has)
+    }
+}
+
 /// Adds the physics, the regions and the anchors of the scenes. `entities` holds the entity of
-/// each placement, in the order of the scenes and their placements. Returns the effects of each
+/// each placement, in the order of the scenes and their placements. Returns the rule of each
 /// region, in the order of the regions.
 pub(crate) fn build(
     project: &Project,
     entities: &[Entity],
     world: &mut World,
-) -> Result<Vec<Vec<EffectId>>, Error> {
+) -> Result<Vec<Rule>, Error> {
     let placements = project.game.scenes.iter().flat_map(|s| &s.placements);
     let placed: Vec<_> = placements.zip(entities.iter().copied()).collect();
     for (placement, entity) in &placed {
@@ -109,7 +129,11 @@ pub(crate) fn build(
         regions
             .add(Region { shape, at })
             .map_err(|e| Error::Region(format!("{}: {e}", region.name)))?;
-        effects.push(region.effects.iter().copied().chain(region.tags).collect());
+        effects.push(Rule {
+            effects: region.effects.iter().copied().chain(region.tags).collect(),
+            require: region.require_tags.clone(),
+            exclude: region.exclude_tags.clone(),
+        });
     }
     world.add_part(Regions::NAME, regions);
     world.set_resource(Applied::default());
@@ -131,10 +155,13 @@ pub(crate) fn physics(world: &mut World) {
 /// Finds who is inside each region, and applies or takes back its effects.
 ///
 /// All entries come before all exits. Both go region by region as in the scenes, and in a region
-/// from the lowest entity. Whom a block system keeps out is inside no region.
-pub(crate) fn regions(world: &mut World, effects: &[Vec<EffectId>]) {
+/// from the lowest entity. Whom a block system keeps out is inside no region. An anchor inside
+/// counts only if its tags pass the region's filter at the region's turn, so a filter sees the tags
+/// that an earlier region granted, and those of a region being left. One that stops passing has
+/// left.
+pub(crate) fn regions(world: &mut World, rules: &[Rule]) {
     let ids: Vec<RegionId> = world.part::<Regions>(Regions::NAME).ids().collect();
-    for (place, (id, effects)) in (0..).zip(ids.into_iter().zip(effects)) {
+    for (place, (id, rule)) in (0..).zip(ids.into_iter().zip(rules)) {
         let inside = {
             let regions = world.part::<Regions>(Regions::NAME);
             let region = regions.get(id).expect("no region ever goes");
@@ -145,9 +172,10 @@ pub(crate) fn regions(world: &mut World, effects: &[Vec<EffectId>]) {
                 .filter(|(entity, _)| !applied.keeps_out(*entity))
                 .filter(|(_, anchor)| region.contains(vector(anchor.position)))
                 .map(|(entity, _)| entity)
+                .filter(|entity| rule.admits(world, *entity))
                 .collect()
         };
-        crossing::enter::<Scenes>(world, place, inside, effects);
+        crossing::enter::<Scenes>(world, place, inside, &rule.effects);
     }
     crossing::settle::<Scenes>(world);
 }

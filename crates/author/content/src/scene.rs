@@ -5,7 +5,7 @@ use crate::convert::{Converter, controller_cost};
 use crate::fields::{Fields, Found};
 use crate::value::clip;
 use kepler_ugas::content::{AttributeSet, ControllerDef, Duration, EffectDef, Tag};
-use kepler_ugas::{ControllerId, EffectId};
+use kepler_ugas::{ControllerId, EffectId, TagId};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +49,10 @@ pub struct Region {
     /// An effect that only grants the region's tags. It comes after the others. UGAS doesn't write it
     /// into saves (§14.2).
     pub tags: Option<EffectId>,
+    /// Who is inside counts as an occupant only with each of these tags, or a tag below it (§17.4).
+    pub require_tags: Vec<TagId>,
+    /// Who is inside counts as an occupant only with none of these tags, nor a tag below one.
+    pub exclude_tags: Vec<TagId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -252,11 +256,19 @@ fn region(scene: &str, entry: &mut Fields, converter: &mut Converter) -> Region 
         converter.definitions.effects.push(effect);
         id
     });
+    let (mut require_tags, mut exclude_tags) = (Vec::new(), Vec::new());
+    if let Some(mut filter) = entry.map("filter") {
+        require_tags = filter.texts("requireTags").map(TagId::of).collect();
+        exclude_tags = filter.texts("excludeTags").map(TagId::of).collect();
+        filter.finish(&mut converter.found);
+    }
     Region {
         name: entry.text("name").unwrap_or_default().to_owned(),
         shape,
         origin: entry.point("origin").unwrap_or_default(),
         effects: entry.texts("appliedEffects").map(EffectId::of).collect(),
         tags,
+        require_tags,
+        exclude_tags,
     }
 }

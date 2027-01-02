@@ -1,0 +1,122 @@
+kind: TagRegistry
+tags:
+  - tag: Unit
+  - tag: Vehicle.Car
+  - tag: Pass.Gate
+  - tag: Pass.Yard
+  - tag: Pass.Dock
+  - tag: Zone.Vault
+  - tag: Zone.Crypt
+  - tag: Zone.Lane
+  - tag: State.Aboard
+  - tag: State.Ghost
+---
+kind: AttributeSet
+name: Moving
+attributes:
+  - name: Speed
+    defaultBaseValue: 10.0
+---
+kind: Controller
+name: Walker
+attributeSets:
+  - name: Moving
+ownedTags: [Unit]
+---
+kind: Controller
+name: Car
+attributeSets:
+  - name: Moving
+ownedTags: [Vehicle.Car]
+---
+kind: GameplayEffect
+name: Boarded
+durationPolicy: Infinite
+grantedTags: [State.Aboard]
+---
+kind: GameplayEffect
+name: Phase
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 0.5
+grantedTags: [State.Ghost]
+---
+# E25: a filter reads a tag that an earlier region granted in the same evaluation.
+kind: Scene
+name: Keep
+placements:
+  - controller: Walker
+    instanceId: a
+    position: [0, 0, 0]
+  - controller: Walker
+    instanceId: b
+    position: [100, 0, 0]
+regions:
+  - name: Gate
+    shape: Sphere
+    origin: [0, 0, 0]
+    radius: 5
+    grantedTags: [Pass.Gate]
+  - name: Vault
+    shape: Sphere
+    origin: [0, 0, 0]
+    radius: 3
+    filter: {requireTags: [Pass.Gate]}
+    grantedTags: [Zone.Vault]
+  - name: Crypt
+    shape: Sphere
+    origin: [100, 0, 0]
+    radius: 3
+    filter: {requireTags: [Pass.Yard]}
+    grantedTags: [Zone.Crypt]
+  - name: Yard
+    shape: Sphere
+    origin: [100, 0, 0]
+    radius: 5
+    grantedTags: [Pass.Yard]
+---
+# E26: a filter sees the tag of a region being left, and who stops matching has left. The ship is
+# long, so that the sailor stays inside it.
+kind: Scene
+name: Harbour
+placements:
+  - controller: Walker
+    instanceId: sailor
+    position: [0, 0, 1000]
+regions:
+  - name: Dock
+    shape: Sphere
+    origin: [0, 0, 1000]
+    radius: 2
+    grantedTags: [Pass.Dock]
+  - name: Ship
+    shape: Box
+    origin: [505, 0, 1000]
+    halfExtents: [500, 50, 50]
+    filter: {requireTags: [Pass.Dock]}
+    appliedEffects: [Boarded]
+---
+# E32: a filter requires a tag or one below it, and excludes one. The fog after the lane makes the
+# car a ghost for half a second, as E32's timeline does.
+kind: Scene
+name: Road
+placements:
+  - controller: Car
+    instanceId: car
+    position: [0, 0, -1000]
+  - controller: Walker
+    instanceId: walker
+    position: [1, 0, -1000]
+regions:
+  - name: Lane
+    shape: Sphere
+    origin: [0, 0, -1000]
+    radius: 5
+    filter: {requireTags: [Vehicle], excludeTags: [State.Ghost]}
+    grantedTags: [Zone.Lane]
+  - name: Fog
+    shape: Sphere
+    origin: [0, 0, -1000]
+    radius: 0.5
+    appliedEffects: [Phase]
