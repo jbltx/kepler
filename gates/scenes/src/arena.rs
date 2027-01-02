@@ -148,8 +148,8 @@ const SEED: u64 = 7;
 const PAUSE: u64 = 30;
 const AFTER: u64 = 120;
 
-/// `project.toml` without its table `[presentation]`: the looks need models that the scene
-/// doesn't embed.
+/// `project.toml` without its table `[presentation]` and the camera of each role: the looks need
+/// models that the scene doesn't embed, and the cameras are among them.
 fn without_looks(toml: &str) -> String {
     let mut kept = String::new();
     let mut looks = false;
@@ -157,7 +157,7 @@ fn without_looks(toml: &str) -> String {
         if line.starts_with('[') {
             looks = line.trim() == "[presentation]";
         }
-        if !looks {
+        if !looks && !line.starts_with("camera = ") {
             kept.push_str(line);
             kept.push('\n');
         }
@@ -393,7 +393,10 @@ mod tests {
         assert_eq!(project.tick, loaded.tick);
         assert_eq!(project.order, loaded.order);
         assert_eq!(project.bodies, loaded.bodies);
-        assert_eq!(project.roles, loaded.roles);
+        // But for the camera of each, a look.
+        let mut roles = loaded.roles.clone();
+        roles.iter_mut().for_each(|role| role.camera = None);
+        assert_eq!(project.roles, roles);
         let (mut ours, mut theirs) = (start(&project), start(&loaded));
         assert_eq!(ours.header(), theirs.header());
         let hero = ours.entity("player-1").unwrap().to_bits() as f64;
