@@ -15,14 +15,71 @@ impl Doing {
     }
 }
 
+/// What picks a state.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "toml::Value")]
+pub enum When {
+    /// A sign that whoever plays the clips gives by its name, such as `moving`.
+    Sign(String),
+    /// The character has one of these tags, or one below it.
+    Tags {
+        tags: Vec<String>,
+        /// Only for so many ticks from when it got the first of them, if there is a number.
+        ticks: Option<u64>,
+    },
+    /// The character lost some of this attribute in the last so many ticks.
+    Loses { attribute: String, ticks: u64 },
+}
+
+/// A [`When`] that isn't a sign, as a `states.toml` writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Test {
+    tags: Option<Vec<String>>,
+    loses: Option<String>,
+    seconds: Option<f32>,
+}
+
+impl TryFrom<toml::Value> for When {
+    type Error = String;
+
+    fn try_from(value: toml::Value) -> Result<Self, String> {
+        if let toml::Value::String(sign) = value {
+            return Ok(Self::Sign(sign));
+        }
+        let test: Test = value.try_into().map_err(|e| format!("when: {e}"))?;
+        let ticks = match test.seconds {
+            Some(s) if !(s > 0.0 && s <= MOST_SECONDS) => {
+                return Err(format!(
+                    "when: seconds is {s}, but must be more than 0 and at most {MOST_SECONDS}"
+                ));
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // In the range above.
+            Some(s) => Some(((s * TICKS_PER_SECOND).round() as u64).max(1)),
+            None => None,
+        };
+        match (test.tags, test.loses, ticks) {
+            (Some(tags), None, _) if tags.is_empty() => Err("when: tags names no tag".into()),
+            (Some(tags), None, ticks) => Ok(Self::Tags { tags, ticks }),
+            (None, Some(attribute), Some(ticks)) => Ok(Self::Loses { attribute, ticks }),
+            (None, Some(_), None) => Err("when: loses needs seconds: how long it shows".into()),
+            _ => Err("when: needs a sign, or exactly one of tags and loses".into()),
+        }
+    }
+}
+
+/// The longest that a [`When`] can show a state for.
+const MOST_SECONDS: f32 = 3600.0;
+
 /// A state as a `states.toml` writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
     name: String,
-    /// The sign that picks it. See [`States::of`].
+    /// What picks it. See [`States::first`].
     #[serde(default)]
-    when: Option<String>,
+    when: Option<When>,
     /// The names of its clip. The first one that a model has wins.
     #[serde(default)]
     clips: Vec<String>,
@@ -57,6 +114,8 @@ struct File {
 /// [[state]]
 /// name = "fall"
 /// when = "fallen"           # A sign the game gives. Leave it out for a state the game picks itself.
+///                           # Or a test of the character: { tags = ["State.Down"] } while it has
+///                           # one of them, { loses = "Energy", seconds = 0.5 } after a loss.
 /// clips = ["fall", "down"]  # The names of its clip. The first one that a model has wins.
 ///
 /// [[state]]
@@ -117,8 +176,10 @@ impl States {
             if states[..at].iter().any(|s| s.name == state.name) {
                 return fail("another state has this name");
             }
+            let sign = matches!(state.when, Some(When::Sign(_)));
             if state.when.is_some() && states[..at].iter().any(|s| s.when == state.when) {
-                return fail("another state has its sign, and comes first");
+                let what = if sign { "sign" } else { "when" };
+                return fail(&format!("another state has its {what}, and comes first"));
             }
             if state.role.is_some() && states[..at].iter().any(|s| s.role == state.role) {
                 return fail("another state has its role");
@@ -189,8 +250,15 @@ impl States {
     /// The state that this sign picks, if a state has it.
     #[must_use]
     pub fn when(&self, sign: &str) -> Option<Doing> {
-        let at = (self.states.iter()).position(|s| s.when.as_deref() == Some(sign))?;
+        let at = (self.states.iter())
+            .position(|s| matches!(&s.when, Some(When::Sign(own)) if own == sign))?;
         u16::try_from(at).ok().map(Doing)
+    }
+
+    /// What picks this state, if anything does.
+    #[must_use]
+    pub fn condition(&self, doing: Doing) -> Option<&When> {
+        self.states[doing.index()].when.as_ref()
     }
 
     /// What a character does without a sign.
@@ -202,12 +270,14 @@ impl States {
     /// The first state whose sign is one of `signs`, else the rest state.
     #[must_use]
     pub fn of(&self, signs: &[&str]) -> Doing {
-        let held = |s: &State| s.when.as_deref().is_some_and(|w| signs.contains(&w));
-        self.states
-            .iter()
-            .position(held)
-            .and_then(|at| u16::try_from(at).ok())
-            .map_or(self.rest, Doing)
+        self.first(|_, when| matches!(when, When::Sign(sign) if signs.contains(&sign.as_str())))
+    }
+
+    /// The first state whose [`When`] holds, as `holds` says, else the rest state.
+    pub fn first(&self, holds: impl Fn(Doing, &When) -> bool) -> Doing {
+        self.iter()
+            .find(|&doing| self.condition(doing).is_some_and(|when| holds(doing, when)))
+            .unwrap_or(self.rest)
     }
 
     /// Whether its clip starts again at its end. The others hold their last pose.
@@ -280,6 +350,14 @@ impl Clips {
     #[must_use]
     pub fn has(&self, doing: Doing) -> bool {
         self.chosen[doing.index()].is_some()
+    }
+}
+
+impl crate::Clip {
+    /// Whether a state that plays a clip of this name finds this one. See [`States`].
+    #[must_use]
+    pub fn is_named(&self, name: &str) -> bool {
+        matches(&self.name, name)
     }
 }
 
@@ -484,6 +562,73 @@ mod tests {
         );
         assert!(refused("[[state]]\nname = \"a\"\n").starts_with("states.toml: "));
         assert!(refused(&format!("{one}speed = 2\n")).contains("speed"));
+    }
+
+    /// A state can ask for what the character has, and not only for a sign.
+    #[test]
+    fn a_when_can_test_the_character() {
+        let one = "rest = \"a\"\n[[state]]\nname = \"a\"\nwhen = ";
+        let when = |text: &str| {
+            let states = States::new(&format!("{one}{text}\n"))?;
+            Ok::<_, String>(states.condition(states.rest()).unwrap().clone())
+        };
+        let tags = vec!["X.A".to_owned(), "X.B".to_owned()];
+        assert_eq!(when("\"moving\""), Ok(When::Sign("moving".into())));
+        assert_eq!(
+            when("{ tags = [\"X.A\", \"X.B\"] }"),
+            Ok(When::Tags {
+                tags: tags.clone(),
+                ticks: None
+            })
+        );
+        assert_eq!(
+            when("{ tags = [\"X.A\", \"X.B\"], seconds = 0.5 }"),
+            Ok(When::Tags {
+                tags,
+                ticks: Some(30)
+            })
+        );
+        assert_eq!(
+            when("{ loses = \"Energy\", seconds = 0.001 }"),
+            Ok(When::Loses {
+                attribute: "Energy".into(),
+                ticks: 1
+            })
+        );
+        for (text, why) in [
+            ("{}", "exactly one of tags and loses"),
+            ("{ tags = [] }", "names no tag"),
+            ("{ loses = \"Energy\" }", "needs seconds"),
+            (
+                "{ tags = [\"X\"], loses = \"Energy\", seconds = 1 }",
+                "exactly one",
+            ),
+            ("{ tags = [\"X\"], seconds = 0 }", "more than 0"),
+            ("{ tags = [\"X\"], seconds = nan }", "more than 0"),
+            ("{ tags = [\"X\"], seconds = 3601 }", "at most 3600"),
+            ("{ tag = \"X\" }", "unknown field `tag`"),
+            ("3", "when"),
+        ] {
+            let refused = when(text).unwrap_err();
+            assert!(refused.contains(why), "{text}: {refused}");
+        }
+    }
+
+    /// The first state that holds wins, whatever its kind of `when`.
+    #[test]
+    fn the_first_state_that_holds_wins() {
+        let states = States::new(
+            "rest = \"c\"\n[[state]]\nname = \"a\"\nwhen = { tags = [\"X\"] }\n\
+             [[state]]\nname = \"b\"\nwhen = \"moving\"\n[[state]]\nname = \"c\"\n",
+        )
+        .unwrap();
+        let named = |name| states.get(name).unwrap();
+        assert_eq!(states.first(|_, _| true), named("a"));
+        assert_eq!(states.first(|doing, _| doing != named("a")), named("b"));
+        assert_eq!(states.first(|_, _| false), named("c"));
+        // A sign never picks a test.
+        assert_eq!(states.of(&["X"]), named("c"));
+        assert_eq!(states.when("X"), None);
     }
 
     /// A role names a state for whoever plays the clips, whatever the project calls it.
