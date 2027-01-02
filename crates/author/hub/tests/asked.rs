@@ -3,7 +3,7 @@
 
 mod support;
 
-use kepler_hub::{Config, Hub, Member, asked_blocks, is_block_name};
+use kepler_hub::{Config, Hub, Member, asked_blocks, is_block_name, refuse_block};
 use kepler_protocol::{
     TaskId,
     hub::{Code, Event, Reply, Request, Role, Task, TaskState},
@@ -272,4 +272,73 @@ fn a_request_written_by_hand_is_checked() {
     std::fs::remove_file(project.root.join(&file)).unwrap();
     project.write(".kepler/tasks/notes.txt", "hello");
     assert!(asked_blocks(&project.root).unwrap().is_empty());
+}
+
+#[test]
+fn the_owner_refuses_in_the_files_and_the_agent_hears_it() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let mut hub = project.open();
+    let mut ada = Agent::join(&mut hub, "ada");
+    let task = asked(&mut ada, &mut hub, "mist", "fog");
+    let wrong = refuse_block(&project.root, "mist; rm").unwrap_err();
+    assert!(wrong.contains("no name of a block"), "{wrong}");
+    let none = refuse_block(&project.root, "fog").unwrap_err();
+    assert!(none.contains("no agent asks for the block fog"), "{none}");
+
+    let refused = refuse_block(&project.root, "mist").unwrap();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(
+        (&refused[0].id, &refused[0].state),
+        (&task.id, &TaskState::Dropped)
+    );
+    assert!(asked_blocks(&project.root).unwrap().is_empty());
+    assert!(refuse_block(&project.root, "mist").is_err());
+    assert!(
+        project
+            .files(".kepler/tasks")
+            .iter()
+            .all(|f| f.ends_with(".json"))
+    );
+    // The running hub takes the file over at the next brief, and the one after brings the news.
+    ada.brief(&mut hub);
+    ada.brief(&mut hub);
+    assert_eq!(heard_state(&ada, &task.id), Some(TaskState::Dropped));
+
+    // Asking again after a refusal is a new request.
+    let again = asked(&mut ada, &mut hub, "mist", "fog, please");
+    assert_ne!(again.id, task.id);
+    // Without a running hub, one that starts takes the refusal over.
+    drop(hub);
+    refuse_block(&project.root, "mist").unwrap();
+    let mut hub = project.open();
+    let mut ada = Agent::join(&mut hub, "ada");
+    assert!(!ada.brief(&mut hub).tasks.iter().any(|t| t.id == again.id));
+    let refused = asked(&mut ada, &mut hub, "mist", "third time");
+    assert_ne!(refused.id, again.id);
+}
+
+#[test]
+fn asking_sees_a_refusal_in_the_files_and_a_block_added_after_all() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let mut cora = Agent::join(hub, "cora");
+    // A refusal in the files counts before the answer: no stale open request.
+    let task = asked(&mut ada, hub, "mist", "fog");
+    refuse_block(&project.root, "mist").unwrap();
+    let new = asked(&mut bob, hub, "mist", "fog too");
+    assert_ne!(new.id, task.id);
+    assert_eq!(new.by, agent("bob"));
+
+    // The owner refuses, then adds the block after all: it is there, whatever the request says.
+    // And the refusal in the file stays.
+    cora.call(hub, update(&new.id, TaskState::Dropped)).unwrap();
+    project.write("blocks/mist/block.toml", "name = \"mist\"\n");
+    let refused = ada.call(hub, ask("mist", "and now?")).unwrap_err();
+    assert!(
+        refused.message.contains("has the block already"),
+        "{refused:?}"
+    );
+    let file = format!(".kepler/tasks/{}.json", new.id);
+    assert_eq!(project.json(&file).unwrap()["state"], "dropped");
 }

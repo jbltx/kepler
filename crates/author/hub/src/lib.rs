@@ -92,7 +92,7 @@ use kepler_protocol::{
 use serde::Deserialize;
 
 pub use access::{Access, Remote, There};
-pub use asked::{asked_blocks, is_block_name};
+pub use asked::{asked_blocks, is_block_name, refuse_block};
 pub use client::{Answer, Client, Trouble};
 pub use disk::{Disk, Folder, Kind};
 use files::{New, OUTSIDE};

@@ -75,6 +75,8 @@ impl Hub {
                  `readBlock` and edit",
             );
         }
+        // A file of a task that somebody changed, such as with `kepler block refuse`, counts.
+        self.sync_notes()?;
         self.settle_asked()?;
         let asked = self
             .state
@@ -87,7 +89,8 @@ impl Hub {
             return Ok(Reply::BlockAsked { task });
         }
         if self.has_block(name)? {
-            let Some(last) = asked.last() else {
+            // A request that was refused before the owner added the block after all isn't it.
+            let Some(last) = asked.last().filter(|last| last.state == TaskState::Done) else {
                 return refuse(
                     Code::BadRequest,
                     format!("the project has the block already, in blocks/{name}/. Read its KB.md"),
@@ -243,4 +246,43 @@ pub fn asked_blocks(project: &std::path::Path) -> Result<Vec<Task>, String> {
     }
     asked.sort_by(|a, b| (&a.block, &a.id.0).cmp(&(&b.block, &b.id.0)));
     Ok(asked)
+}
+
+/// Refuses the open requests for a block in the hub's files of the project in `project`, for its
+/// owner, and returns them. A running hub takes a changed file of a task over at its next `brief`,
+/// request for a block or change of a task, and one that starts does so at once. Then the agent
+/// that asked hears of it.
+///
+/// # Errors
+/// If the name isn't one of a block, no request for it is open, or a file can't be read or written.
+pub fn refuse_block(project: &std::path::Path, name: &str) -> Result<Vec<Task>, String> {
+    if !is_block_name(name) {
+        return Err(format!(
+            "{name:?} is no name of a block. `kepler block asked` lists the open requests"
+        ));
+    }
+    let asked = asked_blocks(project)?;
+    let refused: Vec<_> = asked
+        .into_iter()
+        .filter(|task| task.block.as_deref() == Some(name))
+        .map(|task| Task {
+            state: TaskState::Dropped,
+            ..task
+        })
+        .collect();
+    if refused.is_empty() {
+        return Err(format!(
+            "no agent asks for the block {name}. `kepler block asked` lists the open requests"
+        ));
+    }
+    for task in &refused {
+        let file = format!("{TASKS}/{}.json", task.id);
+        let failed = |e: std::io::Error| format!("{file}: {e}");
+        // As the hub writes it. Renamed into place, so that a hub never reads half of it.
+        let text = serde_json::to_string_pretty(task).map_err(|e| format!("{file}: {e}"))? + "\n";
+        let temporary = project.join(format!("{TASKS}/.{}.json.new", task.id));
+        std::fs::write(&temporary, text).map_err(failed)?;
+        std::fs::rename(&temporary, project.join(&file)).map_err(failed)?;
+    }
+    Ok(refused)
 }
