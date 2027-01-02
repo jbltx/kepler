@@ -136,6 +136,8 @@ mod tests {
                 origin: [1.0, height, 2.0],
                 effects: vec![],
                 tags: None,
+                require_tags: vec![],
+                exclude_tags: vec![],
             })
         };
         let cube = Shape::Box {
