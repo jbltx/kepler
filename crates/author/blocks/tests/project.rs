@@ -561,3 +561,64 @@ fn a_new_line_in_a_list_takes_no_comment_of_the_one_before() {
         "{project}"
     );
 }
+
+/// A comment that ends a list written from its first line doesn't take in what comes after it.
+#[test]
+fn a_comment_at_the_end_of_a_list_takes_in_no_folder() {
+    let documents = |files: &Files| -> Vec<String> {
+        let project: toml_edit::DocumentMut = files["project.toml"].parse().unwrap();
+        let list = project["documents"].as_array().unwrap();
+        list.iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let list = "documents = [\n    \"entities\", # the cave itself\n]";
+    assert!(PROJECT.contains(list));
+    for ours in [
+        "\"entities\", # ours\n",
+        "\"entities\" # ours\n",
+        " # none yet\n",
+    ] {
+        let mut game = project();
+        let text = PROJECT.replace(list, &format!("documents = [{ours}]"));
+        game.insert("project.toml".into(), text);
+        let before = documents(&game);
+        let plan = add(
+            &block(mist("1.0.0", true)),
+            &Game::new(game.clone()),
+            &origin(),
+            &Targets::default(),
+        );
+        let game = after(game, &plan.unwrap());
+        let mut with = before.clone();
+        with.push("blocks/mist/entities".into());
+        assert_eq!(documents(&game), with, "{}", game["project.toml"]);
+
+        // And out again, also with another folder after it on the same line.
+        let files = update_to(mist("1.1.0", false), &game).unwrap();
+        assert_eq!(documents(&files), before, "{}", files["project.toml"]);
+        let mut more = game.clone();
+        let text = game["project.toml"].replace(
+            "\"blocks/mist/entities\"",
+            "\"blocks/mist/entities\", \"more\"",
+        );
+        more.insert("project.toml".into(), text);
+        let files = update_to(mist("1.1.0", false), &more).unwrap();
+        let mut left = before;
+        left.push("more".into());
+        assert_eq!(documents(&files), left, "{}", files["project.toml"]);
+        assert!(files["project.toml"].contains("# "), "the comment stays");
+    }
+}
+
+/// The project plays the block with its own crate. A version with the same crate as before has
+/// nothing against that.
+#[test]
+fn a_code_that_the_project_changed_stays_if_the_block_kept_its_crate() {
+    let mut game = added();
+    let own = game["project.toml"].replace("blocks/acid/systems/heat/Cargo.toml", "own/Cargo.toml");
+    game.insert("project.toml".into(), own);
+    let (files, _) = updated(game, &[]).unwrap();
+    let project = &files["project.toml"];
+    assert!(project.contains("code = \"own/Cargo.toml\"\n"), "{project}");
+}

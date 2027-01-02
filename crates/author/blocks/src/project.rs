@@ -202,7 +202,8 @@ pub(crate) fn with_update(
         Some(code) => *code != old.code,
     };
     let wanted = entry.code.as_deref();
-    if own && written.as_deref() != wanted.map(quoted).as_deref() {
+    // It stays if the new version has the same path as the old one.
+    if own && old.code != entry.code && written.as_deref() != wanted.map(quoted).as_deref() {
         let mine = written.map_or_else(|| "no code".into(), |code| format!("code = {code}"));
         let line = text.find(&mine).map(|at| text[..at].lines().count() + 1);
         let theirs = wanted.map_or_else(
@@ -294,12 +295,15 @@ fn remove(list: &mut Array, text: &str) {
     match list.get_mut(at) {
         Some(next) => {
             let rest = next.decor().prefix().and_then(|p| p.as_str());
-            let prefix = format!("{comment}{}", rest.unwrap_or_default());
+            let rest = rest.unwrap_or_default();
+            let line = if rest.contains('\n') { "" } else { "\n   " };
+            let prefix = format!("{comment}{line}{rest}");
             next.decor_mut().set_prefix(prefix);
         }
         None => {
             let rest = list.trailing().as_str().unwrap_or_default();
-            let trailing = format!("{comment}{rest}");
+            let line = if rest.contains('\n') { "" } else { "\n" };
+            let trailing = format!("{comment}{line}{rest}");
             list.set_trailing(trailing);
         }
     }
@@ -365,7 +369,12 @@ fn push(project: &mut DocumentMut, key: &str, text: &str) -> Result<(), String> 
     if last.is_some()
         && let Some(end) = trailing.rfind('\n')
     {
-        prefix = format!("{}{prefix}", &trailing[..end]);
+        let comment = &trailing[..end];
+        // The comment would take the text in, on the same line.
+        if !comment.is_empty() && !prefix.contains('\n') {
+            prefix = "\n    ".into();
+        }
+        prefix = format!("{comment}{prefix}");
         list.set_trailing(&trailing[end..]);
     }
     let mut value = Value::from(text);
