@@ -661,6 +661,32 @@ bindings:
         );
     }
 
+    #[test]
+    fn who_has_no_seat_sees_no_keys() {
+        use crate::window::{keys_of, seat};
+        let alone = Player::new(show(project(false)));
+        let mut drive = Drive::new(&project(false));
+        assert_ne!(keys_of(&alone, &drive), "");
+
+        let show = show(project(false));
+        let server = Seating {
+            sent: Rc::default(),
+            ahead: Rc::new(RefCell::new(3)),
+            state: Rc::default(),
+            seat: Rc::default(),
+        };
+        let player = Player::owned(show, Some(Owner::Server(Box::new(server.clone()))));
+        let mut seated = None;
+        assert_eq!(keys_of(&player, &drive), "");
+        *server.seat.borrow_mut() = Some((1, "pilot".into()));
+        seat(&player, &mut drive, &mut seated);
+        assert_ne!(keys_of(&player, &drive), "");
+        // And once the seat is gone.
+        *server.seat.borrow_mut() = None;
+        seat(&player, &mut drive, &mut seated);
+        assert_eq!(keys_of(&player, &drive), "");
+    }
+
     /// A server of a project that gave a seat, or none yet.
     struct Seated(Option<(u32, String)>);
 

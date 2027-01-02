@@ -156,7 +156,7 @@ impl<S: Show> Player<S> {
     }
 
     /// Whether another program owns the run, so that the time, a pause and a step are its.
-    fn is_owned(&self) -> bool {
+    pub fn is_owned(&self) -> bool {
         self.live.is_some() || self.server.is_some()
     }
 

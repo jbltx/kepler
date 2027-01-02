@@ -240,7 +240,7 @@ where
     app.settings = Some(settings);
     #[cfg(target_arch = "wasm32")]
     {
-        crate::web::help(&app.controls.help());
+        crate::web::help(&keys_of(&app.player, &app.controls));
         events.spawn_app(app);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -290,11 +290,21 @@ pub fn seat<S: Show>(
     if seat != *seated {
         if let Some((number, role)) = &seat {
             controls.seat(*number, role);
-            #[cfg(target_arch = "wasm32")]
-            crate::web::help(&controls.help());
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::web::help(&keys_of(player, controls));
         *seated = seat;
     }
+}
+
+/// What the keys do for the person. Nothing while a server or a host runs the project and gave them
+/// no seat: who only watches steers nobody.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn keys_of<S: Show>(player: &Player<S>, controls: &impl Controls<S::Game>) -> String {
+    if player.is_owned() && player.seat().is_none() {
+        return String::new();
+    }
+    controls.help()
 }
 
 /// Starts a new round, as Enter does. A key held through it goes on in the new round at once.
