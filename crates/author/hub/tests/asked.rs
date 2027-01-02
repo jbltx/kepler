@@ -366,6 +366,16 @@ fn a_coordinator_refuses_only_an_open_request() {
         asked(&mut ada, hub, "mist", "still?").state,
         TaskState::Done
     );
+
+    // Nobody asked or read a brief since the owner added it: the block still counts.
+    let task = asked(&mut ada, hub, "moss", "green");
+    project.write("blocks/moss/block.toml", "name = \"moss\"\n");
+    assert_eq!(
+        cora.code(hub, update(&task.id, TaskState::Dropped)),
+        Code::NotAllowed
+    );
+    ada.brief(hub);
+    assert_eq!(heard_state(&ada, &task.id), Some(TaskState::Done));
 }
 
 #[cfg(unix)]
@@ -395,7 +405,8 @@ mod links {
         project.write(&format!(".kepler/tasks/{ID}.json"), &task_json());
         fs::create_dir_all(project.root.join(".kepler/local")).unwrap();
         let secret = outside.root.join("secret.txt");
-        symlink(&secret, project.root.join(".kepler/local/refused")).unwrap();
+        let first = project.root.join(format!(".kepler/local/refused-{ID}"));
+        symlink(&secret, &first).unwrap();
         // Where the first version of `kepler block refuse` wrote.
         symlink(
             &secret,
@@ -405,6 +416,8 @@ mod links {
         let refused = refuse_block(&project.root, "mist").unwrap();
         assert_eq!(refused[0].state, TaskState::Dropped);
         assert_eq!(outside.text("secret.txt").unwrap(), "mine\n");
+        // It went through that path: the link is gone.
+        assert!(fs::symlink_metadata(&first).is_err());
         let file = project.json(&format!(".kepler/tasks/{ID}.json")).unwrap();
         assert_eq!(file["state"], "dropped");
     }

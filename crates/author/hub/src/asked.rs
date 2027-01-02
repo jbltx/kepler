@@ -309,9 +309,10 @@ pub fn refuse_block(project: &std::path::Path, name: &str) -> Result<Vec<Task>, 
             "no agent asks for the block {name}. `kepler block asked` lists the open requests"
         ));
     }
-    // Not the hub's own `new`: a running hub may write that one now.
-    let new = format!("{LOCAL}/refused");
     for task in &refused {
+        // Not the hub's own `new`, which a running hub may write now, and one for each task, so that
+        // two commands at once don't mix theirs.
+        let new = format!("{LOCAL}/refused-{}", task.id);
         let file = format!("{TASKS}/{}.json", task.id);
         let (at, _) = locate(&folder, &mut Listed::default(), &file)
             .map_err(|blocked| blocked_at(&file, blocked))?;

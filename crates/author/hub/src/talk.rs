@@ -131,6 +131,8 @@ impl Hub {
         state: TaskState,
     ) -> Result<Reply, Refusal> {
         self.sync_notes()?;
+        // Before a refusal is judged: a request whose block the project has is done.
+        self.settle_asked()?;
         let Some(known) = self.state.tasks.iter().find(|known| known.id == *task) else {
             return refuse(Code::NotFound, "there is no such task");
         };
