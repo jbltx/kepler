@@ -48,7 +48,8 @@ pub struct Config {
     /// with the newest. Then the window and [`Config::inputs_per_tick`] refuse none, as a lost
     /// release would leave a key down: a late input goes in at the next tick however late it is, one
     /// that is too early at the last tick of the window, and one too many replaces the player's
-    /// last input of that tick. Inputs arrive in the order they were made, so the newest wins.
+    /// last input of that tick. None goes in before an earlier one of its player, whatever tick it
+    /// names. Inputs arrive in the order they were made, so the newest wins.
     pub holds: bool,
     /// How many ticks of the run the host keeps for its replay, at least. It takes a snapshot each
     /// eighth of that, and the replay starts at the newest one that is old enough, so the memory
@@ -332,7 +333,13 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
                 return Err(Refused::TooEarly { tick, next });
             }
         }
-        let at = tick.clamp(next, last);
+        let mut at = tick.clamp(next, last);
+        if self.config.holds {
+            // After those of the player that wait, or an older one would win at its later tick.
+            let mut waits = self.queued.iter().rev();
+            let newest = waits.find(|(_, inputs)| inputs.iter().any(|q| q.player == player));
+            at = newest.map_or(at, |(tick, _)| at.max(*tick));
+        }
         let input: G::Input =
             serde_json::from_slice(bytes).map_err(|e| Refused::NotAnInput(e.to_string()))?;
         if !self.rules.allows(player, &input) {

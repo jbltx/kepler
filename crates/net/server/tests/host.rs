@@ -185,6 +185,32 @@ fn a_host_whose_inputs_hold_refuses_none_for_its_tick() {
     );
 }
 
+/// A client may name an earlier tick than in its last input. Its newest input still goes in last.
+#[test]
+fn a_host_whose_inputs_hold_keeps_the_order_of_each_player() {
+    let mut host = host(Config {
+        holds: true,
+        ..Config::DEFAULT
+    });
+    let (mut seat, _) = Seat::join(&mut host);
+    let (mut other, _) = Seat::join(&mut host);
+    let notes = seat.send(&mut host, &[(10, walk(1)), (5, walk(0))]);
+    assert_eq!(
+        notes,
+        [
+            Note::Queued { tick: 10, at: 10 },
+            Note::Queued { tick: 5, at: 10 }
+        ]
+    );
+    // Another player's wait for their own ticks.
+    let notes = other.send(&mut host, &[(4, walk(1))]);
+    assert_eq!(notes, [Note::Queued { tick: 4, at: 4 }]);
+    run(&mut host, 11);
+    let (replay, _) = host.finish().unwrap();
+    let last = replay.inputs.last().unwrap();
+    assert_eq!((last.tick, &last.input), (10, &Action::Move([0, 0])));
+}
+
 #[test]
 fn the_game_and_the_rules_refuse_what_they_dont_take() {
     let rules = |player: Player, input: &Action| player == Player(0) || *input != Action::Restart;
