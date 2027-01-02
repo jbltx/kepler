@@ -9,7 +9,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    io,
+    io, iter,
     path::{Component, Path, PathBuf},
 };
 
@@ -109,8 +109,11 @@ pub fn files(folder: &Path, code: &Folder) -> Result<BTreeMap<String, Vec<u8>>, 
 /// that those name in turn.
 fn presented(files: &Watched, folder: &Path, project: &Project) -> Result<(), String> {
     let failed = |path: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    for figure in &project.figures {
-        let path = folder.join(&figure.model);
+    // The loader looked at each model and marker file itself, but not at what a model names.
+    let models = (project.figures.iter())
+        .flat_map(|figure| iter::once(&figure.model).chain(figure.extra.iter().map(|e| &e.model)));
+    for model in models {
+        let path = folder.join(model);
         let bytes = files.read_whole(&path, MOST_BYTES);
         let bytes = bytes.map_err(|e| failed(&path, &e))?;
         let beside = path.parent().unwrap_or(folder);
@@ -293,6 +296,61 @@ mod tests {
         // The page loads the same project from them.
         let memory = kepler_content::Memory::new(files).unwrap();
         assert!(kepler_project::load_in(&memory, Path::new("")).is_ok());
+    }
+
+    /// The test figure as a `.gltf`, which names the file of its data, and that data.
+    fn split(data: &str) -> (Vec<u8>, &'static [u8]) {
+        let glb = kepler_anim::TEST_FIGURE;
+        let size = |at: usize| u32::from_le_bytes(glb[at..at + 4].try_into().unwrap()) as usize;
+        // After the 12 bytes of the head, each part has its size, its kind and its bytes.
+        let (json, bin) = (size(12), size(20 + size(12)));
+        let mut text: serde_json::Value = serde_json::from_slice(&glb[20..20 + json]).unwrap();
+        text["buffers"][0]["uri"] = data.into();
+        let bin = &glb[28 + json..28 + json + bin];
+        (serde_json::to_vec(&text).unwrap(), bin)
+    }
+
+    /// A figure's clips from other files and its marker files are there too, with the files that
+    /// such a clip's model names.
+    #[test]
+    fn a_page_gets_the_extra_clips_and_the_markers_of_a_figure() {
+        let project = Temp::new("figures");
+        let manifest = project.0.join("project.toml");
+        let text = fs::read_to_string(&manifest).unwrap().replace(
+            "[presentation]\n",
+            "[presentation]\nfigures = \"figures.toml\"\n",
+        );
+        fs::write(&manifest, text).unwrap();
+        project.write(
+            "figures.toml",
+            "[[figure]]\ncontroller = \"Thing\"\nmodel = \"models/a.glb\"\n\
+                 markers = \"models/a.json\"\n\
+                 [[figure.extra]]\nclip = \"go\"\nmodel = \"models/b.gltf\"\n\
+                 markers = \"models/b.json\"\n",
+        );
+        for file in ["a.glb", "unused.glb"] {
+            fs::write(
+                project.0.join("models").join(file),
+                kepler_anim::TEST_FIGURE,
+            )
+            .unwrap();
+        }
+        let (gltf, data) = split("b.bin");
+        fs::write(project.0.join("models/b.gltf"), gltf).unwrap();
+        fs::write(project.0.join("models/b.bin"), data).unwrap();
+        project.write("models/a.json", "{}");
+        project.write("models/b.json", "{}");
+        let code = Folder::read(&project.0).map_err(|e| e.1).unwrap();
+        let files = files(&project.0, &code).map_err(|e| e.1).unwrap();
+        let models: Vec<_> = files.keys().filter(|f| f.starts_with("models/")).collect();
+        let want = [
+            "models/a.glb",
+            "models/a.json",
+            "models/b.bin",
+            "models/b.gltf",
+            "models/b.json",
+        ];
+        assert_eq!(models, want);
     }
 
     /// The player ignores it too.
