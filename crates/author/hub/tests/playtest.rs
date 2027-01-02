@@ -769,7 +769,9 @@ fn an_equal_script_on_another_scene_is_another_run() {
 
 #[test]
 fn one_agent_can_not_fill_the_line() {
-    let project = project_with(&json!({ "damage": 1, "trouble": "endless" }), "good");
+    // The first two players never read, so the two lanes stay busy until the limit. The games
+    // after them are quick.
+    let project = project_with(&json!({ "damage": 1 }), "deaf");
     let mut bob = Agent::join(&project, "bob");
     let ada = Agent::join(&project, "ada");
     // Two run and four wait.
@@ -788,16 +790,17 @@ fn one_agent_can_not_fill_the_line() {
     let (refused, _) = again.call(Some(&ada.session), request.clone()).unwrap();
     assert!(refused.unwrap_err().message.contains("too many playtests"));
     // There is still a place for somebody else.
-    let late = bob.ask(request).unwrap_err();
-    assert!(late.message.contains("longer than"), "{}", late.message);
+    let late = bob.ask(request);
+    assert!(matches!(late, Ok(Reply::Played { .. })), "{late:?}");
+    let mut stopped = 0;
     for call in calls {
-        let refusal = call.join().unwrap().unwrap_err();
-        assert!(
-            refusal.message.contains("longer than"),
-            "{}",
-            refusal.message
-        );
+        match call.join().unwrap() {
+            Ok(Reply::Played { .. }) => {}
+            Err(refusal) if refusal.message.contains("longer than") => stopped += 1,
+            other => panic!("{other:?}"),
+        }
     }
+    assert_eq!(stopped, 2);
 }
 
 #[test]
@@ -1023,7 +1026,8 @@ fn while_ada_submits(
 
 #[test]
 fn others_go_on_while_a_submit_plays() {
-    let (project, _) = slow(&[("a", script(60, 40.0))]);
+    // The gate holds the game while the others go on, so a short one is enough.
+    let (project, _) = slow(&[("a", script(6, 94.0))]);
     let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
 
     // Somebody merges what is no part of the game. Nothing plays again.
