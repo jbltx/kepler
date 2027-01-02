@@ -181,10 +181,10 @@ moving = ["Armature|Move", "move"]
 
 | Field | Means |
 |---|---|
-| `instance`, `controller` or `tag` | What it draws, with exactly one of them: the placement of a scene with this instance name, every entity with this controller, or every entity with this tag of a `TagRegistry`. Two figures never name the same one |
+| `instance`, `controller`, `tag` or `region` | What it draws, with exactly one of them: the placement of a scene with this instance name, every entity with this controller, every entity with this tag of a `TagRegistry`, or every region with this name (see below). Two figures never name the same one |
 | `model` | A file that is there, in one of `presentation.models` |
 | `scale` | More than 0 |
-| `offset` | `[x, y, z]` in metres, from the middle of the body to the origin of the model, turned as the model is. A character has its origin between its feet, so half the height of its body down puts it on the ground. Without a body, it is from the placement |
+| `offset` | `[x, y, z]` in metres, from the middle of the body to the origin of the model, turned as the model is. A character has its origin between its feet, so half the height of its body down puts it on the ground. Without a body, it is from the placement, or from the origin of the region |
 | `turns` | `body`: as the body is turned, so a ball rolls. `way`: upright, and along the way it goes over the floor, so a character walks ahead. A camera that turns with it takes the same turn |
 | `markers` | A marker file for the first clip of `model`, among `presentation.models` too. Without one, the player finds the planted feet from the clip itself |
 | `extra` | Clips from other files, see below |
@@ -200,6 +200,20 @@ Tools often write each clip to a file of its own. Each `[[figure.extra]]` takes 
 | `markers` | The marker file of this clip |
 
 Several figures can match one entity, such as one for its instance and one for its controller. Only one draws it, the most precise: the figure of its instance, else of its controller, else the first figure of the file that names one of its tags. `figure_of` picks it.
+
+### The look of a region
+
+A region is an area with effects, and nothing draws it unless a figure names it:
+
+```toml
+[[figure]]
+region = "Swamp"
+model = "models/swamp.glb"
+```
+
+The model sits at the region's origin and is stretched over it: what the model has from -1 to 1 along each axis goes from one side of the region to the other. So one model fits a region of any size, and follows when the scene changes it. For a sphere, that is its radius along each axis; for a box, its `halfExtents`. A `scale` other than 1 makes it that much bigger or smaller than the region. For a flat pool, write a flat model: a disc of radius 1, slightly above 0 so that the floor doesn't hide it.
+
+The colours, the pictures and the glow (`emissiveFactor`) are those of the glTF materials. The model plays the clip of the rest state of `states.toml`, if it has it.
 
 ## Animation states
 

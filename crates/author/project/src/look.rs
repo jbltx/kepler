@@ -67,6 +67,9 @@ pub enum Drawn {
     Controller(String),
     /// Every entity with this tag.
     Tag(String),
+    /// Every region of a scene with this name. The model is stretched over it: what the model has
+    /// from -1 to 1 along each axis goes from one side of the region to the other.
+    Region(String),
 }
 
 /// The figure that draws an entity, of `figures` in the order of the file. Several figures can
@@ -193,6 +196,7 @@ struct FigureEntry {
     instance: Option<String>,
     controller: Option<String>,
     tag: Option<String>,
+    region: Option<String>,
     model: String,
     markers: Option<String>,
     #[serde(default = "one")]
@@ -359,6 +363,7 @@ pub(crate) struct Names<'a> {
     pub tags: &'a BTreeSet<&'a str>,
     pub attributes: &'a BTreeSet<&'a str>,
     pub abilities: &'a BTreeSet<&'a str>,
+    pub regions: &'a BTreeSet<&'a str>,
     pub actions: &'a BTreeSet<&'a str>,
 }
 
@@ -505,6 +510,7 @@ fn check_figures<'n>(
                 "no controller is named",
             ),
             ("tag", &entry.tag, names.tags, "no tag is named"),
+            ("region", &entry.region, names.regions, "no region is named"),
         ];
         let given: Vec<_> = picks.iter().filter(|p| p.1.is_some()).collect();
         let draws = match given.as_slice() {
@@ -522,13 +528,15 @@ fn check_figures<'n>(
                 match *key {
                     "instance" => Drawn::Instance(name),
                     "controller" => Drawn::Controller(name),
+                    "region" => Drawn::Region(name),
                     _ => Drawn::Tag(name),
                 }
             }
             _ => {
                 add(
                     field.clone(),
-                    "names what it draws with exactly one of instance, controller or tag".into(),
+                    "names what it draws with exactly one of instance, controller, tag or region"
+                        .into(),
                 );
                 continue;
             }

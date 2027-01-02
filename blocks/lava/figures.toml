@@ -1,0 +1,6 @@
+# The look of the pool: three flat discs, the inner ones brighter than white, so that bloom spreads
+# them. The model is 2 wide, and the engine stretches it over the region.
+
+[[figure]]
+region = "LavaPit"
+model = "models/lava.glb"

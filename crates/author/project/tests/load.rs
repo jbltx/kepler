@@ -400,12 +400,20 @@ fn a_figure_names_a_real_entity_model_and_state() {
     );
     assert_eq!(
         figure(
+            "figure-region",
+            "controller = \"Mover\"",
+            "region = \"Swamp\""
+        ),
+        ["figures.toml: figure[0].region: no region is named Swamp"]
+    );
+    assert_eq!(
+        figure(
             "figure-two-picks",
             "controller = \"Mover\"",
             "controller = \"Mover\"\ninstance = \"mover-1\""
         ),
         [
-            "figures.toml: figure[0]: names what it draws with exactly one of instance, controller or tag"
+            "figures.toml: figure[0]: names what it draws with exactly one of instance, controller, tag or region"
         ]
     );
     assert_eq!(
@@ -416,8 +424,8 @@ fn a_figure_names_a_real_entity_model_and_state() {
         figure("figure-field", "scale = 0.5", "size = 0.5"),
         [
             "figures.toml: figure[0].size: line 6: unknown field `size`, expected one of \
-          `instance`, `controller`, `tag`, `model`, `markers`, `scale`, `offset`, `turns`, \
-          `extra`, `clips`"
+          `instance`, `controller`, `tag`, `region`, `model`, `markers`, `scale`, `offset`, \
+          `turns`, `extra`, `clips`"
         ]
     );
     let twice = "[[figure]]\ncontroller = \"Mover\"\nmodel = \"models/mover.gltf\"\n";

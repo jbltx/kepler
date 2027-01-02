@@ -809,6 +809,8 @@ fn seen(look: look::Read<'_>, game: &Game, problems: &mut Problems) -> (Vec<Figu
         .flatten()
         .filter_map(|a| a.as_map()?.get("name")?.as_text())
         .collect();
+    let scenes = game.scenes.iter();
+    let regions = scenes.flat_map(|s| &s.regions).map(|r| r.name.as_str());
     let names = look::Names {
         entities: &entities,
         instances: &instances,
@@ -816,6 +818,7 @@ fn seen(look: look::Read<'_>, game: &Game, problems: &mut Problems) -> (Vec<Figu
         tags: &tags,
         attributes: &attributes,
         abilities: &named(game, Kind::GameplayAbility),
+        regions: &regions.collect(),
         actions: &named(game, Kind::InputAction),
     };
     look::check(look, &names, &mut problems.0)

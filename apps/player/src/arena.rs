@@ -463,6 +463,7 @@ impl ArenaShow {
                 animator: model.animator,
                 tick,
                 scale,
+                stretch: crate::figure::PLAIN,
                 offset: model_at(actor, middle, character, scale) - middle,
                 ik: model.ik.clone(),
             };

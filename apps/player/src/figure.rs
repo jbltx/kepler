@@ -5,7 +5,7 @@ use kepler_anim::{
     Animator, Clips, Doing, Ik, Image, Map, Matrix, Mode, Model, Path, Pose, Skinned, States,
     TEST_FIGURE,
 };
-use kepler_math::{Transform, Vec3};
+use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Figure, Filter, Sampling, Samplings, Skin, Texture, Topology, Wrap};
 use std::sync::Arc;
 
@@ -426,6 +426,8 @@ pub struct Posed {
     pub tick: u64,
     /// Metres for each unit of the model.
     pub scale: f32,
+    /// How much longer it is along each axis of the model, besides `scale`. 1 as it is written.
+    pub stretch: Vec3,
     /// From the place of the [`Seen`] to that of the model, in metres, turned as the [`Seen`] is.
     ///
     /// [`Seen`]: crate::show::Seen
@@ -433,6 +435,9 @@ pub struct Posed {
     /// What holds its planted feet, as of this tick.
     pub ik: Ik,
 }
+
+/// The [`Posed::stretch`] of a model as it is written.
+pub const PLAIN: Vec3 = Vec3::new(1.0, 1.0, 1.0);
 
 impl Posed {
     /// Its parts, `part` of the way from the tick before to this one, as the rest of the picture.
@@ -444,6 +449,7 @@ impl Posed {
         let c = &self.character;
         let pose = self.pose(at, part);
         let rigs = c.model.rig(&pose);
+        let stretch = Matrix::from_trs(Vec3::ZERO, Quat::IDENTITY, self.stretch);
         (c.model.parts.iter().zip(&c.meshes).zip(rigs))
             .map(|((part, mesh), rig)| {
                 let (positions, normals) = match rig.morphed {
@@ -453,7 +459,7 @@ impl Posed {
                 let skin = Skin {
                     joints: mesh.joints.clone(),
                     weights: mesh.weights.clone(),
-                    matrices: rig.matrices.iter().map(|m| m.0).collect(),
+                    matrices: (rig.matrices.iter()).map(|m| (stretch * *m).0).collect(),
                 };
                 Figure {
                     positions,
@@ -583,6 +589,7 @@ pub fn digests(ticks: u64) -> Vec<u64> {
                 character: character.clone(),
                 animator,
                 tick,
+                stretch: PLAIN,
                 scale: 1.0,
                 offset: Vec3::ZERO,
                 ik: Ik::default(),
@@ -619,6 +626,7 @@ mod tests {
             character: character.clone(),
             animator: Animator::new(named().walk, 0),
             tick,
+            stretch: PLAIN,
             scale: 1.0,
             offset: Vec3::ZERO,
             ik: Ik::default(),
@@ -838,6 +846,7 @@ mod tests {
             character: hero.clone(),
             animator: Animator::new(named().idle, 0),
             tick: 1,
+            stretch: PLAIN,
             scale: 1.0,
             offset: Vec3::ZERO,
             ik: Ik::default(),

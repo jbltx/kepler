@@ -3,6 +3,7 @@
 //! names, and the session says how often the world started again and how it ended.
 
 mod doing;
+mod region;
 
 use crate::figure::Posed;
 use crate::presented::{Models, Table};
@@ -249,6 +250,7 @@ impl ProjectShow {
             animator: puppet.animator,
             tick,
             scale: figure.scale,
+            stretch: crate::figure::PLAIN,
             offset: Vec3::new(x, y, z),
             ik: puppet.ik.clone(),
             character,
@@ -826,6 +828,9 @@ impl Show for ProjectShow {
                 one.figure = Some(figure);
             }
         }
+        if let Some(models) = &self.models {
+            seen.extend(region::seen(&self.project, models, runtime.world().tick()));
+        }
         seen
     }
 
@@ -991,6 +996,35 @@ mod tests {
         let text = r#"{"kind": "Screen", "name": "Hud", "root": {"text": "{nothing_here}"}}"#;
         let refused = show.screens(&[("ui/hud.json", text)]).unwrap_err();
         assert!(refused.contains("nothing_here"), "{refused}");
+    }
+
+    /// A region that a figure names is drawn by its model, from one side to the other.
+    #[test]
+    fn a_figure_draws_a_region_at_its_size() {
+        let folder = figured("region");
+        let figures = folder.join("figures.toml");
+        let text = std::fs::read_to_string(&figures).unwrap();
+        // The octahedron goes from -0.5 to 0.5, so twice as big it fills the region.
+        let more = "[[figure]]\nregion = \"Warm\"\nmodel = \"models/thing.gltf\"\nscale = 2\n";
+        std::fs::write(&figures, format!("{text}\n{more}")).unwrap();
+        let mut show = show_of(&folder);
+        let runtime = show.start();
+        let seen = show.see(&runtime);
+        let regions: Vec<_> = (seen.iter())
+            .filter(|one| !runtime.world().contains(one.key.0))
+            .collect();
+        let [region] = regions[..] else {
+            panic!("{} regions", regions.len());
+        };
+        assert_eq!(region.thing.at.position, Vec3::new(4.0, 0.0, 0.0));
+        let posed = region.figure.as_ref().unwrap();
+        let drawn = posed.figures(region.thing.at, 1.0)[0].skinned();
+        let most = drawn.positions.iter().fold([0.0_f32; 3], |most, p| {
+            [most[0].max(p.x), most[1].max(p.y), most[2].max(p.z)]
+        });
+        // `skinned` gives the vertices of the model, which `scale` makes bigger.
+        assert_eq!(most.map(|x| x * drawn.scale), [1.0, 50.0, 1.0]);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Each body is drawn where physics has it, and the camera follows what the first role controls.

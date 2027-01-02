@@ -8,9 +8,10 @@ The block puts one region into the scene: `LavaPit`, a sphere around (0, 0, 10) 
 |---|---|
 | Place and size | `LavaPit` in `regions` of the scene |
 | Damage | `value` in `entities/lava_burn_effect.yaml`. It is negative |
+| How it looks | `models/lava.glb`, which `figures.toml` stretches over `LavaPit` |
 | Time between two burns | `period` in `entities/lava_burn_effect.yaml` |
 
-For more lava, copy the region and give it another `name`.
+For more lava, copy the region and give it another `name`, and copy the figure for it.
 
 After such a change, change the numbers in `playtests/walk-into-lava.json` too.
 

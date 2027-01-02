@@ -188,7 +188,9 @@ fn texts(folder: &Path, inside: &str, files: &mut BTreeMap<String, String>) {
         if entry.file_type().unwrap().is_dir() {
             texts(folder, &path, files);
         } else if !path.ends_with(".DS_Store") {
-            files.insert(path, fs::read_to_string(entry.path()).unwrap());
+            // A model isn't text: its bytes as numbers.
+            let text = String::from_utf8(fs::read(entry.path()).unwrap());
+            files.insert(path, text.unwrap_or_else(|e| format!("{:?}", e.as_bytes())));
         }
     }
 }
@@ -251,7 +253,12 @@ fn the_look_and_the_roles_are_those_of_the_project() {
             ("watcher", None)
         ]
     );
-    assert_eq!(project.figures.len(), 2);
+    // The hero, the goblins, and the lava, whose block brings its own.
+    assert_eq!(project.figures.len(), 3);
+    assert_eq!(
+        project.figures[2].draws,
+        kepler_project::Drawn::Region("LavaPit".into())
+    );
     assert_eq!(project.cameras[0].follow.as_deref(), Some("player-1"));
 }
 
