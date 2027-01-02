@@ -488,3 +488,76 @@ fn a_folder_of_documents_that_the_copy_lost_leaves_project_toml() {
         "{project}"
     );
 }
+
+#[test]
+fn a_copy_without_the_crate_that_code_names_is_refused() {
+    let without = Targets {
+        without: ["systems/heat/Cargo.toml".to_owned()].into(),
+        ..Targets::default()
+    };
+    let why = add(&block(acid()), &Game::new(project()), &origin(), &without);
+    let why = why.unwrap_err().to_string();
+    assert!(
+        why.contains("blocks/acid/systems/heat/Cargo.toml: project.toml names it as the code"),
+        "{why}"
+    );
+    assert!(why.contains("don't leave it out with --without"), "{why}");
+
+    // Nor does an update leave project.toml naming a file that the copy lost.
+    let mut game = added();
+    game.remove("blocks/acid/systems/heat/Cargo.toml");
+    let Err(NotUpdated::Refused(why)) = updated(game, &[]) else {
+        panic!("not refused");
+    };
+    let why = why.to_string();
+    assert!(
+        why.contains("blocks/acid/systems/heat/Cargo.toml: project.toml names it"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_comment_beside_the_code_stays() {
+    let mut game = added();
+    let code = "code = \"blocks/acid/systems/heat/Cargo.toml\"";
+    let commented = game["project.toml"].replace(code, &format!("{code} # the heat"));
+    game.insert("project.toml".into(), commented);
+    // The same crate: the line stays as it is.
+    let (files, _) = updated(game.clone(), &[]).unwrap();
+    assert!(
+        files["project.toml"].contains(&format!("{code} # the heat\n")),
+        "{}",
+        files["project.toml"]
+    );
+    // Another crate: the path changes, and the comment stays beside it.
+    let files = update_to(moved(), &game).unwrap();
+    let project = &files["project.toml"];
+    assert!(
+        project.contains("code = \"blocks/acid/systems/fire/Cargo.toml\" # the heat\n"),
+        "{project}"
+    );
+}
+
+#[test]
+fn a_new_line_in_a_list_takes_no_comment_of_the_one_before() {
+    let mut game = project();
+    let project = PROJECT.replace(
+        "    \"entities\", # the cave itself\n",
+        "    # Ours.\n    \"entities\",\n",
+    );
+    game.insert("project.toml".into(), project.clone());
+    let plan = add(
+        &block(acid()),
+        &Game::new(game.clone()),
+        &origin(),
+        &Targets::default(),
+    );
+    let files = after(game, &plan.unwrap());
+    let project = &files["project.toml"];
+    assert!(
+        project.contains(
+            "documents = [\n    # Ours.\n    \"entities\",\n    \"blocks/acid/entities\",\n]\n"
+        ),
+        "{project}"
+    );
+}

@@ -31,7 +31,31 @@ pub(crate) struct Entry {
 
 impl Entry {
     /// For a block whose files in the project are these, by their path in the block.
+    ///
+    /// # Errors
+    /// If its systems are in several crates, or the copy lacks the `Cargo.toml` of their crate,
+    /// which `code` would name.
     pub(crate) fn of<'f>(
+        manifest: &Manifest,
+        files: impl IntoIterator<Item = &'f str> + Clone,
+    ) -> Result<Self, Refused> {
+        let entry = Self::listed(manifest, files.clone())?;
+        let name = &manifest.name;
+        let prefix = format!("{BLOCKS}/{name}/");
+        if let Some(code) = &entry.code
+            && let Some(file) = code.strip_prefix(&prefix)
+            && !files.into_iter().any(|there| there == file)
+        {
+            return Err(Refused::one(format!(
+                "{code}: {PROJECT} names it as the code of `{name}`, and the copy wouldn't have \
+                 it. Keep it in {BLOCKS}/{name}/: don't leave it out with --without"
+            )));
+        }
+        Ok(entry)
+    }
+
+    /// As [`Entry::of`], for the block as it came: its `code` was there then.
+    fn listed<'f>(
         manifest: &Manifest,
         files: impl IntoIterator<Item = &'f str>,
     ) -> Result<Self, Refused> {
@@ -165,12 +189,17 @@ pub(crate) fn with_update(
         .filter(|s| !listed.contains(s))
         .collect();
     let code = table.get("code").and_then(Item::as_value);
-    let written = code.map(|code| code.to_string().trim().to_owned());
+    // Without a comment beside it.
+    let written = code.map(|code| {
+        let mut code = code.clone();
+        code.decor_mut().clear();
+        code.to_string()
+    });
     let code = code.map(|code| code.as_str().map(str::to_owned));
     // The project's own `code`, if it isn't the one that the tool wrote.
-    let own = match code {
+    let own = match &code {
         None => old.code.is_some(),
-        Some(code) => code != old.code,
+        Some(code) => *code != old.code,
     };
     let wanted = entry.code.as_deref();
     if own && written.as_deref() != wanted.map(quoted).as_deref() {
@@ -231,9 +260,16 @@ pub(crate) fn with_update(
             table.insert("systems", toml_edit::value(list(&entry.systems)));
         }
     }
-    if !own {
+    if !own && code.flatten().as_deref() != wanted {
         match wanted {
-            Some(code) => drop(table.insert("code", toml_edit::value(code))),
+            Some(wanted) => {
+                // A comment beside the path stays.
+                let mut value = Value::from(wanted);
+                if let Some(was) = table.get("code").and_then(Item::as_value) {
+                    *value.decor_mut() = was.decor().clone();
+                }
+                drop(table.insert("code", Item::Value(value)));
+            }
             None => drop(table.remove("code")),
         }
     }
@@ -320,7 +356,9 @@ fn push(project: &mut DocumentMut, key: &str, text: &str) -> Result<(), String> 
     // A list with a line for each text gets a line more, and a comment after the last one stays
     // on its line.
     let last = list.iter().last();
+    // Only the line break and the indentation: a comment before the last one is about that one.
     let prefix = last.and_then(|last| last.decor().prefix()?.as_str());
+    let prefix = prefix.map(|p| p.rfind('\n').map_or(p, |end| &p[end..]));
     let space = if last.is_some() { " " } else { "" };
     let mut prefix = prefix.filter(|p| !p.is_empty()).unwrap_or(space).to_owned();
     let trailing = list.trailing().as_str().unwrap_or_default().to_owned();
@@ -410,7 +448,7 @@ pub(crate) fn merge<'g>(
     let project = &game.files[PROJECT];
     let came = old.block.files.keys().chain(old.block.bytes.keys());
     let came = came.filter(|file| !old.without.contains(*file));
-    let before = Entry::of(&old.block.manifest, came.map(String::as_str))?;
+    let before = Entry::listed(&old.block.manifest, came.map(String::as_str))?;
     let text = with_update(project, name, &before, &entry)?;
     if text != *project {
         merged.texts.insert(PROJECT.into(), Some(text));
