@@ -194,10 +194,13 @@ fn build(options: Options) -> Result<u8, Failure> {
     });
     let file = format!("{shipped}/{program}");
     let server_name = format!("{name}-server");
-    let copied = compile(&cargo, &out, &[&name, &server_name]).and_then(|built| {
-        copy_file(&built[0], &out, &file, &mut made)?;
-        copy_file(&built[1], &out, &format!("{shipped}/{server}"), &mut made)
-    });
+    let rustc = std::env::var_os("RUSTC").map_or_else(|| "rustc".into(), PathBuf::from);
+    let copied = host_target(&rustc)
+        .and_then(|host| compile(&cargo, &out, &host, &[&name, &server_name]))
+        .and_then(|built| {
+            copy_file(&built[0], &out, &file, &mut made)?;
+            copy_file(&built[1], &out, &format!("{shipped}/{server}"), &mut made)
+        });
     // Again, since cargo may have changed the lock file, also when it then failed.
     list(&out, &made).map_err(failed)?;
     copied.map_err(failed)?;
@@ -768,13 +771,37 @@ fn write_data(from: &Path, out: &Path, to: &str, made: &mut Vec<String>) -> Resu
         .try_for_each(|(name, bytes)| write_file(out, &format!("{to}/{name}"), bytes, made))
 }
 
-/// Compiles the crate in `out` for release: where cargo put each program of `names`.
-fn compile(cargo: &Path, out: &Path, names: &[&str]) -> Result<Vec<PathBuf>, String> {
+/// The target of this system, as `rustc` names it, such as `x86_64-unknown-linux-gnu`. It runs
+/// where cargo runs, so that rustup picks the same toolchain.
+fn host_target(rustc: &Path) -> Result<String, String> {
+    let said = Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .map_err(|e| format!("can't run rustc to learn this system's target: {e}"))?;
+    host_of(&String::from_utf8_lossy(&said.stdout))
+        .filter(|_| said.status.success())
+        .ok_or_else(|| "`rustc -vV` named no host target".to_owned())
+}
+
+/// The host target in what `rustc -vV` says.
+fn host_of(said: &str) -> Option<String> {
+    said.lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty())
+}
+
+/// Compiles the crate in `out` for release, for the target `host`: where cargo put each program
+/// of `names`. The target is named, so that `CARGO_BUILD_TARGET` or a Cargo config can't build
+/// for another system the package of this one.
+fn compile(cargo: &Path, out: &Path, host: &str, names: &[&str]) -> Result<Vec<PathBuf>, String> {
     let run = Command::new(cargo)
         .args([
             "build",
             "--release",
             "--message-format=json-render-diagnostics",
+            "--target",
+            host,
             "--manifest-path",
         ])
         .arg(out.join("Cargo.toml"))
@@ -1237,6 +1264,42 @@ mod tests {
         })
     }
 
+    /// A target for the tests of [`compile`].
+    const HOST: &str = "x86_64-unknown-linux-gnu";
+
+    /// Cargo builds for the target that rustc names this system, whatever Cargo's settings say:
+    /// the package is this system's.
+    #[cfg(unix)]
+    #[test]
+    fn cargo_builds_for_this_system() {
+        let scratch =
+            std::env::temp_dir().join(format!("kepler-build-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let said = scratch.join("args");
+        let cargo = fake_cargo(&scratch, &format!("echo \"$@\" > {}", quoted(&said)));
+        let _ = compile(&cargo, &scratch, "some-host-triple", &["game"]);
+        let args = std::fs::read_to_string(&said).unwrap();
+        assert!(args.contains("--target some-host-triple "), "{args}");
+
+        let rustc = std::env::var_os("RUSTC").map_or_else(|| "rustc".into(), PathBuf::from);
+        let host = host_target(&rustc).unwrap();
+        assert!(host.contains(std::env::consts::ARCH), "{host}");
+        let said = host_target(&scratch.join("no-rustc")).unwrap_err();
+        assert!(said.starts_with("can't run rustc"), "{said}");
+        let said = host_target(&fake_cargo(&scratch, "exit 1")).unwrap_err();
+        assert!(said.contains("named no host target"), "{said}");
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn the_host_is_what_rustc_names() {
+        let said = "rustc 1.100.0\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: 1.100.0\n";
+        assert_eq!(host_of(said).as_deref(), Some("aarch64-apple-darwin"));
+        assert_eq!(host_of("rustc 1.100.0\nhost: \n"), None);
+        assert_eq!(host_of(""), None);
+    }
+
     /// The program is where cargo said; a failed or silent cargo is said.
     #[cfg(unix)]
     #[test]
@@ -1251,16 +1314,17 @@ mod tests {
             compile(
                 &cargo_for(&scratch, "game", &built),
                 &out,
+                HOST,
                 &["game", "game-server"]
             )
             .unwrap(),
             [built.clone(), built]
         );
-        let said = compile(&fake_cargo(&scratch, "true"), &out, &["game"]).unwrap_err();
+        let said = compile(&fake_cargo(&scratch, "true"), &out, HOST, &["game"]).unwrap_err();
         assert!(said.contains("named no program `game`"), "{said}");
-        let said = compile(&fake_cargo(&scratch, "exit 101"), &out, &["game"]).unwrap_err();
+        let said = compile(&fake_cargo(&scratch, "exit 101"), &out, HOST, &["game"]).unwrap_err();
         assert!(said.starts_with("cargo couldn't build"), "{said}");
-        let said = compile(&scratch.join("no-cargo"), &out, &["game"]).unwrap_err();
+        let said = compile(&scratch.join("no-cargo"), &out, HOST, &["game"]).unwrap_err();
         assert!(said.starts_with("can't run cargo"), "{said}");
         std::fs::remove_dir_all(&scratch).unwrap();
     }
