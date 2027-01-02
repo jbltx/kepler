@@ -813,6 +813,11 @@ fn a_loading_script_comes_once() {
     let script = loading.poll().unwrap().unwrap();
     assert!(script.names().eq([DAMAGE, THRESHOLD]));
     assert!(loading.poll().is_none());
+    // A page starts a script again from code that it loaded once.
+    let loaded = Script::load(&engine, combat_wasm());
+    for _ in 0..2 {
+        assert!(matches!(loaded.clone().poll(), Some(Ok(_))));
+    }
     let mut loading = Script::load(&engine, b"hello");
     assert!(matches!(loading.poll(), Some(Err(Error::Invalid(_)))));
     assert!(loading.poll().is_none());

@@ -453,7 +453,11 @@ impl Script {
 }
 
 /// A script that the engine is compiling, from [`Script::load`].
+///
+/// Each clone gives a script of its own, from code that is compiled once. So a page that loaded a
+/// script once starts it again at once, without waiting.
 #[cfg(feature = "wasm")]
+#[derive(Clone)]
 pub struct Loading(Option<Result<Module, Error>>);
 
 #[cfg(feature = "wasm")]
