@@ -42,7 +42,7 @@ pub fn cases() -> Result<Vec<Case>> {
     cases_of(&crate::arena::look())
 }
 
-/// The scene, each stage of the game's `post.toml` alone, and all of them.
+/// The scene, and each stage of the game's `post.toml` alone and all of them, if it has any.
 ///
 /// # Errors
 /// If `post.toml` or a stage is wrong, or a stage has no budget.
@@ -64,6 +64,10 @@ pub fn cases_of(look: &Look) -> Result<Vec<Case>> {
             passes: Some(passes),
             budget: Some(budget),
         });
+    }
+    // A game without post effects has only the scene to measure.
+    if cases.len() == 1 {
+        return Ok(cases);
     }
     cases.push(Case {
         name: "all".into(),
@@ -196,6 +200,13 @@ mod tests {
             .filter_map(|c| c.budget)
             .sum();
         assert!((cases.last().unwrap().budget.unwrap() - sum).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_game_without_post_effects_measures_the_scene() {
+        let cases = cases_of(&Look::plain()).unwrap();
+        let names: Vec<_> = cases.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["scene"]);
     }
 
     #[test]
