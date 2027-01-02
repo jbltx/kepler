@@ -109,7 +109,11 @@ fn sync(folder: &Path, files: &Files) -> Result<(), Error> {
             fs::create_dir_all(parent)?;
         }
         if fs::read(&to).ok().as_ref() != Some(bytes) {
-            fs::write(&to, bytes)?;
+            // A new file, not new bytes in the old one: a hard link would change a file outside.
+            match fs::remove_file(&to) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                _ => fs::write(&to, bytes)?,
+            }
         }
     }
     Ok(())
@@ -270,6 +274,22 @@ mod tests {
     /// The date of a file: it stays when its bytes do, so that Cargo builds nothing again.
     fn date(path: &Path) -> std::time::SystemTime {
         fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn a_hard_link_keeps_the_file_outside() {
+        let (root, package, checked) = engine("hard-link");
+        let folder = root.join("target/stage");
+        write(&folder, &root, &package, &checked).unwrap();
+        let (outside, staged) = (root.join("outside"), folder.join("Cargo.toml"));
+        let made = fs::read(&staged).unwrap();
+        fs::write(&outside, "mine").unwrap();
+        fs::remove_file(&staged).unwrap();
+        fs::hard_link(&outside, &staged).unwrap();
+        write(&folder, &root, &package, &checked).unwrap();
+        assert_eq!(fs::read(&outside).unwrap(), b"mine");
+        assert_eq!(fs::read(&staged).unwrap(), made);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
