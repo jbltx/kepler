@@ -210,6 +210,24 @@ fn a_unit_jumps_to_its_height_from_the_ground_only() {
     assert!(after[1] < before[1], "{before:?} then {after:?}");
 }
 
+/// The ground has a tolerance. A jump that hardly leaves it must not count as on the ground again
+/// while it rises: held, the key would lift the unit higher and higher.
+#[test]
+fn a_held_key_never_lifts_a_unit_above_a_low_jump() {
+    for (effect, least, most) in [("LowJump", 0.05, 0.11), ("NoJump", 0.0, 0.005)] {
+        let mut runtime = lane(&format!("lane-{effect}"));
+        apply(&mut runtime, "lane-1", effect);
+        settle(&mut runtime);
+        let floor = place(&runtime, "lane-1")[1];
+        let mut rose = 0.0_f64;
+        for _ in 0..60 {
+            hold(&mut runtime, &[("LaneJump", 1.0)], &[], 1);
+            rose = rose.max(place(&runtime, "lane-1")[1] - floor);
+        }
+        assert!((least..most).contains(&rose), "{effect}: {rose}");
+    }
+}
+
 #[test]
 fn a_unit_stays_on_the_line_and_between_its_ends() {
     let mut runtime = lane("lane-ends");

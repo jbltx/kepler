@@ -39,6 +39,9 @@ const GRAVITY: f64 = 9.81;
 const FASTEST: f64 = 500.0 * (1.0 - 1e-6);
 /// The highest jump, in metres: much more than any game needs, well below the fastest velocity.
 const HIGHEST: f64 = 1000.0;
+/// The lowest jump, in metres. A lower one would slow down while the unit still counts as on the
+/// ground, see [`GAP`] and [`RISING`], and a held key would jump again and again in the air.
+const LOWEST: f64 = 0.1;
 /// How far down the block looks for the ground, in metres.
 const PROBE: f64 = 100.0;
 /// A unit whose lowest point is at most this far above the ground stands on it, in metres.
@@ -87,14 +90,20 @@ fn step(tick: &mut Tick, unit: Entity) {
     let mut speed = vx * line.way[0] + vz * line.way[1];
     let mut rise = vy;
     let left = any(tick, unit, LEFT);
-    if !left && grounded(tick, unit, pose.position, vy) {
+    let ground = if left {
+        None
+    } else {
+        above_ground(tick, unit, pose.position, vy)
+    };
+    if let Some(above) = ground {
         if any(tick, unit, STILL) {
             speed = 0.0;
         } else if let Some(player) = tick.player_of(unit).filter(|p| *p < tick.players()) {
             speed = axis(tick.action(player, WALK)) * attribute(tick, unit, SPEED, FASTEST);
-            if tick.action(player, JUMP) != 0.0 {
-                let height = attribute(tick, unit, HEIGHT, HIGHEST);
-                rise = math::sqrt(2.0 * GRAVITY * height);
+            let height = attribute(tick, unit, HEIGHT, HIGHEST);
+            if tick.action(player, JUMP) != 0.0 && height >= LOWEST {
+                // The height counts from the ground, also for a unit that is about to land.
+                rise = math::sqrt(2.0 * GRAVITY * (height - above));
             }
         }
     }
@@ -186,23 +195,24 @@ fn whole(value: f64) -> bool {
     (0.0..9_007_199_254_740_992.0).contains(&value) && value == math::trunc(value)
 }
 
-/// Whether the unit stands on something: its lowest point below its centre is at most [`GAP`]
-/// above the nearest body under it, and it doesn't rise.
-fn grounded(tick: &Tick, unit: Entity, centre: [f64; 3], rise: f64) -> bool {
+/// How far above the ground the unit stands, if it does: its lowest point below its centre is at
+/// most [`GAP`] above the nearest body under it, and it doesn't rise.
+fn above_ground(tick: &Tick, unit: Entity, centre: [f64; 3], rise: f64) -> Option<f64> {
     if rise > RISING {
-        return false;
+        return None;
     }
     let down = tick.cast_ray(centre, [0.0, -PROBE, 0.0]);
     // The ray starts inside the unit, which it always meets.
-    let Some(ground) = down.iter().find(|h| h.entity != unit && h.distance > NEAR) else {
-        return false;
-    };
+    let ground = down
+        .iter()
+        .find(|h| h.entity != unit && h.distance > NEAR)?;
     // Back up from the ground to the centre: the first point of the unit that it meets is its
     // lowest there.
     let up = tick.cast_ray(ground.point, [0.0, ground.distance, 0.0]);
     up.iter()
         .find(|h| h.entity == unit)
-        .is_some_and(|h| h.distance <= GAP)
+        .map(|h| math::max(h.distance, 0.0))
+        .filter(|above| *above <= GAP)
 }
 
 /// Whether the unit has one of `tags`.

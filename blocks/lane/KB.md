@@ -65,7 +65,7 @@ So a unit stops when its move starts, faces the same way through it, and a hit t
 
 | What | Where |
 |---|---|
-| How fast a unit walks, and how high it jumps | `entities/lane_attribute_set.yaml`, or an effect on those attributes. Each counts from 0: below is 0. A jump counts up to 1000 m, a walk up to 500 m/s |
+| How fast a unit walks, and how high it jumps | `entities/lane_attribute_set.yaml`, or an effect on those attributes. Each counts from 0: below is 0. A jump counts from 0.1 m, and lower is none, up to 1000 m. A walk counts up to 500 m/s |
 | The attributes' names | `SPEED` and `HEIGHT` in `systems/lane/src/lane.rs`, in the project's own copy. Then add the block `--without entities/lane_attribute_set.yaml` if the set isn't needed |
 
 ## Good to know
