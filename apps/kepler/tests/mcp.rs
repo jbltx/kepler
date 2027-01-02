@@ -5,7 +5,7 @@ mod support;
 use std::{
     fs,
     io::Write,
-    sync::Arc,
+    sync::{Arc, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
 };
 
@@ -383,9 +383,13 @@ fn a_cancelled_call_gets_no_answer_and_loses_no_news() {
     ada.cancel(12345);
     let quiet = ada.ok("wait", json!({ "seconds": 0 }));
     assert_eq!(quiet, "no news in that time");
-    // The news woke the cancelled call too, so an answer to it would have come by now, and
-    // before one of the answers above, which each have the id of their own call.
-    assert!(ada.from.try_recv().is_err());
+    // The cancelled wait runs on a thread of its own, which nothing above waits for. Every answer
+    // comes before the program's output closes, and a thread that still runs then never answers.
+    drop(ada.to.take());
+    match ada.from.recv_timeout(LONG) {
+        Err(RecvTimeoutError::Disconnected) => {}
+        late => panic!("{late:?}"),
+    }
 }
 
 #[test]
