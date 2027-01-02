@@ -68,20 +68,19 @@ pub fn play<S: Show>(
             controls.turn(picture.turned);
         }
         controls.drive(Duration::from_secs(1) / 60);
-        let (things, signs) = (&picture.things, &picture.signs);
         let frame = canvas.frame();
         renderer.draw_with_figures(
             gpu,
             &frame,
             &controls.view(),
-            things,
-            signs,
+            &picture.things,
+            &[],
             &picture.figures,
         );
         let world = hud::World {
             tags: &picture.tags,
             view: &controls.view(),
-            occluders: things,
+            occluders: &picture.things,
         };
         let mut values = player.values();
         settings.show(&mut values);

@@ -95,7 +95,6 @@ pub enum Owner<I> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
     pub things: Vec<Thing>,
-    pub signs: Vec<Thing>,
     /// Characters in their pose.
     pub figures: Vec<Figure>,
     /// Where the camera should look, if the game has an opinion.
@@ -857,12 +856,7 @@ impl<S: Show> Player<S> {
                 picture.figures.extend(posed.figures(thing.at, part));
                 continue;
             }
-            let list = if seen.is_sign {
-                &mut picture.signs
-            } else {
-                &mut picture.things
-            };
-            list.push(thing);
+            picture.things.push(thing);
         }
         // A cue of one that nothing draws still plays from where it is.
         for (entity, at) in self.show.emitters(&self.game) {

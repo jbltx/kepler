@@ -113,8 +113,6 @@ pub struct Seen {
     /// The same one in the next tick has the same key: whom it belongs to, and which part of it.
     pub key: (Entity, u16),
     pub thing: Thing,
-    /// See [`draw_with_signs`](kepler_render::Renderer::draw_with_signs).
-    pub is_sign: bool,
     /// The camera follows this one.
     pub is_focus: bool,
     /// A model that takes the place of the shape of `thing`, at its place.
@@ -129,7 +127,6 @@ impl Seen {
         Self {
             key: (entity, part),
             thing,
-            is_sign: false,
             is_focus: false,
             figure: None,
             tags: vec![],

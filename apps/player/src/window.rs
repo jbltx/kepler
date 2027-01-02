@@ -412,14 +412,13 @@ impl Open {
             controls.turn(picture.turned);
         }
         controls.drive(elapsed.unwrap_or_default());
-        let (things, signs) = (&picture.things, &picture.signs);
         self.settings.apply(&mut self.renderer, &self.gpu, post);
         self.renderer.draw_with_figures(
             &self.gpu,
             &frame,
             &controls.view(),
-            things,
-            signs,
+            &picture.things,
+            &[],
             &picture.figures,
         );
         // Before the HUD draws, so the frame shows its own tick and hash. While paused there is a
@@ -454,7 +453,7 @@ impl Open {
         let world = crate::hud::World {
             tags: &picture.tags,
             view: &controls.view(),
-            occluders: things,
+            occluders: &picture.things,
         };
         let mut values = player.values();
         self.settings.show(&mut values);

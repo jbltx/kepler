@@ -2113,7 +2113,6 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
             picture
                 .things
                 .iter()
-                .chain(&picture.signs)
                 .all(|t| { t.at.position != Vec3::new(6.0, 1.0, 0.0) })
         );
         assert_eq!(

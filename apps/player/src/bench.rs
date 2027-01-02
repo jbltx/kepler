@@ -117,7 +117,7 @@ impl Bench {
             &self.canvas.frame(),
             &self.view,
             &p.things,
-            &p.signs,
+            &[],
             &p.figures,
         );
     }
