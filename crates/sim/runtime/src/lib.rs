@@ -502,7 +502,18 @@ impl Runtime {
         if by_role || !controlled.is_empty() {
             world.set_resource(On::default());
         }
+        let allowed: BTreeMap<String, BTreeSet<String>> = (project.roles.iter())
+            .map(|role| {
+                let actions = roles::actions_of(&project.game.documents, role);
+                (role.name.clone(), actions)
+            })
+            .collect();
         let mut content = content_hash(&project.name, &project.game.documents, &project.bodies);
+        if !allowed.is_empty() {
+            // The world holds the seats, and each role's actions decide which pads count: a replay
+            // of other roles can't match. A project without roles keeps its hash.
+            content = allowed_hash(content, &allowed);
+        }
         if by_role {
             // Which entities a role controls decides where input goes: a replay of other roles
             // can't match.
@@ -560,12 +571,7 @@ impl Runtime {
             triggers: triggers(&project.game.documents),
             controlled,
             roles,
-            allowed: (project.roles.iter())
-                .map(|role| {
-                    let actions = roles::actions_of(&project.game.documents, role);
-                    (role.name.clone(), actions)
-                })
-                .collect(),
+            allowed,
             by_role,
             numbered: numbered(&project.roles),
             content,
@@ -1049,6 +1055,19 @@ fn numbered(roles: &[kepler_project::Role]) -> BTreeMap<String, (u32, Option<u32
 }
 
 /// `content` with the entities of each role, by name, in the order of the placements.
+fn allowed_hash(content: u64, allowed: &BTreeMap<String, BTreeSet<String>>) -> u64 {
+    let mut bytes = content.to_le_bytes().to_vec();
+    write_text("seats", &mut bytes);
+    for (name, actions) in allowed {
+        write_text(name, &mut bytes);
+        bytes.extend((actions.len() as u64).to_le_bytes());
+        for action in actions {
+            write_text(action, &mut bytes);
+        }
+    }
+    xxh3_64(&bytes)
+}
+
 fn roles_hash(content: u64, roles: &BTreeMap<String, Vec<Entity>>) -> u64 {
     let mut bytes = content.to_le_bytes().to_vec();
     write_text("roles", &mut bytes);

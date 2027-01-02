@@ -509,8 +509,8 @@ fn a_new_seat_starts_the_edges_again() {
     assert_eq!(count(&runtime, "mine", "Lets"), 1.0);
 }
 
-/// The entities each role controls are part of the content: a replay made with other controls
-/// says so in its header.
+/// The roles, the actions each may send and the entities each controls are part of the content: a
+/// replay made with other roles says so in its header.
 #[test]
 fn the_header_changes_with_what_a_role_controls() {
     let project = by_role();
@@ -520,12 +520,24 @@ fn the_header_changes_with_what_a_role_controls() {
         native(&project).header().content,
         native(&other).header().content
     );
-    // Only where input goes by role: other projects keep their headers.
-    let plain = self::project();
-    let mut named = plain.clone();
-    named.roles = vec![project.roles[1].clone()];
-    assert_eq!(
-        native(&plain).header().content,
-        native(&named).header().content
-    );
+    // A role that controls nothing counts too, with the actions it may send: the world holds the
+    // seats, and the actions decide which pads count.
+    let mut plain = self::project();
+    plain.roles = vec![project.roles[1].clone()];
+    let content = |project: &Project| native(project).header().content;
+    let mut none = plain.clone();
+    none.roles.clear();
+    assert_ne!(content(&plain), content(&none));
+    let mut more = plain.clone();
+    more.roles[0].actions.push("Zap".into());
+    assert_ne!(content(&plain), content(&more));
+    let mut renamed = plain.clone();
+    renamed.roles[0].name = "other".into();
+    assert_ne!(content(&plain), content(&renamed));
+    // An action named twice, by a set and by the role, is one action: the same content.
+    let mut twice = plain.clone();
+    let first = more.roles[0].actions.last().cloned().unwrap();
+    twice.roles[0].actions.push(first.clone());
+    twice.roles[0].actions.push(first);
+    assert_eq!(content(&more), content(&twice));
 }
