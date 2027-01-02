@@ -11,8 +11,8 @@ use kepler_protocol::{
 };
 
 use crate::{
-    Hub, TASKS, check_text,
-    disk::{Blocked, Listed, locate},
+    Disk, Folder, Hub, Kind, TASKS, check_text, data,
+    disk::{Blocked, LOCAL, Listed, locate, locate_folder, make_folders, sync_names},
     files::{New, disk},
     is_id, is_name, refuse,
     state::untrusted,
@@ -178,6 +178,10 @@ impl Hub {
     ) -> Option<&'static str> {
         task.block.as_ref()?;
         match state {
+            // The agent would hear of a refusal of a block that the project has.
+            TaskState::Dropped if !is_open(task) => {
+                Some("only an open request for a block can be refused")
+            }
             TaskState::Dropped if by.role == Role::Coordinator => None,
             TaskState::Dropped => Some("only a coordinator refuses a request for a block"),
             _ => Some(
@@ -211,35 +215,54 @@ pub(crate) fn hears(tasks: &[Task], task: &TaskId, agent: &AgentId) -> bool {
 
 /// The open requests for blocks of the project in `project`, from the hub's files, for its owner,
 /// by block. Those whose block the project has now are left out, as the hub sets them done. The
-/// hub need not run.
+/// hub need not run. As the hub, this follows no link.
 ///
 /// # Errors
-/// If a file of a task can't be read or isn't what the hub writes. The error names it.
+/// If a file of a task can't be read or isn't what the hub writes, or a link is on the way. The
+/// error names it.
 pub fn asked_blocks(project: &std::path::Path) -> Result<Vec<Task>, String> {
-    let folder = project.join(TASKS);
-    let entries = match std::fs::read_dir(&folder) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        entries => entries.map_err(|e| format!("{TASKS}: {e}"))?,
+    let folder = Folder::unlocked(project).map_err(|e| e.to_string())?;
+    asked_in(&folder)
+}
+
+fn asked_in(folder: &Folder) -> Result<Vec<Task>, String> {
+    let (tasks, there) = match locate_folder(folder, TASKS) {
+        Ok(found) => found,
+        Err(blocked) => return Err(blocked_at(TASKS, blocked)),
     };
+    if !there {
+        return Ok(vec![]);
+    }
+    let broken =
+        |file: &str| format!("{file} isn't what the hub writes there. Repair or remove it by hand");
     let mut asked = vec![];
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("{TASKS}: {e}"))?;
-        let name = entry.file_name();
-        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+    for (name, kind) in folder
+        .entries(&tasks)
+        .map_err(|e| format!("{TASKS}: {e}"))?
+    {
+        let Some(id) = name.strip_suffix(".json") else {
             continue;
         };
-        let file = format!("{TASKS}/{id}.json");
-        let text = std::fs::read(entry.path()).map_err(|e| format!("{file}: {e}"))?;
-        let task: Task = serde_json::from_slice(&text).map_err(|_| {
-            format!("{file} isn't what the hub writes there. Repair or remove it by hand")
-        })?;
-        let Some(block) = &task.block else { continue };
-        if task.id.0 != id || !is_id(id) || !is_name(&task.by) || !is_block_name(block) {
+        let file = format!("{TASKS}/{name}");
+        if kind != Kind::File {
             return Err(format!(
-                "{file} isn't what the hub writes there. Repair or remove it by hand"
+                "{file} isn't a file, such as a link, which the hub doesn't follow. Remove it"
             ));
         }
-        let there = project.join(format!("blocks/{block}/block.toml")).is_file();
+        let text = folder.read(&format!("{tasks}/{name}"), data::MAX_BYTES);
+        let text = text
+            .map_err(|e| format!("{file}: {e}"))?
+            .unwrap_or_default();
+        let task: Task = serde_json::from_slice(&text).map_err(|_| broken(&file))?;
+        let Some(block) = &task.block else { continue };
+        if task.id.0 != id || !is_id(id) || !is_name(&task.by) || !is_block_name(block) {
+            return Err(broken(&file));
+        }
+        let manifest = format!("blocks/{block}/block.toml");
+        let there = matches!(
+            locate(folder, &mut Listed::default(), &manifest),
+            Ok((_, true))
+        );
         if is_open(&task) && !there {
             asked.push(task);
         }
@@ -248,21 +271,32 @@ pub fn asked_blocks(project: &std::path::Path) -> Result<Vec<Task>, String> {
     Ok(asked)
 }
 
+fn blocked_at(file: &str, blocked: Blocked) -> String {
+    match blocked {
+        Blocked::Disk(e) => format!("{file}: {e}"),
+        Blocked::File(why) => format!("{file}: {why}. Repair it by hand"),
+    }
+}
+
 /// Refuses the open requests for a block in the hub's files of the project in `project`, for its
 /// owner, and returns them. A running hub takes a changed file of a task over at its next `brief`,
 /// request for a block or change of a task, and one that starts does so at once. Then the agent
 /// that asked hears of it.
 ///
+/// It writes as the hub does: a new file in `.kepler/local`, then renamed into place, and no link
+/// on the way is followed.
+///
 /// # Errors
-/// If the name isn't one of a block, no request for it is open, or a file can't be read or written.
+/// If the name isn't one of a block, no request for it is open, a link is on the way, or a file
+/// can't be read or written.
 pub fn refuse_block(project: &std::path::Path, name: &str) -> Result<Vec<Task>, String> {
     if !is_block_name(name) {
         return Err(format!(
             "{name:?} is no name of a block. `kepler block asked` lists the open requests"
         ));
     }
-    let asked = asked_blocks(project)?;
-    let refused: Vec<_> = asked
+    let mut folder = Folder::unlocked(project).map_err(|e| e.to_string())?;
+    let refused: Vec<_> = asked_in(&folder)?
         .into_iter()
         .filter(|task| task.block.as_deref() == Some(name))
         .map(|task| Task {
@@ -275,14 +309,20 @@ pub fn refuse_block(project: &std::path::Path, name: &str) -> Result<Vec<Task>, 
             "no agent asks for the block {name}. `kepler block asked` lists the open requests"
         ));
     }
+    // Not the hub's own `new`: a running hub may write that one now.
+    let new = format!("{LOCAL}/refused");
     for task in &refused {
         let file = format!("{TASKS}/{}.json", task.id);
+        let (at, _) = locate(&folder, &mut Listed::default(), &file)
+            .map_err(|blocked| blocked_at(&file, blocked))?;
         let failed = |e: std::io::Error| format!("{file}: {e}");
-        // As the hub writes it. Renamed into place, so that a hub never reads half of it.
         let text = serde_json::to_string_pretty(task).map_err(|e| format!("{file}: {e}"))? + "\n";
-        let temporary = project.join(format!("{TASKS}/.{}.json.new", task.id));
-        std::fs::write(&temporary, text).map_err(failed)?;
-        std::fs::rename(&temporary, project.join(&file)).map_err(failed)?;
+        make_folders(&mut folder, &new).map_err(failed)?;
+        // `put` removes a link at `new` first, and never follows one.
+        folder.put(&new, text.as_bytes()).map_err(failed)?;
+        folder.sync_file(&new).map_err(failed)?;
+        folder.rename(&new, &at).map_err(failed)?;
+        sync_names(&mut folder, &at).map_err(failed)?;
     }
     Ok(refused)
 }

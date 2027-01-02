@@ -342,3 +342,115 @@ fn asking_sees_a_refusal_in_the_files_and_a_block_added_after_all() {
     let file = format!(".kepler/tasks/{}.json", new.id);
     assert_eq!(project.json(&file).unwrap()["state"], "dropped");
 }
+
+#[test]
+fn a_coordinator_refuses_only_an_open_request() {
+    let project = Project::new(&[("project.toml", PROJECT)]);
+    let hub = &mut project.open();
+    let (mut ada, mut cora) = (Agent::join(hub, "ada"), Agent::join(hub, "cora"));
+    let task = asked(&mut ada, hub, "mist", "fog");
+    project.write("blocks/mist/block.toml", "name = \"mist\"\n");
+    assert_eq!(
+        asked(&mut ada, hub, "mist", "there?").state,
+        TaskState::Done
+    );
+    let refused = cora
+        .call(hub, update(&task.id, TaskState::Dropped))
+        .unwrap_err();
+    assert_eq!(refused.code, Code::NotAllowed);
+    assert!(
+        refused.message.contains("only an open request"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        asked(&mut ada, hub, "mist", "still?").state,
+        TaskState::Done
+    );
+}
+
+#[cfg(unix)]
+mod links {
+    use std::{fs, os::unix::fs::symlink};
+
+    use super::*;
+
+    const ID: &str = "id-1";
+
+    fn task_json() -> String {
+        format!(
+            r#"{{"id":"{ID}","by":"ada","title":{{"untrustedText":"fog"}},"doneWhen":{{"untrustedText":"x"}},"state":"open","block":"mist"}}"#
+        )
+    }
+
+    /// A project that somebody else made, and a file outside it.
+    fn project_and_outside() -> (Project, Project) {
+        let project = Project::new(&[("project.toml", PROJECT)]);
+        let outside = Project::new(&[("secret.txt", "mine\n")]);
+        (project, outside)
+    }
+
+    #[test]
+    fn a_link_where_refuse_writes_first_is_not_followed() {
+        let (project, outside) = project_and_outside();
+        project.write(&format!(".kepler/tasks/{ID}.json"), &task_json());
+        fs::create_dir_all(project.root.join(".kepler/local")).unwrap();
+        let secret = outside.root.join("secret.txt");
+        symlink(&secret, project.root.join(".kepler/local/refused")).unwrap();
+        // Where the first version of `kepler block refuse` wrote.
+        symlink(
+            &secret,
+            project.root.join(format!(".kepler/tasks/.{ID}.json.new")),
+        )
+        .unwrap();
+        let refused = refuse_block(&project.root, "mist").unwrap();
+        assert_eq!(refused[0].state, TaskState::Dropped);
+        assert_eq!(outside.text("secret.txt").unwrap(), "mine\n");
+        let file = project.json(&format!(".kepler/tasks/{ID}.json")).unwrap();
+        assert_eq!(file["state"], "dropped");
+    }
+
+    #[test]
+    fn a_folder_of_tasks_that_is_a_link_is_refused() {
+        let (project, outside) = project_and_outside();
+        outside.write(&format!("tasks/{ID}.json"), &task_json());
+        fs::create_dir_all(project.root.join(".kepler")).unwrap();
+        symlink(
+            outside.root.join("tasks"),
+            project.root.join(".kepler/tasks"),
+        )
+        .unwrap();
+        for why in [
+            asked_blocks(&project.root).unwrap_err(),
+            refuse_block(&project.root, "mist").unwrap_err(),
+        ] {
+            assert!(
+                why.contains(".kepler/tasks: the hub doesn't follow links"),
+                "{why}"
+            );
+        }
+        assert_eq!(
+            outside.text(&format!("tasks/{ID}.json")).unwrap(),
+            task_json()
+        );
+    }
+
+    #[test]
+    fn a_task_file_that_is_a_link_is_refused() {
+        let (project, outside) = project_and_outside();
+        outside.write("task.json", &task_json());
+        fs::create_dir_all(project.root.join(".kepler/tasks")).unwrap();
+        let file = project.root.join(format!(".kepler/tasks/{ID}.json"));
+        symlink(outside.root.join("task.json"), file).unwrap();
+        let why = refuse_block(&project.root, "mist").unwrap_err();
+        assert!(
+            why.contains(&format!(".kepler/tasks/{ID}.json isn't a file")),
+            "{why}"
+        );
+        assert_eq!(outside.text("task.json").unwrap(), task_json());
+        // And `.kepler` itself.
+        let other = Project::new(&[("project.toml", PROJECT)]);
+        symlink(project.root.join(".kepler"), other.root.join(".kepler")).unwrap();
+        let why = asked_blocks(&other.root).unwrap_err();
+        assert!(why.contains(".kepler is a link"), "{why}");
+    }
+}
