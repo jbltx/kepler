@@ -101,7 +101,7 @@ const PROTOCOL: u32 = 1;
 /// What each peer says first, as JSON on the ordered channel. Peers run together only if all of it
 /// is the same: then the same inputs give the same states.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Hello {
+pub struct Hello {
     protocol: u32,
     /// The project's name, for what the person reads.
     project: String,
@@ -250,6 +250,17 @@ impl<T: Closes> Shared<T> {
         self.over.get_or_insert(why);
     }
 
+    /// Ends the run once a hash of another peer differs from ours.
+    fn compare(&mut self) {
+        if let Some(desync) = self.session.desync() {
+            self.end(format!(
+                "out of step with player {} at tick {}: the state hash is {:016x} here and {:016x} \
+                 there",
+                desync.peer, desync.tick, desync.mine, desync.theirs
+            ));
+        }
+    }
+
     /// Whether every peer said that it plays the same.
     fn is_complete(&self) -> bool {
         self.here.iter().all(|here| *here)
@@ -370,6 +381,8 @@ impl<T: Closes> Peers<Played> for Shared<T> {
             };
             self.take(from, received);
         }
+        // A hash that came late shows it with no tick in between.
+        self.compare();
         if let Status::Refused(why) = self.relay.status() {
             self.end(format!("the relay refused us: {why}"));
         }
@@ -405,13 +418,7 @@ impl<T: Closes> Peers<Played> for Shared<T> {
         } else {
             self.waited.saturating_add(1)
         };
-        if let Some(desync) = advance.desync {
-            self.end(format!(
-                "out of step with player {} at tick {}: the state hash is {:016x} here and {:016x} \
-                 there",
-                desync.peer, desync.tick, desync.mine, desync.theirs
-            ));
-        }
+        self.compare();
         Ok(advance.ran)
     }
 
@@ -471,7 +478,7 @@ impl<T: Closes> Peers<Played> for Shared<T> {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         drive::{Drive, neutral},
@@ -490,11 +497,11 @@ mod tests {
         time::Duration,
     };
 
-    const TICK: u64 = 16_667;
+    pub const TICK: u64 = 16_667;
     const ROOM: Room = 9;
 
     /// A peer's end of a simulated network to the relay, which the test can close.
-    struct End(Sim, Rc<Cell<bool>>);
+    pub struct End(Sim, Rc<Cell<bool>>);
 
     impl Transport for End {
         fn max_datagram(&self) -> usize {
@@ -517,7 +524,7 @@ mod tests {
     }
 
     /// A relay, and the time on each way to it.
-    struct Net {
+    pub struct Net {
         relay: Relay<Sim>,
         ways: Vec<Rc<RefCell<Network>>>,
         link: Impairments,
@@ -526,7 +533,7 @@ mod tests {
     }
 
     impl Net {
-        fn new(link: Impairments) -> Self {
+        pub fn new(link: Impairments) -> Self {
             Self {
                 relay: Relay::new(Limits::DEFAULT),
                 ways: vec![],
@@ -547,7 +554,7 @@ mod tests {
         }
 
         /// Time goes on by a tick, and the relay forwards each millisecond.
-        fn tick(&mut self) {
+        pub fn tick(&mut self) {
             let end = self.now + TICK;
             while self.now < end {
                 self.now = end.min(self.now + 1000);
@@ -559,7 +566,7 @@ mod tests {
         }
 
         /// A player of the neutral project, and its keys.
-        fn player(&mut self, me: u32, players: u32) -> (Player<ProjectShow>, Drive) {
+        pub fn player(&mut self, me: u32, players: u32) -> (Player<ProjectShow>, Drive) {
             let (mut show, drive) = neutral();
             let shared = Shared::new(&mut show, self.connect(), ROOM, (me, players)).unwrap();
             let player = Player::owned(show, Some(Owner::Peers(Box::new(shared))));
@@ -567,7 +574,7 @@ mod tests {
         }
 
         /// A peer that the test plays by hand.
-        fn rogue(&mut self, me: PeerId) -> Peer<End> {
+        pub fn rogue(&mut self, me: PeerId) -> Peer<End> {
             let mut peer = Peer::join(self.connect(), ROOM, me, |_| 0).unwrap();
             self.tick();
             assert_eq!(peer.receive_from(), None);
@@ -845,7 +852,7 @@ mod tests {
     }
 
     /// The hello that a peer of the neutral project for two players expects.
-    fn neutral_hello() -> Hello {
+    pub fn neutral_hello() -> Hello {
         let mut net = Net::new(Impairments::NONE);
         let (mut show, _) = neutral();
         let shared = Shared::new(&mut show, net.connect(), ROOM, (1, 2)).unwrap();
