@@ -826,6 +826,8 @@ impl Writer {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
     use serde_json::json;
 
     use super::*;
@@ -1172,36 +1174,66 @@ last: |
             .map(|file| (file.unwrap().path(), Style::Json))
             .collect();
         cases.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut edits = 0;
-        for (file, style) in schemas.into_iter().chain(cases) {
-            let text = std::fs::read_to_string(file).unwrap();
-            // A `#/` starts a JSON pointer in a string, such as a `$ref`, not a comment.
-            let comments = |text: &str| text.matches('#').count() - text.matches("#/").count();
-            let start = value(&text);
-            let mut places = Vec::new();
-            find(&start, &mut String::new(), &mut places);
-            let mut all = (text.clone(), start.clone());
-            for (i, place) in places.iter().enumerate() {
-                for kind in 0..5 {
-                    let mut new = start.clone();
-                    if !mutate(&mut new, place, kind) {
-                        continue;
-                    }
-                    let out = edit(&text, &new, style).unwrap();
-                    assert_eq!(value(&out), new, "{place} {kind}\n{out}");
-                    if kind < 3 {
-                        assert_eq!(comments(&out), comments(&text), "{place} {kind}\n{out}");
-                    }
-                    edits += 1;
-                }
-                let mut new = all.1.clone();
-                if mutate(&mut new, place, i % 5) {
-                    let out = edit(&all.0, &new, style).unwrap();
-                    assert_eq!(value(&out), new, "{place}\n{}\n->\n{out}", all.0);
-                    all = (out, new);
-                }
-            }
+        let files: Vec<_> = schemas
+            .into_iter()
+            .chain(cases)
+            .map(|(file, style)| {
+                let text = std::fs::read_to_string(file).unwrap();
+                let start = value(&text);
+                let mut places = Vec::new();
+                find(&start, &mut String::new(), &mut places);
+                (text, start, places, style)
+            })
+            .collect();
+        // A `#/` starts a JSON pointer in a string, such as a `$ref`, not a comment.
+        let comments = |text: &str| text.matches('#').count() - text.matches("#/").count();
+        // The edits of one place each don't depend on each other, so they run on several threads.
+        // The edits on top of each other are a case for each file.
+        let mut cases = Vec::new();
+        for file in 0..files.len() {
+            cases.push((file, None));
         }
+        for (file, (.., places, _)) in files.iter().enumerate() {
+            cases.extend((0..places.len()).map(|place| (file, Some(place))));
+        }
+        let next = AtomicUsize::new(0);
+        let edits = AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(&(file, place)) = cases.get(next.fetch_add(1, Relaxed)) {
+                        let (text, start, places, style) = &files[file];
+                        let Some(i) = place else {
+                            let mut all = (text.clone(), start.clone());
+                            for (i, place) in places.iter().enumerate() {
+                                let mut new = all.1.clone();
+                                if mutate(&mut new, place, i % 5) {
+                                    let out = edit(&all.0, &new, *style).unwrap();
+                                    assert_eq!(value(&out), new, "{place}\n{}\n->\n{out}", all.0);
+                                    all = (out, new);
+                                }
+                            }
+                            continue;
+                        };
+                        let place = &places[i];
+                        for kind in 0..5 {
+                            let mut new = start.clone();
+                            if !mutate(&mut new, place, kind) {
+                                continue;
+                            }
+                            let out = edit(text, &new, *style).unwrap();
+                            assert_eq!(value(&out), new, "{place} {kind}\n{out}");
+                            if kind < 3 {
+                                assert_eq!(comments(&out), comments(text), "{place} {kind}\n{out}");
+                            }
+                            edits.fetch_add(1, Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        let edits = edits.into_inner();
         assert!(edits > 2000, "{edits}");
     }
 
