@@ -63,3 +63,28 @@ in_place = true
 [[figure.extra]]
 clip = "down"
 model = "models/goblin-dead-yup.glb"
+
+# Under everybody a disc in the colour of their team, a bit above the floor, and over them what they
+# have. All of a team have one controller, so that picks the colour. A disc is 2 wide as written.
+
+[[mark]]
+controller = "PlayerCharacter"
+model = "models/disc-blue.glb"
+scale = 0.62
+offset = [0, -0.32, 0]
+
+[[mark]]
+controller = "Goblin"
+model = "models/disc-red.glb"
+scale = 0.62
+offset = [0, -0.32, 0]
+
+[[mark]]
+controller = "PlayerCharacter"
+screen = "ui/over-hero.json"
+offset = [0, 1.5, 0]
+
+[[mark]]
+controller = "Goblin"
+screen = "ui/over-goblin.json"
+offset = [0, 1.1, 0]

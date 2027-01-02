@@ -1,5 +1,5 @@
 {
-  "$comment": "What the hero has, the fireball, which round it is, and the keys. own/<name> is an attribute, a tag or an ability of whom the person plays. Who only watches sees the round.",
+  "$comment": "What the hero has, the fireball, which round it is, and the keys. own/<name> is an attribute, a tag or an ability of whom the person plays. Who only watches sees the round, and only who casts sees the keys of the hero.",
   "kind": "Screen",
   "name": "Hud",
   "root": {
@@ -33,7 +33,7 @@
             ]
           },
           { "text": "Round {rounds_clock}", "size": 20, "color": "#ffffff" },
-          { "text": "W A S D: walk    Left click: fireball    R: next round, once this one is over", "size": 14, "color": "#ffffffa0" }
+          { "text": "W A S D: walk    Left click: fireball    R: next round, once this one is over", "size": 14, "color": "#ffffffa0", "when": "own/State.CanCast" }
         ]
       }
     ]

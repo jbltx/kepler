@@ -1,0 +1,17 @@
+{
+  "$comment": "Over the hero, while they stand: Health, Mana, and how far the fireball is ready again. Here own is the hero, whoever watches.",
+  "kind": "Screen",
+  "name": "OverHero",
+  "root": {
+    "unless": "own/State.Dead",
+    "background": "#000000e0",
+    "padding": 2,
+    "gap": 2,
+    "children": [
+      { "bar": "own/Health", "max": "own/Health/max", "width": 66, "height": 7, "color": "#56d65c" },
+      { "bar": "own/Mana", "max": "own/Mana/max", "width": 66, "height": 5, "color": "#5cacff" },
+      { "bar": "own/FireballAbility/cooled", "max": 1, "width": 66, "height": 5, "color": "#ffbe28", "when": "own/FireballAbility/ready" },
+      { "bar": "own/FireballAbility/cooled", "max": 1, "width": 66, "height": 5, "color": "#96703c", "unless": "own/FireballAbility/ready" }
+    ]
+  }
+}

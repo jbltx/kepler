@@ -259,6 +259,8 @@ fn the_look_and_the_roles_are_those_of_the_project() {
         project.figures[2].draws,
         kepler_project::Drawn::Region("LavaPit".into())
     );
+    // A disc under each side, and a screen over it.
+    assert_eq!(project.marks.len(), 4);
     assert_eq!(project.cameras[0].follow.as_deref(), Some("player-1"));
 }
 

@@ -1,0 +1,18 @@
+{
+  "$comment": "Over a goblin, while it stands: its name and its Health. Here own is that goblin.",
+  "kind": "Screen",
+  "name": "OverGoblin",
+  "root": {
+    "unless": "own/State.Dead",
+    "align": "center",
+    "gap": 4,
+    "children": [
+      { "padding": 3, "background": "#181a22aa", "children": [{ "text": "{own/instance}", "size": 14 }] },
+      {
+        "padding": 2,
+        "background": "#000000e0",
+        "children": [{ "bar": "own/Health", "max": "own/Health/max", "width": 54, "height": 7, "color": "#56d65c" }]
+      }
+    ]
+  }
+}
