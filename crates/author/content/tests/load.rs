@@ -1,5 +1,8 @@
-//! From documents to a running game: the example of the UGAS specification, and what `load`
-//! refuses.
+//! From documents to a running game: a small project, and what `load` refuses.
+//!
+//! The project in `tests/project` is the example of the UGAS specification
+//! (`gates/ugas/schemas/examples`, MIT) with names of our own. It uses every field that the
+//! example uses.
 
 use kepler_content::{
     Format, Game, Kind, Load, Problem, Report, Scene, Shape, check, check_folder, load, load_folder,
@@ -17,20 +20,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn schemas() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas/schemas")
+fn project() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/project")
 }
 
-/// The example of the specification, without its asynchronous abilities, which the engine doesn't
-/// run yet.
+/// The project, as the example of the specification without its asynchronous abilities, which the
+/// engine doesn't run yet.
 fn example() -> Vec<Report> {
-    let mut reports = check_folder(&schemas().join("examples")).unwrap();
-    reports.retain(|r| {
-        r.documents
-            .iter()
-            .all(|d| d.source != "async_abilities.yaml")
-    });
-    reports
+    check_folder(&project()).unwrap()
 }
 
 fn example_game() -> Game {
@@ -69,7 +66,7 @@ fn example_with(name: &str, text: &str) -> Load {
 
 /// A document of the example, with a part of its text changed.
 fn example_changed(name: &str, from: &str, to: &str) -> Load {
-    let text = std::fs::read_to_string(schemas().join("examples").join(name)).unwrap();
+    let text = std::fs::read_to_string(project().join(name)).unwrap();
     assert!(text.contains(from), "{name} has no {from:?}");
     example_with(name, &text.replacen(from, to, 1))
 }
@@ -122,10 +119,10 @@ impl Play {
 }
 
 #[test]
-fn the_scene_of_the_arena_is_data() {
+fn the_scene_of_the_yard_is_data() {
     let game = example_game();
     let [scene]: [Scene; 1] = game.scenes.clone().try_into().unwrap();
-    assert_eq!(scene.name, "Arena");
+    assert_eq!(scene.name, "Yard");
 
     let placements = scene.placements.iter().map(|p| {
         let instance = p.instance.as_deref().unwrap();
@@ -142,18 +139,18 @@ fn the_scene_of_the_arena_is_data() {
                 Some(0),
                 Some([0.0; 3])
             ),
-            ("goblin-1", "Goblin", "Enemy", None, Some([5.0, 0.0, 3.0])),
-            ("goblin-2", "Goblin", "Enemy", None, Some([-4.0, 0.0, 6.0])),
+            ("walker-1", "Walker", "Enemy", None, Some([5.0, 0.0, 3.0])),
+            ("walker-2", "Walker", "Enemy", None, Some([-4.0, 0.0, 6.0])),
         ]
     );
 
-    let [lava] = &scene.regions[..] else {
+    let [heat] = &scene.regions[..] else {
         panic!("{:?}", scene.regions);
     };
-    assert_eq!(lava.name, "LavaPit");
-    assert_eq!(lava.shape, Shape::Sphere { radius: 4.0 });
-    assert_eq!(lava.origin, [0.0, 0.0, 10.0]);
-    assert_eq!(lava.effects, [EffectId::of("LavaBurnEffect")]);
+    assert_eq!(heat.name, "HeatPit");
+    assert_eq!(heat.shape, Shape::Sphere { radius: 4.0 });
+    assert_eq!(heat.origin, [0.0, 0.0, 10.0]);
+    assert_eq!(heat.effects, [EffectId::of("HeatBurnEffect")]);
 
     assert_eq!(scene.spawn_points.len(), 1);
     assert_eq!(scene.spawn_points[0].name, "PlayerRespawn");
@@ -164,9 +161,9 @@ fn the_scene_of_the_arena_is_data() {
 #[test]
 fn a_placement_has_the_rotation_of_its_document() {
     let loaded = example_changed(
-        "arena_scene.yaml",
-        "    instanceId: goblin-2\n",
-        "    instanceId: goblin-2\n    rotation: [0, 0.5, 0, -0.5]\n",
+        "yard_scene.yaml",
+        "    instanceId: walker-2\n",
+        "    instanceId: walker-2\n    rotation: [0, 0.5, 0, -0.5]\n",
     );
     assert_eq!(loaded.problems, []);
     let scene = &loaded.game.unwrap().scenes[0];
@@ -178,22 +175,22 @@ fn a_placement_has_the_rotation_of_its_document() {
 #[test]
 fn a_placement_changes_only_its_own_entity() {
     let play = Play::new(&example_game());
-    assert!(play.has("goblin-1", "Rank.Runt") && play.has("goblin-1", "State.Alive"));
-    assert!(!play.has("goblin-2", "Rank.Runt") && play.has("goblin-2", "State.Alive"));
+    assert!(play.has("walker-1", "Rank.Runt") && play.has("walker-1", "State.Alive"));
+    assert!(!play.has("walker-2", "Rank.Runt") && play.has("walker-2", "State.Alive"));
     assert_eq!(play.value("player-1", "AttackPower"), Some(15.0));
-    assert_eq!(play.value("goblin-1", "AttackPower"), Some(10.0));
-    assert_eq!(play.value("goblin-1", "Armor"), Some(5.0));
-    assert_eq!(play.value("goblin-1", "Mana"), None);
+    assert_eq!(play.value("walker-1", "AttackPower"), Some(10.0));
+    assert_eq!(play.value("walker-1", "Armor"), Some(5.0));
+    assert_eq!(play.value("walker-1", "Energy"), None);
 }
 
 /// There is no movement and nothing asks who is in a region yet, so this does by hand what
-/// `walk-into-lava.json` gets from walking.
+/// walking into the pit would get.
 #[test]
-fn the_effects_of_the_lava_burn_and_mark_who_is_inside() {
+fn the_effects_of_the_heat_burn_and_mark_who_is_inside() {
     let game = example_game();
     let mut play = Play::new(&game);
-    let lava = &game.scenes[0].regions[0];
-    let effects = lava.effects.iter().copied().chain(lava.tags);
+    let heat = &game.scenes[0].regions[0];
+    let effects = heat.effects.iter().copied().chain(heat.tags);
     let mut applied = vec![];
     for effect in effects {
         let spec = kepler_ugas::EffectSpec::new(effect);
@@ -236,13 +233,13 @@ fn the_order_of_the_files_changes_nothing() {
     let mut expected = names(Kind::GameplayEffect);
     // The four of the specification's example.
     assert!(expected.is_sorted() && expected.len() == 4, "{expected:?}");
-    expected.push("Arena#/regions/0/grantedTags");
+    expected.push("Yard#/regions/0/grantedTags");
     assert_eq!(effects.collect::<Vec<_>>(), expected);
 }
 
-/// What the engine doesn't do yet in the arena is told, and the game still loads.
+/// What the engine doesn't do yet in the yard is told, and the game still loads.
 #[test]
-fn the_arena_has_notes_for_what_changes_nothing_yet() {
+fn the_yard_has_notes_for_what_changes_nothing_yet() {
     let loaded = load(example());
     assert!(loaded.game.is_some() && !loaded.more);
     let notes: Vec<_> = loaded
@@ -253,13 +250,8 @@ fn the_arena_has_notes_for_what_changes_nothing_yet() {
     assert_eq!(
         notes,
         [
-            ("arena_controllers.yaml", 0, "/replicationMode"),
-            ("arena_controllers.yaml", 0, "/ownerActor"),
-            ("arena_controllers.yaml", 0, "/avatarActor"),
-            ("arena_controllers.yaml", 1, "/replicationMode"),
-            ("arena_controllers.yaml", 1, "/ownerActor"),
-            ("fireball_ability.yaml", 0, "/tasks/0/params"),
-            ("fireball_ability.yaml", 0, "/tasks/2/params"),
+            ("bolt_ability.yaml", 0, "/tasks/0/params"),
+            ("bolt_ability.yaml", 0, "/tasks/2/params"),
             (
                 "spellcasting_attribute_set.yaml",
                 0,
@@ -275,6 +267,11 @@ fn the_arena_has_notes_for_what_changes_nothing_yet() {
                 0,
                 "/attributes/1/replicationMode"
             ),
+            ("yard_controllers.yaml", 0, "/replicationMode"),
+            ("yard_controllers.yaml", 0, "/ownerActor"),
+            ("yard_controllers.yaml", 0, "/avatarActor"),
+            ("yard_controllers.yaml", 1, "/replicationMode"),
+            ("yard_controllers.yaml", 1, "/ownerActor"),
         ]
     );
     assert!(loaded.notes.iter().all(|n| n.rule == "unsupported"));
@@ -284,14 +281,14 @@ fn the_arena_has_notes_for_what_changes_nothing_yet() {
 fn a_wrong_name_is_told_with_a_suggestion() {
     for (file, from, to, path, message) in [
         (
-            "fireball_ability.yaml",
-            "cost: ManaCostEffect_25",
-            "cost: ManaCostEfect_25",
+            "bolt_ability.yaml",
+            "cost: EnergyCostEffect_25",
+            "cost: EnergyCostEfect_25",
             "/cost",
-            "`ManaCostEfect_25` isn't an effect in any document: did you mean `ManaCostEffect_25`?",
+            "`EnergyCostEfect_25` isn't an effect in any document: did you mean `EnergyCostEffect_25`?",
         ),
         (
-            "fireball_ability.yaml",
+            "bolt_ability.yaml",
             "effectClass: SimpleDamageEffect",
             "effectClass: DamageByLevel",
             "/tasks/3/params/effectClass",
@@ -319,42 +316,42 @@ fn a_wrong_name_is_told_with_a_suggestion() {
             "`Nonsense` isn't a curve in any document",
         ),
         (
-            "arena_scene.yaml",
-            "controller: Goblin",
-            "controller: Gobling",
+            "yard_scene.yaml",
+            "controller: Walker",
+            "controller: Walkerg",
             "/placements/1/controller",
-            "`Gobling` isn't a controller in any document: did you mean `Goblin`?",
+            "`Walkerg` isn't a controller in any document: did you mean `Walker`?",
         ),
         (
-            "arena_scene.yaml",
+            "yard_scene.yaml",
             "- Rank.Runt",
             "- Rank.Rant",
             "/placements/1/startupTags/0",
             "`Rank.Rant` isn't a tag in any document: did you mean `Rank.Runt`?",
         ),
         (
-            "arena_scene.yaml",
+            "yard_scene.yaml",
             "Health: 60",
-            "Mana: 60",
-            "/placements/1/attributeOverrides/Mana",
-            "the controller `Goblin` has no attribute `Mana`",
+            "Energy: 60",
+            "/placements/1/attributeOverrides/Energy",
+            "the controller `Walker` has no attribute `Energy`",
         ),
         (
-            "arena_scene.yaml",
+            "yard_scene.yaml",
             "Health: 60",
             "Helth: 60",
             "/placements/1/attributeOverrides/Helth",
             "`Helth` isn't an attribute in any document: did you mean `Health`?",
         ),
         (
-            "arena_controllers.yaml",
+            "yard_controllers.yaml",
             "name: AttackPower",
             "name: Health",
             "/attributeSets/2/attributes/0/name",
             "the set `CombatStatsSet` has no attribute `Health`",
         ),
         (
-            "arena_controllers.yaml",
+            "yard_controllers.yaml",
             "inputId: Fire",
             "inputId: Fier",
             "/abilities/0/inputId",
@@ -380,7 +377,7 @@ fn paths_are_those_that_the_author_wrote() {
     let loaded = load_texts(&[(
         "a.yaml",
         "kind: Controller
-name: Hero
+name: Unit
 attributeSets: [Vitals]
 abilities: [Heal]
 ---
@@ -424,7 +421,7 @@ modifiers:
 
 #[test]
 fn a_name_belongs_to_one_document() {
-    let text = "kind: Effect\nname: LavaBurnEffect\n---\nkind: AttributeSet\nname: Other\nattributes: [{name: Mana, defaultBaseValue: 1}]\n---\nkind: TagRegistry\ntags: [State.Dead]\n";
+    let text = "kind: Effect\nname: HeatBurnEffect\n---\nkind: AttributeSet\nname: Other\nattributes: [{name: Energy, defaultBaseValue: 1}]\n---\nkind: TagRegistry\ntags: [State.Dead]\n";
     let loaded = example_with("z.yaml", text);
     assert_eq!(
         found(&loaded.problems),
@@ -436,7 +433,7 @@ fn a_name_belongs_to_one_document() {
     );
     assert_eq!(
         loaded.problems[0].message,
-        "`LavaBurnEffect` is already an effect in lava_burn_effect.yaml: rename one of them"
+        "`HeatBurnEffect` is already an effect in heat_burn_effect.yaml: rename one of them"
     );
 }
 
@@ -469,13 +466,13 @@ fn what_the_engine_cannot_do_is_an_error() {
     let ability = |rest: &str| format!("kind: Ability\nname: GA_X\n{rest}\n");
     let controller = |rest: &str| format!("kind: Controller\nname: GC_X\n{rest}\n");
     let scene = |rest: &str| format!("kind: Scene\nname: X\n{rest}\n");
-    let goblin = |rest: &str| scene(&format!("placements: [{{controller: Goblin, {rest}}}]"));
+    let walker = |rest: &str| scene(&format!("placements: [{{controller: Walker, {rest}}}]"));
     let region = |rest: &str| {
         scene(&format!(
             "placements: []\nregions: [{{name: R, origin: [0, 0, 0], {rest}}}]"
         ))
     };
-    let lava = "appliedEffects: [LavaBurnEffect]";
+    let heat = "appliedEffects: [HeatBurnEffect]";
     let magnitude = |m: &str| {
         effect(&format!(
             "modifiers: [{{attribute: Health, operation: Add, magnitude: {{{m}}}}}]"
@@ -509,24 +506,24 @@ fn what_the_engine_cannot_do_is_an_error() {
             "/tasks/0/type",
         ),
         (
-            controller("attributeSets: [VitalStatsSet]\nstartupEffects: [LavaBurnEffect]"),
+            controller("attributeSets: [VitalStatsSet]\nstartupEffects: [HeatBurnEffect]"),
             "/startupEffects",
         ),
-        (scene("placements: []\nextends: [Arena]"), "/extends"),
-        (goblin("enabled: false"), "/placements/0/enabled"),
+        (scene("placements: []\nextends: [Yard]"), "/extends"),
+        (walker("enabled: false"), "/placements/0/enabled"),
         (
-            goblin("startupEffects: [LavaBurnEffect]"),
+            walker("startupEffects: [HeatBurnEffect]"),
             "/placements/0/startupEffects",
         ),
         (
             region(&format!(
-                "shape: Capsule, radius: 1, p0: [0, 0, 0], p1: [0, 1, 0], {lava}"
+                "shape: Capsule, radius: 1, p0: [0, 0, 0], p1: [0, 1, 0], {heat}"
             )),
             "/regions/0/shape",
         ),
         (
             region(&format!(
-                "shape: Box, halfExtents: [1, 1, 1], orientation: [0, 0, 0, 1], {lava}"
+                "shape: Box, halfExtents: [1, 1, 1], orientation: [0, 0, 0, 1], {heat}"
             )),
             "/regions/0/orientation",
         ),
@@ -556,15 +553,15 @@ fn rules_between_documents() {
     let ability = |rest: &str| format!("kind: Ability\nname: GA_X\n{rest}\n");
     let placements = |rest: &str| format!("kind: Scene\nname: X\nplacements: [{rest}]\n");
     for (text, rule, path) in [
-        (ability("cost: LavaBurnEffect"), "reference", "/cost"),
-        (ability("cooldown: LavaBurnEffect"), "reference", "/cooldown"),
+        (ability("cost: HeatBurnEffect"), "reference", "/cost"),
+        (ability("cooldown: HeatBurnEffect"), "reference", "/cooldown"),
         (
-            placements("{controller: Goblin, instanceId: a}, {controller: Goblin, instanceId: a}"),
+            placements("{controller: Walker, instanceId: a}, {controller: Walker, instanceId: a}"),
             "duplicate",
             "/placements/1/instanceId",
         ),
         (
-            placements("{controller: Goblin, playerIndex: 0}, {controller: Goblin, playerIndex: 0}"),
+            placements("{controller: Walker, playerIndex: 0}, {controller: Walker, playerIndex: 0}"),
             "duplicate",
             "/placements/1/playerIndex",
         ),
@@ -702,10 +699,10 @@ fn the_copies_of_a_game_have_a_limit() {
     let set = format!(
         "kind: AttributeSet\nname: Big\nattributes: [{{name: {long}, defaultBaseValue: 1}}]\n"
     );
-    let controller = "kind: Controller\nname: Hero\nattributeSets: [Big]\n";
+    let controller = "kind: Controller\nname: Unit\nattributeSets: [Big]\n";
     let scene = |name: &str, rest: &str| format!("kind: Scene\nname: {name}\n{rest}\n");
     let placements = |count: usize, own: &str| {
-        let list = format!("{{controller: Hero{own}}}, ").repeat(count);
+        let list = format!("{{controller: Unit{own}}}, ").repeat(count);
         scene("X", &format!("placements: [{list}]"))
     };
     let load = |controller: &str, scene: &str| {
@@ -717,7 +714,7 @@ fn the_copies_of_a_game_have_a_limit() {
     // Without anything of its own, a placement needs no copy.
     assert_eq!(load(controller, &placements(300, "")).problems, []);
 
-    let controllers = (0..300).map(|i| controller.replace("Hero", &format!("Hero{i}")));
+    let controllers = (0..300).map(|i| controller.replace("Unit", &format!("Unit{i}")));
     let controllers = controllers.chain([controller.to_owned()]);
     let controllers = controllers.collect::<Vec<_>>().join("---\n");
     let team = format!("{controller}team: {long}\n");
@@ -796,7 +793,7 @@ fn a_tag_has_a_longest_length() {
 fn a_save_is_left_out_with_a_note() {
     let loaded = example_with(
         "save.json",
-        "{kind: WorldSave, version: 1, scene: Arena, time: 0, instances: []}",
+        "{kind: WorldSave, version: 1, scene: Yard, time: 0, instances: []}",
     );
     assert_eq!(loaded.problems, []);
     let mut notes = loaded.notes.iter();
@@ -819,7 +816,7 @@ fn the_names_of_the_genre_packs_are_right() {
     assert_eq!(packs, 10);
 }
 
-/// The fields that the arena doesn't use. A mistake here would be silent: both sides are valid.
+/// The fields that the yard doesn't use. A mistake here would be silent: both sides are valid.
 #[test]
 fn every_field_reaches_the_engine() {
     let loaded = example_with(
@@ -840,7 +837,7 @@ effectTags: [DamageType.Fire]
 applicationRequiredTags: [State.Alive]
 applicationBlockedTags: [State.Dead]
 removeEffectsWithTags: [State.Debuff]
-expirationEffects: [LavaBurnEffect]
+expirationEffects: [HeatBurnEffect]
 grantedAbilities: [{abilityClass: GA_X, level: 2, inputId: Aim}]
 gameplayCues: [GameplayCue.Character.Damage]
 ---
@@ -896,7 +893,7 @@ tasks:
         priority: -4,
         cues: vec![Tag::new("GameplayCue.Character.Damage")],
         remove_effects_with: vec![TagId::of("State.Debuff")],
-        expiration_effects: vec![EffectId::of("LavaBurnEffect")],
+        expiration_effects: vec![EffectId::of("HeatBurnEffect")],
         ..EffectDef::default()
     };
     // An `EffectDef` can hold code, so it can't be compared itself.
@@ -947,7 +944,7 @@ fn a_target_is_filtered_by_its_tags() {
 
 #[test]
 fn a_region_can_be_a_box() {
-    let region = "{name: Block, shape: Box, origin: [1, 2, 3], halfExtents: [4, 5, 6], appliedEffects: [LavaBurnEffect]}";
+    let region = "{name: Block, shape: Box, origin: [1, 2, 3], halfExtents: [4, 5, 6], appliedEffects: [HeatBurnEffect]}";
     let text = format!("kind: Scene\nname: X\nplacements: []\nregions: [{region}]\n");
     let game = example_with("x.yaml", &text).game.unwrap();
     let scene = game.scenes.iter().find(|scene| scene.name == "X").unwrap();
@@ -963,7 +960,7 @@ fn a_region_can_be_a_box() {
 fn a_region_keeps_its_filter() {
     let filter = "filter: {requireTags: [State.Alive, State.Debuff], excludeTags: [State.Dead]}";
     let region = format!(
-        "{{name: Pit, shape: Sphere, origin: [0, 0, 0], radius: 2, appliedEffects: [LavaBurnEffect], {filter}}}"
+        "{{name: Pit, shape: Sphere, origin: [0, 0, 0], radius: 2, appliedEffects: [HeatBurnEffect], {filter}}}"
     );
     let text = format!("kind: Scene\nname: X\nplacements: []\nregions: [{region}]\n");
     let loaded = example_with("x.yaml", &text);
@@ -1034,11 +1031,41 @@ fn every_choice_reaches_the_engine() {
 fn the_engine_has_the_last_word() {
     let loaded = example_with(
         "x.yaml",
-        "kind: Effect\nname: 'Arena#/regions/0/grantedTags'\n",
+        "kind: Effect\nname: 'Yard#/regions/0/grantedTags'\n",
     );
     assert!(loaded.game.is_none());
     assert_eq!(
         loaded.problems[0].to_string(),
-        "the whole game: Kepler can't run `Arena#/regions/0/grantedTags`: two definitions have this name"
+        "the whole game: Kepler can't run `Yard#/regions/0/grantedTags`: two definitions have this name"
     );
+}
+
+/// The project is the example of the specification with other names, so both load alike.
+#[test]
+fn the_example_of_the_specification_loads_like_the_project() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas/schemas/examples");
+    let mut reports = check_folder(&folder).unwrap();
+    reports.retain(|r| {
+        r.documents
+            .iter()
+            .all(|d| d.source != "async_abilities.yaml")
+    });
+    let (theirs, ours) = (load(reports), load(example()));
+    assert_eq!(theirs.problems, []);
+    let notes = |loaded: &Load| {
+        let mut notes: Vec<_> = loaded
+            .notes
+            .iter()
+            .map(|n| (n.rule, n.path.clone()))
+            .collect();
+        notes.sort();
+        notes
+    };
+    assert_eq!(notes(&theirs), notes(&ours));
+    let size = |loaded: Load| {
+        let d = loaded.game.unwrap().definitions;
+        let sizes = [d.effects.len(), d.controllers.len(), d.curves.len()];
+        (sizes, d.abilities.len(), d.inputs.len())
+    };
+    assert_eq!(size(theirs), size(ours));
 }

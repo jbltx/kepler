@@ -1,0 +1,11 @@
+# Example: Bolt Cooldown Effect
+# Demonstrates an ability cooldown as a duration effect granting a cooldown tag (§8.5)
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_effect.json
+name: BoltCooldown_5s
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 5.0  # 5 second cooldown
+grantedTags:
+  - Cooldown.Ability.Bolt

@@ -235,16 +235,19 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// The playground names no `render` and no `presets`: it runs with the plain defaults.
+    /// A project that names no `render` and no `presets` runs with the plain defaults.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn the_playground_runs_with_the_plain_defaults() {
+    fn a_project_without_render_settings_runs_with_the_plain_defaults() {
         use crate::settings::Settings;
         use kepler_render::post::Platform;
-        let folder =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/playground");
-        let project = kepler_project::load(&folder).unwrap();
-        let look = Look::read(&folder, &project.presentation).unwrap();
+        let folder = std::env::temp_dir().join(format!("kepler-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"plain\"\n").unwrap();
+        let project = kepler_project::load(&folder);
+        let look = project.map(|p| Look::read(&folder, &p.presentation));
+        std::fs::remove_dir_all(&folder).unwrap();
+        let look = look.unwrap().unwrap();
         assert_eq!((look.config(), look.presets()), ("", None));
         let gpu = Gpu::noop();
         let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);

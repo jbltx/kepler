@@ -1,6 +1,7 @@
 //! Scenarios of the model `prediction` that the corpus lacks, for faults the adapter had (#799).
 
 use super::problems;
+use crate::corpus::RESOURCE;
 use serde_json::{Value, json};
 
 /// The problems of a scenario of the model `prediction` with these steps.
@@ -28,13 +29,13 @@ fn the_state_keeps_the_order_of_the_update_across_activations_and_effects() {
             "op": "update",
             "args": {
                 "revision": 1,
-                "state": {"mana": 90, "cooldowns": ["1:0"], "tags": ["1:0", "server"], "effects": []},
+                "state": {RESOURCE: 90, "cooldowns": ["1:0"], "tags": ["1:0", "server"], "effects": []},
                 "outcomes": [],
                 "included": [1]
             },
             "expect": {
                 "state": {
-                    "mana": 70,
+                    RESOURCE: 70,
                     "cooldowns": ["1:0", "2:0"],
                     "tags": ["1:0", "server", "2:0"],
                     "effects": []
@@ -45,13 +46,13 @@ fn the_state_keeps_the_order_of_the_update_across_activations_and_effects() {
             "op": "update",
             "args": {
                 "revision": 2,
-                "state": {"mana": 70, "cooldowns": ["1:0", "2:0"], "tags": ["server", "2:0", "1:0"], "effects": []},
+                "state": {RESOURCE: 70, "cooldowns": ["1:0", "2:0"], "tags": ["server", "2:0", "1:0"], "effects": []},
                 "outcomes": [],
                 "included": [2]
             },
             "expect": {
                 "state": {
-                    "mana": 70,
+                    RESOURCE: 70,
                     "cooldowns": ["1:0", "2:0"],
                     "tags": ["server", "2:0", "1:0"],
                     "effects": []
@@ -63,13 +64,13 @@ fn the_state_keeps_the_order_of_the_update_across_activations_and_effects() {
 }
 
 #[test]
-fn the_state_restarts_an_activation_that_mana_now_lower_paid_for() {
+fn the_state_restarts_an_activation_that_fuel_now_lower_paid_for() {
     let steps = json!([
         {
             "op": "update",
             "args": {
                 "revision": 1,
-                "state": {"mana": 100, "cooldowns": [], "tags": [], "effects": []},
+                "state": {RESOURCE: 100, "cooldowns": [], "tags": [], "effects": []},
                 "outcomes": []
             }
         },
@@ -78,17 +79,17 @@ fn the_state_restarts_an_activation_that_mana_now_lower_paid_for() {
             "op": "update",
             "args": {
                 "revision": 2,
-                "state": {"mana": 50, "cooldowns": ["1:0"], "tags": ["1:0"], "effects": []},
+                "state": {RESOURCE: 50, "cooldowns": ["1:0"], "tags": ["1:0"], "effects": []},
                 "outcomes": [],
                 "included": [1]
             },
             "expect": {
-                "state": {"mana": 50, "cooldowns": ["1:0"], "tags": ["1:0"], "effects": []},
+                "state": {RESOURCE: 50, "cooldowns": ["1:0"], "tags": ["1:0"], "effects": []},
                 "journal": []
             }
         }
     ]);
-    assert_eq!(run(json!({"mana": 10}), steps), [""; 0]);
+    assert_eq!(run(json!({RESOURCE: 10}), steps), [""; 0]);
 }
 
 #[test]

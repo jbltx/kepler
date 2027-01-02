@@ -6,7 +6,7 @@
 //! asynchronous validation, owns the tag `Owned.V<v>`, and waits for ever once it commits, so it
 //! runs until it is cancelled or ungranted.
 //!
-//! The requirements of `change` are effects: one sets Mana, one grants the tag that blocks every
+//! The requirements of `change` are effects: one sets Fuel, one grants the tag that blocks every
 //! ability, one grants the tag that makes every cooldown fail and with it the commit, and one grants
 //! all abilities. `granted: false` removes that one, which takes the grants back together.
 
@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::adapter::{Failure, arg, error, unsupported, whole};
+use crate::corpus::RESOURCE;
 
 const BLOCKED: &str = "State.Blocked";
 const COMMIT_FAILS: &str = "State.CommitFails";
@@ -51,8 +52,8 @@ pub struct Authority {
     names: Vec<String>,
     variants: Vec<Variant>,
     default_timeout: f64,
-    /// The effect that sets Mana to each value of a `change`.
-    mana: Vec<(f64, EffectId)>,
+    /// The effect that sets Fuel to each value of a `change`.
+    fuel: Vec<(f64, EffectId)>,
     /// The instances that hold a requirement, by effect name.
     held: BTreeMap<&'static str, Handle>,
     /// The grant of each variant, the last one it had.
@@ -71,7 +72,7 @@ impl Authority {
     pub fn new(fixture: &Value) -> Result<Self, Failure> {
         let initial = &fixture["initial"];
         let setting = |name: &str| arg(initial, name);
-        let mana = setting("mana").and_then(Value::as_f64).unwrap_or(100.0);
+        let fuel = setting(RESOURCE).and_then(Value::as_f64).unwrap_or(100.0);
         let default_timeout = setting("default_timeout").and_then(Value::as_f64);
         let default_timeout = default_timeout.unwrap_or(validation::DEFAULT_TIMEOUT_MS);
         let max = setting("max_requests").and_then(whole).unwrap_or(64);
@@ -92,7 +93,7 @@ impl Authority {
                     }
                 }
                 Some("change") => {
-                    if let Some(value) = arg(args, "mana").and_then(Value::as_f64)
+                    if let Some(value) = arg(args, RESOURCE).and_then(Value::as_f64)
                         && !values.contains(&value)
                     {
                         values.push(value);
@@ -101,22 +102,22 @@ impl Authority {
                 _ => {}
             }
         }
-        let content = content(&names, &variants, &values, mana)?;
+        let content = content(&names, &variants, &values, fuel)?;
         let mut world = World::new();
         kepler_ugas::install(&mut world, Arc::new(content));
         let gc = world.spawn();
         let added = kepler_ugas::add_controller(&mut world, gc, ControllerId::of("Owner"), 1);
         added.expect("the content has the controller");
         assert!(validation::connect(&mut world, gc, max));
-        let mana = values.iter().enumerate();
-        let mana = mana.map(|(n, v)| (*v, EffectId::of(&format!("Mana{n}"))));
+        let fuel = values.iter().enumerate();
+        let fuel = fuel.map(|(n, v)| (*v, EffectId::of(&format!("Fuel{n}"))));
         let mut authority = Self {
             world,
             gc,
             names,
             variants,
             default_timeout,
-            mana: mana.collect(),
+            fuel: fuel.collect(),
             held: BTreeMap::new(),
             grants: vec![],
             ids: vec![],
@@ -211,14 +212,14 @@ impl Authority {
 
     fn change(&mut self, args: &Value) -> Result<(), Failure> {
         for key in args.as_object().into_iter().flat_map(Map::keys) {
-            let known = ["mana", "blocked", "granted", "commit_fails"];
+            let known = [RESOURCE, "blocked", "granted", "commit_fails"];
             if !known.contains(&key.as_str()) {
                 return Err(unsupported(format!("the requirement `{key}`")));
             }
         }
-        if let Some(value) = arg(args, "mana").and_then(Value::as_f64) {
-            let set = self.mana.iter().find(|(v, _)| *v == value);
-            let set = set.expect("every Mana has an effect").1;
+        if let Some(value) = arg(args, RESOURCE).and_then(Value::as_f64) {
+            let set = self.fuel.iter().find(|(v, _)| *v == value);
+            let set = set.expect("every Fuel has an effect").1;
             let applied = kepler_ugas::apply(&mut self.world, self.gc, EffectSpec::new(set));
             applied.map_err(|e| unsupported(format!("{e:?}")))?;
         }
@@ -322,7 +323,7 @@ impl Authority {
             .map(|(name, _)| *name)
             .collect();
         json!({
-            "mana": gc.current(AttributeId::of("Mana")),
+            RESOURCE: gc.current(AttributeId::of("Fuel")),
             "now": self.now,
             "commits": self.commits,
             "pending": pending,
@@ -355,11 +356,11 @@ fn variant(args: &Value, default_timeout: f64) -> Result<Variant, Failure> {
 fn content(
     names: &[String],
     variants: &[Variant],
-    mana: &[f64],
+    fuel: &[f64],
     initial: f64,
 ) -> Result<Content, Failure> {
-    let to_mana = |operation, magnitude| Modifier {
-        attribute: AttributeId::of("Mana"),
+    let to_fuel = |operation, magnitude| Modifier {
+        attribute: AttributeId::of("Fuel"),
         operation,
         magnitude: Magnitude::Value(magnitude),
         channel: None,
@@ -371,10 +372,10 @@ fn content(
         ..EffectDef::default()
     };
     let mut effects = vec![infinite("Block", BLOCKED), infinite("Fail", COMMIT_FAILS)];
-    for (n, value) in mana.iter().enumerate() {
+    for (n, value) in fuel.iter().enumerate() {
         effects.push(EffectDef {
-            name: format!("Mana{n}"),
-            modifiers: vec![to_mana(Operation::Override, *value)],
+            name: format!("Fuel{n}"),
+            modifiers: vec![to_fuel(Operation::Override, *value)],
             ..EffectDef::default()
         });
     }
@@ -389,7 +390,7 @@ fn content(
     for (v, variant) in variants.iter().enumerate() {
         effects.push(EffectDef {
             name: format!("Cost{v}"),
-            modifiers: vec![to_mana(Operation::Add, -variant.cost)],
+            modifiers: vec![to_fuel(Operation::Add, -variant.cost)],
             ..EffectDef::default()
         });
         let n = names
@@ -424,7 +425,7 @@ fn content(
         attribute_sets: vec![AttributeSet {
             name: "Pool".into(),
             attributes: vec![AttributeDef {
-                name: "Mana".into(),
+                name: "Fuel".into(),
                 base: initial,
                 min: None,
                 max: None,

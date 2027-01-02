@@ -7,30 +7,28 @@ use kepler_input::{
     Refusal, Router, Side, Slot, Store, System, TuneRefusal,
 };
 
-const GENRE: &str = "../../../gates/ugas/genres/shooter/entities";
+/// A file of the vendored UGAS genre pack whose controls these tests read. Its folder is named
+/// by the standard.
+macro_rules! pack {
+    ($file:literal) => {
+        include_str!(concat!(
+            "../../../../gates/ugas/genres/shooter/entities/",
+            $file
+        ))
+    };
+}
+
+/// The name that reports give each text.
+const SOURCE: &str = "controls.yaml";
 const ONFOOT: [(Kind, &str); 5] = [
-    (
-        Kind::InputActionSet,
-        include_str!("../../../../gates/ugas/genres/shooter/entities/input_action_set_onfoot.yaml"),
-    ),
-    (
-        Kind::InputAction,
-        include_str!("../../../../gates/ugas/genres/shooter/entities/input_actions.yaml"),
-    ),
+    (Kind::InputActionSet, pack!("input_action_set_onfoot.yaml")),
+    (Kind::InputAction, pack!("input_actions.yaml")),
+    (Kind::InputMapping, pack!("input_mapping_onfoot_pc.yaml")),
     (
         Kind::InputMapping,
-        include_str!("../../../../gates/ugas/genres/shooter/entities/input_mapping_onfoot_pc.yaml"),
+        pack!("input_mapping_onfoot_gamepad.yaml"),
     ),
-    (
-        Kind::InputMapping,
-        include_str!(
-            "../../../../gates/ugas/genres/shooter/entities/input_mapping_onfoot_gamepad.yaml"
-        ),
-    ),
-    (
-        Kind::InputModifier,
-        include_str!("../../../../gates/ugas/genres/shooter/entities/input_modifiers.yaml"),
-    ),
+    (Kind::InputModifier, pack!("input_modifiers.yaml")),
 ];
 
 /// A menu over the game, a dialogue that only takes Space, and a chord.
@@ -106,7 +104,7 @@ params: { calculatorClass: Unused }
 fn documents(texts: &[(Kind, &str)]) -> Vec<Document> {
     let mut documents = vec![];
     for (kind, text) in texts {
-        let report = check_as(*kind, GENRE, text, Format::Yaml);
+        let report = check_as(*kind, SOURCE, text, Format::Yaml);
         assert!(report.is_valid(), "{:?}", report.problems);
         documents.extend(report.documents);
     }

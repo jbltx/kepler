@@ -1,0 +1,12 @@
+# Example: Energy Cost Effect
+# Demonstrates an ability cost as an instant effect (§8.5): the Bolt's Cost
+
+$schema: https://ugas.jbltx.com/%%UGAS_VERSION%%/schemas/gameplay_effect.json
+name: EnergyCostEffect_25
+durationPolicy: Instant
+modifiers:
+  - attribute: Energy
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -25.0  # Negative to subtract

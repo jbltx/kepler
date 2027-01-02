@@ -15,3 +15,9 @@ crates/author/hub/tests/playtest.rs sleep a_crash_and_an_endless_game_stop_only_
 crates/author/hub/tests/playtest.rs sleep one_agent_can_not_fill_the_line # Gives six calls time to reach the hub.
 crates/author/hub/tests/playtest.rs sleep a_submit_takes_the_result_of_an_equal_playtest_that_ends_first # Looks at a counter again and again, for up to a minute.
 xtask/src/machine.rs sleep a_slot_is_free_again_when_its_gate_ends # Another test's program can hold a copy of the lock for a moment, and nothing tells when it's gone.
+crates/present/input/tests/remap.rs genre shooter # The folder of a genre pack of the vendored UGAS standard in `gates/ugas`, which may not change. The test reads its controls.
+crates/present/input/tests/settings.rs genre shooter # The folder of a genre pack of the vendored UGAS standard in `gates/ugas`, which may not change. The test reads its controls.
+crates/sim/ugas/tests/core/corpus.rs genre shooter # The id of a scenario of the vendored UGAS conformance corpus, G13, whose file name may not change.
+crates/sim/ugas/tests/core/corpus.rs genre shooter # The id of a scenario of the vendored UGAS conformance corpus, G14, whose file name may not change.
+crates/sim/ugas/tests/behavior/corpus.rs genre mana # The key of the vendored UGAS behavior corpus for the attribute that pays costs, in 90 of its fixtures, which may not change.
+crates/sim/ugas/tests/behavior/corpus.rs genre mana # The key of the same corpus for what a periodic effect adds to it, `tick_mana`, in 13 fixtures.

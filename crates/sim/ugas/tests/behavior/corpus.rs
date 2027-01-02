@@ -10,6 +10,12 @@ macro_rules! corpus {
     };
 }
 
+/// The key of the corpus for the one attribute that costs are paid from, in the settings and the
+/// states of its fixtures. It is the standard's word, as its JSON spells it.
+pub const RESOURCE: &str = "mana";
+/// The key of a fixture's setting for what the periodic effect adds to [`RESOURCE`].
+pub const TICK_RESOURCE: &str = "tick_mana";
+
 pub const MANIFEST: &str =
     include_str!("../../../../../gates/ugas/conformance/behavior/scenarios.txt");
 

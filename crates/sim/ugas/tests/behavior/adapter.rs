@@ -1,6 +1,6 @@
 //! An owning client of model `prediction`, over `kepler_ugas::prediction`.
 //!
-//! A node of the model is an ability of its own: its cost is an instant effect on Mana, its cooldown
+//! A node of the model is an ability of its own: its cost is an instant effect on Fuel, its cooldown
 //! grants `Cooldown.L<n>`, and it owns `Owned.L<n>` while it runs, which is until it is cancelled,
 //! where `L<n>` stands for the node's `Base:Sub` label. A server effect of an update is an effect that
 //! grants `Server.L<n>`. The State of an update comes from a world of the same content, where the
@@ -23,7 +23,7 @@
 //! client shows that as an overlay. With `authority_only` it applies `Decree`, which only the
 //! authority applies.
 //!
-//! The periodic effect of `period_ms` is `Tick`, an infinite effect that adds `tick_mana` to Mana at
+//! The periodic effect of `period_ms` is `Tick`, an infinite effect that adds [`TICK_RESOURCE`] to Fuel at
 //! each execution. The client has it from time 0. A frame ends with what is due at its end done, so
 //! a tick at the end of a frame is in the observation after it. With `tick_draws`, its calculation
 //! draws that many raw words from the instance's stream at each execution. The adapter starts that
@@ -49,6 +49,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::compare::same;
+use crate::corpus::{RESOURCE, TICK_RESOURCE};
 
 /// Why a step failed: an error of the model, or something this runtime can't do yet.
 #[derive(Debug, PartialEq, Eq)]
@@ -139,8 +140,8 @@ struct Names {
     labels: Vec<String>,
     /// The ability of each node payload.
     abilities: Vec<(String, AbilityId)>,
-    /// The effect that sets Mana to each value of an update.
-    mana: Vec<(f64, EffectId)>,
+    /// The effect that sets Fuel to each value of an update.
+    fuel: Vec<(f64, EffectId)>,
     /// The period of `Tick`, in milliseconds, if the fixture has one.
     period: Option<f64>,
     /// Whether `Tick` draws, and so has a stream.
@@ -150,18 +151,18 @@ struct Names {
 /// The periodic effect.
 const TICK: &str = "Tick";
 
-/// The effect that sets Mana's base to more than any cost, so that the authority's activations
+/// The effect that sets Fuel's base to more than any cost, so that the authority's activations
 /// restart without a check of what they paid long ago.
 const CREDIT: &str = "Credit";
 
 /// How long a node's activation waits, in seconds: longer than any fixture.
 const RUNS: f64 = 1e9;
 
-/// The periodic effect of a fixture: its period and what it adds to Mana, if it has one.
+/// The periodic effect of a fixture: its period and what it adds to Fuel, if it has one.
 #[derive(Clone, Copy)]
 struct Ticking {
     millis: f64,
-    mana: f64,
+    fuel: f64,
     /// The raw words that each execution draws.
     draws: u64,
 }
@@ -267,10 +268,10 @@ impl Names {
         self.labels.iter().position(|l| l == label)
     }
 
-    fn new(fixture: &Value, initial_mana: f64, ticking: Option<Ticking>) -> Result<Self, Failure> {
+    fn new(fixture: &Value, initial_fuel: f64, ticking: Option<Ticking>) -> Result<Self, Failure> {
         let mut labels: Vec<String> = vec![];
         let mut keys: Vec<Ability> = vec![];
-        let mut mana: Vec<f64> = vec![];
+        let mut fuel: Vec<f64> = vec![];
         let add = |labels: &mut Vec<String>, label: &str| {
             if !labels.iter().any(|l| l == label) {
                 labels.push(label.to_owned());
@@ -314,10 +315,10 @@ impl Names {
                             add(&mut labels, name);
                         }
                     }
-                    if let Some(value) = state["mana"].as_f64()
-                        && !mana.contains(&value)
+                    if let Some(value) = state[RESOURCE].as_f64()
+                        && !fuel.contains(&value)
                     {
-                        mana.push(value);
+                        fuel.push(value);
                     }
                 }
                 _ => {}
@@ -334,16 +335,16 @@ impl Names {
                 });
             }
         }
-        let to_mana = |operation, magnitude| Modifier {
-            attribute: AttributeId::of("Mana"),
+        let to_fuel = |operation, magnitude| Modifier {
+            attribute: AttributeId::of("Fuel"),
             operation,
             magnitude: Magnitude::Value(magnitude),
             channel: None,
         };
-        for (n, value) in mana.iter().enumerate() {
+        for (n, value) in fuel.iter().enumerate() {
             effects.push(EffectDef {
-                name: format!("Mana{n}"),
-                modifiers: vec![to_mana(Operation::Override, *value)],
+                name: format!("Fuel{n}"),
+                modifiers: vec![to_fuel(Operation::Override, *value)],
                 ..EffectDef::default()
             });
         }
@@ -355,7 +356,7 @@ impl Names {
                     seconds: ticking.millis / 1000.0,
                     execute_on_application: false,
                 }),
-                modifiers: vec![to_mana(Operation::Add, ticking.mana)],
+                modifiers: vec![to_fuel(Operation::Add, ticking.fuel)],
                 calculations: if ticking.draws == 0 {
                     vec![]
                 } else {
@@ -366,7 +367,7 @@ impl Names {
         }
         effects.push(EffectDef {
             name: CREDIT.into(),
-            modifiers: vec![to_mana(Operation::Override, f64::MAX)],
+            modifiers: vec![to_fuel(Operation::Override, f64::MAX)],
             ..EffectDef::default()
         });
         effects.push(EffectDef {
@@ -390,7 +391,7 @@ impl Names {
             let own = labels.iter().position(|l| l == label).unwrap_or_default();
             effects.push(EffectDef {
                 name: format!("Cost{n}"),
-                modifiers: vec![to_mana(Operation::Add, -cost)],
+                modifiers: vec![to_fuel(Operation::Add, -cost)],
                 ..EffectDef::default()
             });
             let mut blocked_tags = vec![];
@@ -429,8 +430,8 @@ impl Names {
             attribute_sets: vec![AttributeSet {
                 name: "Pool".into(),
                 attributes: vec![AttributeDef {
-                    name: "Mana".into(),
-                    base: initial_mana,
+                    name: "Fuel".into(),
+                    base: initial_fuel,
                     min: None,
                     max: None,
                 }],
@@ -445,16 +446,16 @@ impl Names {
             ..Definitions::default()
         };
         let content = Content::new(definitions).map_err(|e| unsupported(format!("{e:?}")))?;
-        let mana = mana
+        let fuel = fuel
             .iter()
             .enumerate()
-            .map(|(n, v)| (*v, EffectId::of(&format!("Mana{n}"))))
+            .map(|(n, v)| (*v, EffectId::of(&format!("Fuel{n}"))))
             .collect();
         Ok(Self {
             content: Arc::new(content),
             labels,
             abilities: named,
-            mana,
+            fuel,
             period: ticking.map(|t| t.millis),
             tick_draws: ticking.is_some_and(|t| t.draws != 0),
         })
@@ -574,11 +575,13 @@ impl Client {
         let period = setting("period_ms").and_then(Value::as_f64).unwrap_or(0.0);
         let ticking = (period != 0.0).then(|| Ticking {
             millis: period,
-            mana: setting("tick_mana").and_then(Value::as_f64).unwrap_or(0.0),
+            fuel: setting(TICK_RESOURCE)
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
             draws: tick_draws,
         });
-        let mana = setting("mana").and_then(Value::as_f64).unwrap_or(100.0);
-        let names = Names::new(fixture, mana, ticking)?;
+        let fuel = setting(RESOURCE).and_then(Value::as_f64).unwrap_or(100.0);
+        let names = Names::new(fixture, fuel, ticking)?;
         let (mut world, gc, other) = names.world();
         if ticking.is_some() {
             let tick = EffectSpec::new(EffectId::of(TICK));
@@ -850,8 +853,8 @@ impl Client {
         settle(&mut world)?;
         // A tag of a node that this epoch sent is its activation, which the authority still runs:
         // first, as no cooldown of the State may block it, and without what it paid or its cooldown.
-        // It paid long ago: Mana it has now needn't cover the cost again. The update sets Mana after.
-        if state["mana"].is_number() {
+        // It paid long ago: Fuel it has now needn't cover the cost again. The update sets Fuel after.
+        if state[RESOURCE].is_number() {
             let credit = kepler_ugas::apply(&mut world, gc, EffectSpec::new(EffectId::of(CREDIT)));
             credit.map_err(|e| unsupported(format!("{e:?}")))?;
         }
@@ -883,9 +886,9 @@ impl Client {
                 .map(|_| ())
                 .map_err(|e| unsupported(format!("{e:?}")))
         };
-        if let Some(mana) = state["mana"].as_f64() {
-            let set = self.names.mana.iter().find(|(v, _)| *v == mana);
-            apply(set.expect("every Mana has an effect").1)?;
+        if let Some(fuel) = state[RESOURCE].as_f64() {
+            let set = self.names.fuel.iter().find(|(v, _)| *v == fuel);
+            apply(set.expect("every Fuel has an effect").1)?;
         }
         let tags = Value::Array(tags);
         for (list, field, kind) in [
@@ -1083,8 +1086,8 @@ impl Client {
         tags.sort_by_key(|tag| self.listed.iter().position(|l| l == tag));
         tags.extend(speculative);
         let mut state = Map::new();
-        let mana = view.current(AttributeId::of("Mana"));
-        state.insert("mana".into(), json!(mana));
+        let fuel = view.current(AttributeId::of("Fuel"));
+        state.insert(RESOURCE.into(), json!(fuel));
         for field in ["cooldowns", "tags", "effects"] {
             let list = lists.remove(field).unwrap_or_default();
             state.insert(field.into(), json!(list));

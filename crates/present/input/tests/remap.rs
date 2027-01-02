@@ -3,11 +3,19 @@
 use kepler_content::{Format, Kind, check_as};
 use kepler_input::{Conflict, Device, DeviceInput, Mapper, Mapping, Mode, Refusal, Slot};
 
-const ONFOOT_PC: &str =
-    include_str!("../../../../gates/ugas/genres/shooter/entities/input_mapping_onfoot_pc.yaml");
-const ONFOOT_PAD: &str = include_str!(
-    "../../../../gates/ugas/genres/shooter/entities/input_mapping_onfoot_gamepad.yaml"
-);
+/// A file of the vendored UGAS genre pack whose controls these tests read. Its folder is named
+/// by the standard.
+macro_rules! pack {
+    ($file:literal) => {
+        include_str!(concat!(
+            "../../../../gates/ugas/genres/shooter/entities/",
+            $file
+        ))
+    };
+}
+
+const ONFOOT_PC: &str = pack!("input_mapping_onfoot_pc.yaml");
+const ONFOOT_PAD: &str = pack!("input_mapping_onfoot_gamepad.yaml");
 const STRATEGY_PC: &str =
     include_str!("../../../../gates/ugas/genres/strategy/entities/input_mapping_command_pc.yaml");
 
