@@ -794,7 +794,8 @@ mod systems {
         tick.attribute(new, "Speed")
     });
 
-    /// Moves the ball up and turns it, sends the box the other way, and writes what it reads back.
+    /// Moves the ball up and turns it, sends the box the other way and spins it, and writes what it
+    /// reads back.
     pub struct Move;
     impl System for Move {
         const READS: &'static [Access] = &[];
@@ -810,6 +811,7 @@ mod systems {
             };
             tick.set_pose(ball, up);
             tick.set_velocity(pushed, [0.0, 0.0, -2.0]);
+            tick.set_angular_velocity(pushed, [0.0, 3.0, 0.0]);
             let pose = tick.pose(ball);
             let mut look = pose.position.to_vec();
             look.extend(pose.rotation);
@@ -1461,6 +1463,8 @@ fn a_system_moves_bodies() {
     let ball = physics.transform(bodies[0]).unwrap().position;
     assert_eq!(ball.y, 10.0);
     assert_eq!(physics.velocity(bodies[1]).unwrap().z, -2.0);
+    let spin = physics.angular_velocity(bodies[1]).unwrap();
+    assert_eq!([spin.x, spin.y, spin.z], [0.0, 3.0, 0.0]);
     assert_eq!(physics.is_asleep(bodies[1]), Some(false));
 }
 

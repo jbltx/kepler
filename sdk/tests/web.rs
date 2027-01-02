@@ -373,6 +373,7 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     let sets = [
         3.0, 1.5, -2.0, 0.25, 0.0, 0.6, 0.0, 0.8, // pose of 3
         4.0, -1.0, 0.0, 9.5, // velocity of 4
+        4.0, 0.5, -3.0, 0.0, // spin of 4
     ];
     let line = format!("SystemAsks: Ok(()), answers: {answers:?}, sets: {sets:?}");
     assert!(native.lines().any(|l| l == line), "{native}");

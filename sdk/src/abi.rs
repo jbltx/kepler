@@ -132,6 +132,9 @@ numbered! {
         SetTransform,
         /// Sets how fast the dynamic body of `entity` moves: `[x, y, z]`, per second. No answer.
         SetVelocity,
+        /// Sets how fast the dynamic body of `entity` spins: `[x, y, z]`, radians per second about
+        /// each axis. No answer.
+        SetAngularVelocity,
     }
 }
 

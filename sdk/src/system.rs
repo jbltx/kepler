@@ -283,6 +283,13 @@ impl Tick<'_> {
         self.host.ask(Ask::SetVelocity, entity, 0, &velocity);
     }
 
+    /// Sets how fast the body of an entity spins, in radians per second about each axis, up to 47.
+    /// Its linear velocity stays: `[0.0; 3]` with [`Tick::set_velocity`] makes it start still.
+    /// Only a dynamic body spins.
+    pub fn set_angular_velocity(&mut self, entity: Entity, spin: [f64; 3]) {
+        self.host.ask(Ask::SetAngularVelocity, entity, 0, &spin);
+    }
+
     /// Whether a ray from the centre of the body of `from` meets the body of `to` before any other.
     #[must_use]
     pub fn sees(&self, from: Entity, to: Entity) -> bool {

@@ -32,6 +32,10 @@ pub const FASTEST: f32 = 10_000.0;
 /// The speed of a body, in metres per second: Jolt's own limit. Jolt slows a faster body to it,
 /// so [`Physics::set_velocity`](crate::Physics::set_velocity) refuses one.
 pub const FASTEST_BODY: f32 = 500.0;
+/// The spin of a body, in radians per second: just under Jolt's own limit of a quarter turn per
+/// step, 47.12. Jolt slows a faster body to it, so
+/// [`Physics::set_angular_velocity`](crate::Physics::set_angular_velocity) refuses one.
+pub const FASTEST_SPIN: f32 = 47.0;
 /// Gravity up or down, in metres per second squared.
 pub const STRONGEST_GRAVITY: f32 = 1000.0;
 /// Friction and restitution, from zero.

@@ -10,7 +10,8 @@
 //! See `docs/decisions/0001-physics.md`.
 //!
 //! [`Physics::cast_ray`], [`Physics::cast_shape`] and [`Physics::overlap`] ask what is where.
-//! [`Physics::set_transform`] and [`Physics::set_velocity`] move a body from outside.
+//! [`Physics::set_transform`], [`Physics::set_velocity`] and [`Physics::set_angular_velocity`] move
+//! a body from outside.
 
 mod desc;
 mod jolt;

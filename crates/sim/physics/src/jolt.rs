@@ -3,7 +3,7 @@ mod state;
 
 pub use query::{Hit, QueryError};
 
-use crate::limits::{self, FASTEST, FASTEST_BODY, LARGEST, LARGEST_IMPULSE};
+use crate::limits::{self, FASTEST, FASTEST_BODY, FASTEST_SPIN, LARGEST, LARGEST_IMPULSE};
 use crate::{Body, Ground, Joint, JointId, Motion, Shape, TICK};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part};
@@ -130,6 +130,16 @@ fn lock_systems() -> MutexGuard<'static, ()> {
 
 fn is_finite(value: &impl Serialize) -> bool {
     Writer::checking().value(value) != Err(CodecError::NonFinite)
+}
+
+/// What [`Physics::write_body`] puts in a body.
+enum Write {
+    /// A pose, with how to wake.
+    Pose(Transform, JPH_Activation),
+    /// A linear velocity, which wakes.
+    Linear(Vec3),
+    /// An angular velocity, which wakes.
+    Angular(Vec3),
 }
 
 /// The rigid body world. One entity has at most one body or character.
@@ -652,6 +662,13 @@ impl Physics {
         }))
     }
 
+    /// Angular velocity of a body in radians per second, about each axis. A character has none.
+    #[must_use]
+    pub fn angular_velocity(&self, entity: Entity) -> Option<Vec3> {
+        let id = self.structure.bodies.get(&entity)?.0;
+        Some(self.motion(id).3)
+    }
+
     /// Moves a body there at once, and keeps its velocity. A dynamic body wakes, and so does what
     /// rested against it where it was or touches it where it is. Joints pull it back on the next
     /// step.
@@ -677,7 +694,7 @@ impl Physics {
         };
         self.touched = true;
         let was = self.bounds(id);
-        self.write_body(id, Some((at, wake)), None);
+        self.write_body(id, Write::Pose(at, wake));
         self.wake_near(&was);
         // Jolt finds no contact between a static body and a sleeping one, so what it now overlaps
         // would stay inside it.
@@ -703,27 +720,56 @@ impl Physics {
             return Err(SetError::Invalid("a body is too fast"));
         }
         self.touched = true;
-        self.write_body(id, None, Some(linear));
+        self.write_body(id, Write::Linear(linear));
+        Ok(())
+    }
+
+    /// Sets the angular velocity of a dynamic body, in radians per second about each axis, and
+    /// wakes it. Its linear velocity stays.
+    ///
+    /// # Errors
+    /// If the entity has no body, the body is static, a number is NaN or infinite, or the spin is
+    /// beyond [`limits::FASTEST_SPIN`], which Jolt would cut. Then nothing changes.
+    pub fn set_angular_velocity(&mut self, entity: Entity, angular: Vec3) -> Result<(), SetError> {
+        let &(id, ref body) = self.structure.bodies.get(&entity).ok_or(SetError::NoBody)?;
+        if body.motion != Motion::Dynamic {
+            return Err(SetError::Invalid("a static body doesn't move"));
+        }
+        if !is_finite(&angular) {
+            return Err(SetError::NonFinite);
+        }
+        if angular.length_squared() > FASTEST_SPIN * FASTEST_SPIN {
+            return Err(SetError::Invalid("a body spins too fast"));
+        }
+        self.touched = true;
+        self.write_body(id, Write::Angular(angular));
         Ok(())
     }
 
     /// Puts a pose, with how to wake, or a velocity, which wakes, in the live body `id`.
-    fn write_body(&self, id: u32, pose: Option<(Transform, JPH_Activation)>, linear: Option<Vec3>) {
+    fn write_body(&self, id: u32, write: Write) {
         // SAFETY: the callers pass the id of a live body, and the pointers are to locals.
         unsafe {
-            if let Some((at, wake)) = pose {
-                let (position, rotation) = (vec(at.position), quat(at.rotation));
-                JPH_BodyInterface_SetPositionAndRotation(
-                    self.bodies,
-                    id,
-                    &position,
-                    &rotation,
-                    wake,
-                );
-            }
-            if let Some(linear) = linear {
-                JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &vec(linear));
-                JPH_BodyInterface_ActivateBody(self.bodies, id);
+            match write {
+                Write::Pose(at, wake) => {
+                    let (position, rotation) = (vec(at.position), quat(at.rotation));
+                    JPH_BodyInterface_SetPositionAndRotation(
+                        self.bodies,
+                        id,
+                        &position,
+                        &rotation,
+                        wake,
+                    );
+                }
+                Write::Linear(linear) => {
+                    JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &vec(linear));
+                    JPH_BodyInterface_ActivateBody(self.bodies, id);
+                }
+                Write::Angular(angular) => {
+                    let mut spin = vec(angular);
+                    JPH_BodyInterface_SetAngularVelocity(self.bodies, id, &raw mut spin);
+                    JPH_BodyInterface_ActivateBody(self.bodies, id);
+                }
             }
         }
     }
@@ -1455,6 +1501,10 @@ mod tests {
         assert!(p.take_touched(), "a new pose");
         p.set_velocity(e, Vec3::X).unwrap();
         assert!(p.take_touched(), "a new velocity");
+        p.set_angular_velocity(e, Vec3::X).unwrap();
+        assert!(p.take_touched(), "a new spin");
+        assert!(p.set_angular_velocity(e, Vec3::X * f32::NAN).is_err());
+        assert!(!p.take_touched(), "a refused spin");
         assert!(p.set_velocity(e, Vec3::X * f32::NAN).is_err());
         assert!(!p.take_touched(), "a refused one");
     }

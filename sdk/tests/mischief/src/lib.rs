@@ -536,6 +536,7 @@ impl kepler_sdk::System for SystemAsks {
         };
         tick.set_pose(3, pose);
         tick.set_velocity(4, [-1.0, 0.0, 9.5]);
+        tick.set_angular_velocity(4, [0.5, -3.0, 0.0]);
     }
 }
 

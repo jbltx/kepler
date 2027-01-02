@@ -159,6 +159,10 @@ pub(crate) fn answer(
             count(n, 3)?;
             set(entity, physics.set_velocity(entity, vector(n)))
         }
+        Ask::SetAngularVelocity => {
+            count(n, 3)?;
+            set(entity, physics.set_angular_velocity(entity, vector(n)))
+        }
     }
 }
 
@@ -267,6 +271,10 @@ mod tests {
         assert_eq!(query(wrong), "it takes 7 numbers, not 6");
         let wrong = answer(&world, Ask::SetVelocity, e[0], e[0], &[0.0; 4]);
         assert_eq!(query(wrong), "it takes 3 numbers, not 4");
+        let wrong = answer(&world, Ask::SetAngularVelocity, e[0], e[0], &[0.0; 2]);
+        assert_eq!(query(wrong), "it takes 3 numbers, not 2");
+        let still = answer(&world, Ask::SetAngularVelocity, e[0], e[0], &[0.0; 3]);
+        assert_eq!(query(still), "a static body doesn't move");
         // Finite as f64, infinite as f32.
         let far = [1.0e300, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
         let far = answer(&world, Ask::SetTransform, e[0], e[0], &far);

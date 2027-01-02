@@ -703,6 +703,34 @@ fn a_set_velocity_is_kept_whole_or_refused() {
     assert_eq!(g.physics().velocity(ball), Some(fastest));
 }
 
+/// A body put back somewhere can start still: its spin goes, and its linear velocity stays. Then
+/// it rolls no more on the floor.
+#[test]
+fn a_set_angular_velocity_stops_a_spin_and_keeps_the_rest() {
+    let mut g = Game::new();
+    let ball = g.ball(0.0, 0.5);
+    g.run(300);
+    assert_eq!(g.physics().is_asleep(ball), Some(true));
+    // At the limit itself, it is kept whole.
+    let spin = Vec3::new(0.0, 0.0, -47.0);
+    assert_eq!(g.physics().set_angular_velocity(ball, spin), Ok(()));
+    assert_eq!(g.physics().angular_velocity(ball), Some(spin));
+    assert_eq!(g.physics().is_asleep(ball), Some(false));
+    g.run(30);
+    let rolled = g.physics().transform(ball).unwrap().position.x;
+    assert!(
+        rolled > 0.5,
+        "the spin rolls it along the floor to {rolled}"
+    );
+    let linear = Vec3::new(0.0, 2.0, 0.0);
+    g.physics().set_velocity(ball, linear).unwrap();
+    assert_eq!(g.physics().set_angular_velocity(ball, Vec3::ZERO), Ok(()));
+    assert_eq!(g.physics().angular_velocity(ball), Some(Vec3::ZERO));
+    assert_eq!(g.physics().velocity(ball), Some(linear));
+    let nobody = g.0.spawn();
+    assert_eq!(g.physics().angular_velocity(nobody), None);
+}
+
 #[test]
 fn what_rested_on_a_moved_body_falls() {
     let mut g = Game::new();
@@ -815,6 +843,27 @@ fn a_refused_set_changes_nothing() {
         p.set_velocity(floor, Vec3::Y),
         Err(SetError::Invalid(_))
     ));
+    assert_eq!(
+        p.set_angular_velocity(nobody, Vec3::ZERO),
+        Err(SetError::NoBody)
+    );
+    assert_eq!(
+        p.set_angular_velocity(walker, Vec3::ZERO),
+        Err(SetError::NoBody)
+    );
+    assert_eq!(p.angular_velocity(walker), None);
+    assert_eq!(
+        p.set_angular_velocity(ball, Vec3::Y * f32::NAN),
+        Err(SetError::NonFinite)
+    );
+    assert_eq!(
+        p.set_angular_velocity(ball, Vec3::new(30.0, 40.0, 0.1)),
+        Err(SetError::Invalid("a body spins too fast"))
+    );
+    assert_eq!(
+        p.set_angular_velocity(floor, Vec3::Y),
+        Err(SetError::Invalid("a static body doesn't move"))
+    );
     drop(p);
     assert_eq!(g.0.save().unwrap(), before);
     assert_eq!(

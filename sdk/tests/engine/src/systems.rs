@@ -100,7 +100,7 @@ fn space(
             hit
         }
         Ask::Sight => vec![u8::from(entity.to_bits() < other.to_bits())],
-        Ask::SetTransform | Ask::SetVelocity => {
+        Ask::SetTransform | Ask::SetVelocity | Ask::SetAngularVelocity => {
             let mut sets = world.part_mut::<Values>(SETS);
             sets.0.push(bits);
             sets.0.extend(n);
