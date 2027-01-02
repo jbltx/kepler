@@ -30,4 +30,4 @@ pub use value::{
 };
 
 /// Goes up when an older peer can't understand a newer one. Peers compare it when they connect.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;

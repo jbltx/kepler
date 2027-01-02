@@ -638,6 +638,7 @@ fn every_message_from_the_hub_survives_json() {
         title: text(),
         done_when: text(),
         state,
+        block: None,
     };
     let game = || Game {
         id: GameId("g".into()),
@@ -888,6 +889,12 @@ fn every_message_from_the_hub_survives_json() {
         },
         Reply::TaskAdded {
             task: TaskId("t".into()),
+        },
+        Reply::BlockAsked {
+            task: Task {
+                block: Some("mist".into()),
+                ..task(TaskState::Open)
+            },
         },
         Reply::Decided {
             decision: DecisionId("d".into()),
@@ -1142,6 +1149,10 @@ fn every_message_to_the_hub_survives_json() {
         Request::AddTask {
             title: text(),
             done_when: text(),
+        },
+        Request::AskBlock {
+            name: "mist".into(),
+            why: text(),
         },
         Request::UpdateTask {
             task: TaskId("t".into()),
@@ -1981,4 +1992,13 @@ fn the_parts_of_a_replay_fit_together() {
 
     let twice = r#"{ "input": { "player": 0, "values": { "K": 1, "K": 0 } } }"#;
     assert!(serde_json::from_str::<Event>(twice).is_err());
+}
+
+#[test]
+fn a_task_of_an_older_hub_asks_for_no_block() {
+    let old = r#"{"id":"t","by":"ada","title":{"untrustedText":"x"},"doneWhen":{"untrustedText":"y"},"state":"open"}"#;
+    let task: Task = serde_json::from_str(old).unwrap();
+    assert_eq!(task.block, None);
+    // And a task without a block is written as before.
+    assert_eq!(serde_json::to_string(&task).unwrap(), old);
 }

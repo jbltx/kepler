@@ -446,6 +446,10 @@ impl Hub {
                 links,
             } => self.say(id, to, thread, &text, links),
             Request::AddTask { title, done_when } => self.add_task(id, by, &title, &done_when),
+            Request::AskBlock { .. } => refuse(
+                Code::Unsupported,
+                "this hub can't take requests for blocks yet",
+            ),
             Request::UpdateTask { task, state } => self.update_task(id, by, &task, state),
             Request::Decide { title, why } => self.decide(id, by, &title, &why),
             Request::Fork {} => self.fork(id),

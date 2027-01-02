@@ -107,6 +107,7 @@ impl Hub {
             title: untrusted(title),
             done_when: untrusted(done_when),
             state: TaskState::Open,
+            block: None,
         };
         let reply = Reply::TaskAdded {
             task: task.id.clone(),

@@ -193,6 +193,14 @@ pub enum Request {
         title: Text,
         done_when: Text,
     },
+    /// Asks the project's owner to add a block, by its name, such as `mist`. No file changes: the
+    /// owner adds it with `kepler block add`, or refuses. The hub keeps the request as a [`Task`]
+    /// with its [`Task::block`], and the answer is [`Reply::BlockAsked`]. It refuses a game that
+    /// isn't a project.
+    AskBlock {
+        name: String,
+        why: Text,
+    },
     UpdateTask {
         task: TaskId,
         state: TaskState,
@@ -348,6 +356,7 @@ pub enum Asked {
     Release,
     Say,
     AddTask,
+    AskBlock,
     UpdateTask,
     Decide,
     Withdraw,
@@ -387,6 +396,7 @@ impl Request {
             Self::Release { .. } => Asked::Release,
             Self::Say { .. } => Asked::Say,
             Self::AddTask { .. } => Asked::AddTask,
+            Self::AskBlock { .. } => Asked::AskBlock,
             Self::UpdateTask { .. } => Asked::UpdateTask,
             Self::Decide { .. } => Asked::Decide,
             Self::Withdraw { .. } => Asked::Withdraw,
@@ -473,6 +483,11 @@ pub enum Reply {
     },
     TaskAdded {
         task: TaskId,
+    },
+    /// The request for the block: a new one, or the one that was already open. Or the last one,
+    /// done, if the project has the block.
+    BlockAsked {
+        task: Task,
     },
     Decided {
         decision: DecisionId,
@@ -888,6 +903,11 @@ pub struct Task {
     pub title: Untrusted,
     pub done_when: Untrusted,
     pub state: TaskState,
+    /// The block that a [`Request::AskBlock`] asked for. Then `title` says why, and only the hub
+    /// sets it [`TaskState::Done`], once the project has the block. A coordinator refuses it with
+    /// [`TaskState::Dropped`]. Older tasks have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
