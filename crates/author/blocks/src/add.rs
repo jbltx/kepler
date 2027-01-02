@@ -6,8 +6,9 @@ use kepler_content::{Document, Format, Kind, MAX_TEXT, Report, Value, check};
 use kepler_protocol::{Path, Place, edit::Change};
 use serde_json::json;
 
-use crate::game::{KEPT, hash};
+use crate::game::hash;
 use crate::origin::keep;
+use crate::project::{self, BLOCKS, Entry, PROJECT};
 use crate::{Block, Game, Holder, Insert, Needs, Origin, Refused, insert};
 
 /// What a game decides about a new block.
@@ -142,10 +143,19 @@ impl Plan {
 pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Result<Plan, Refused> {
     let block = &game.formed(block)?;
     let name = &block.manifest.name;
-    let kept = format!("{KEPT}/{name}/");
+    let kept = format!("{}/{name}/", game.origins());
     if game.files.keys().any(|file| file.starts_with(&kept)) {
-        return Err(Refused::one(format!("the game already has `{name}`")));
+        let how = format!("Use `kepler block update {name}`");
+        return Err(Refused::one(format!(
+            "the game already has `{name}`. {how}"
+        )));
     }
+    // A project plays the block in its own folder, with `block.toml` and all.
+    let project = game.is_project();
+    let into_folder = |file: &str| match project {
+        true => format!("{BLOCKS}/{name}/{file}"),
+        false => file.to_owned(),
+    };
     let before = game.reports();
     let mut problems = missing(&block.manifest.needs, &before);
 
@@ -154,13 +164,36 @@ pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Resul
     };
     let unknown = into.without.iter().filter(|file| !has(file));
     problems.extend(unknown.map(|file| format!("`{name}` has no file {file:?}")));
-    let own = block
-        .added()
+    let own: Vec<_> = match project {
+        true => block
+            .files
+            .iter()
+            .map(|(f, t)| (f.as_str(), t.as_str()))
+            .collect(),
+        false => block.added().collect(),
+    };
+    let own = own
+        .into_iter()
         .filter(|(file, _)| !into.without.contains(*file));
-    let own = own.map(|(file, text)| (file.to_owned(), text.to_owned()));
+    let own: Vec<_> = own.map(|(file, text)| (file, text.to_owned())).collect();
     let own_bytes = block.added_bytes();
     let own_bytes = own_bytes.filter(|(file, _)| !into.without.contains(*file));
-    let own_bytes = own_bytes.map(|(file, bytes)| (file.to_owned(), bytes.to_owned()));
+    let own_bytes: Vec<_> = own_bytes
+        .map(|(file, bytes)| (file, bytes.to_owned()))
+        .collect();
+    let mut project_toml = None;
+    if project {
+        let files = own.iter().map(|(file, _)| *file);
+        let files = files.chain(own_bytes.iter().map(|(file, _)| *file));
+        let entry = Entry::of(&block.manifest, files)?;
+        let text = project::with_block(&game.files[PROJECT], name, &entry)?;
+        project_toml = Some((PROJECT.to_owned(), Some(text)));
+    }
+    let own = own
+        .into_iter()
+        .map(|(file, text)| (into_folder(file), text));
+    let own_bytes = own_bytes.into_iter();
+    let own_bytes = own_bytes.map(|(file, bytes)| (into_folder(file), bytes));
     let (copy, copy_bytes) = keep(block, origin, &into.without, game);
     let mut names = game.names.clone();
     let mut texts = BTreeMap::new();
@@ -170,6 +203,7 @@ pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Resul
             Err(why) => problems.push(why),
         }
     }
+    texts.extend(project_toml);
     let mut bytes = BTreeMap::new();
     for (file, new) in own_bytes.chain(copy_bytes) {
         match names.add(&file) {

@@ -1720,6 +1720,7 @@ dependencies = [
  "kepler-arena-block-reach",
  "kepler-arena-block-rounds",
  "kepler-arena-block-walk",
+ "kepler-blocks",
  "kepler-cook",
  "kepler-physics",
  "kepler-player",
@@ -1858,6 +1859,7 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -4365,6 +4367,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

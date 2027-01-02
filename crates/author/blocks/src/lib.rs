@@ -27,6 +27,11 @@
 //! A [`Registry`] has such folders, and [`Block::read`] takes one. [`add`] says what a block changes
 //! in a [`Game`], and [`update`] what a newer version of it does. Only [`Game::write`] changes files.
 //!
+//! A game with a `project.toml` is a project. It plays each block in `blocks/<name>/`, all of it, and
+//! names it in `project.toml`, which [`add`] edits with its comments. The block as it came is in
+//! `blocks/.origin/<name>/`. Another game, as the hub holds it, gets the files of a block at the same
+//! path, and the block as it came in `blocks/<name>/`.
+//!
 //! **A block is foreign content.** Nothing in it runs while it is added: its systems run only in the
 //! wasm sandbox, once the cook step has built and checked them. It can't name a file outside of the
 //! folders of [`KINDS`], links are refused, and each size has a limit. It never
@@ -43,6 +48,7 @@ mod insert;
 mod manifest;
 mod merge;
 mod origin;
+mod project;
 mod registry;
 mod update;
 

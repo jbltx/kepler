@@ -79,6 +79,8 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 lexopt = "0.3"
 # Reads `block.toml`. The order of keys stays, because it goes into the documents of a game.
 toml = { version = "1.2", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }
+# Edits `project.toml` when a block comes in: its comments and its order stay.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # Graphics, only for `crates/present` and the apps. Metal on a Mac, WebGPU in a browser, Vulkan elsewhere.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "webgpu"] }
 # Checks the WGSL of post passes as a browser would, also in a browser, where wgpu leaves it out.

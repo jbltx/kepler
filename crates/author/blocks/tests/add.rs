@@ -300,7 +300,10 @@ fn it_never_replaces_a_file_of_the_game() {
             "playtests/walk.json/deep.json",
             "playtests/walk.json is already there",
         ),
-        ("blocks/acid/block.toml", "the game already has `acid`"),
+        (
+            "blocks/acid/block.toml",
+            "the game already has `acid`. Use `kepler block update acid`",
+        ),
     ] {
         let mut game = game();
         game.insert(there.into(), VITALS.replace("Vitals", "More"));
@@ -573,7 +576,10 @@ fn a_block_and_a_game_in_folders_give_the_same() {
     let why = add(&block, &after, &origin(), &walker())
         .unwrap_err()
         .to_string();
-    assert_eq!(why, "the game already has `acid`");
+    assert_eq!(
+        why,
+        "the game already has `acid`. Use `kepler block update acid`"
+    );
 }
 
 #[test]

@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::add::{Plan, check_whole, missing};
-use crate::game::{KEPT, hash};
+use crate::game::hash;
 use crate::manifest::is_binary;
 use crate::merge::merge;
-use crate::{Block, Game, Insert, Origin, Refused, Version};
+use crate::{Block, Game, Insert, Kept, Origin, Refused, Version};
 
 /// Whose file it is if both sides changed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,21 +103,120 @@ pub fn update(
         return Ok(done);
     }
 
+    let merged = if game.is_project() {
+        crate::project::merge(new, &old, game, sides)?
+    } else {
+        merge_game(new, &old, game, sides)?
+    };
+    let Merged {
+        mut texts,
+        mut bytes,
+        kept,
+        without,
+    } = merged;
+    done.kept = kept;
+    let (new_copy, new_copy_bytes) = crate::origin::keep(new, origin, &without, game);
+    let copy = format!("{}/{name}/", game.origins());
+    for file in game.files.keys().filter(|file| file.starts_with(&copy)) {
+        if !new_copy.contains_key(file) {
+            texts.insert(file.clone(), None);
+        }
+    }
+    for (file, text) in new_copy {
+        if game.files.get(&file) != Some(&text) {
+            texts.insert(file, Some(text));
+        }
+    }
+    for file in game.hashes.keys().filter(|file| file.starts_with(&copy)) {
+        if !new_copy_bytes.contains_key(file) {
+            bytes.insert(file.clone(), None);
+        }
+    }
+    for (file, new) in new_copy_bytes {
+        if game.bytes.get(&file) != Some(&new) {
+            bytes.insert(file, Some(new));
+        }
+    }
+    let mut whole = game.clone();
+    done.plan = Plan::of_files(texts, bytes, &mut whole)?;
+    let missing = missing(&new.manifest.needs, &whole.reports());
+    Refused::unless(missing, ())?;
+    check_whole(game, &whole, "with this update")?;
+    let known = &old.block.manifest.inserts;
+    let inserts = new.manifest.inserts.iter();
+    done.inserts = inserts.filter(|i| !known.contains(i)).cloned().collect();
+    Ok(done)
+}
+
+/// For a game that isn't a project: the files that the block adds are at the same path in it.
+fn merge_game(
+    new: &Block,
+    old: &Kept,
+    game: &Game,
+    sides: &BTreeMap<String, Side>,
+) -> Result<Merged, NotUpdated> {
     let before: BTreeMap<_, _> = old.block.added().collect();
     let after: BTreeMap<_, _> = new.added().collect();
     let old_bytes: BTreeMap<_, _> = old.block.added_bytes().collect();
     let new_bytes: BTreeMap<_, _> = new.added_bytes().collect();
+    let sides = Sides {
+        name: &new.manifest.name,
+        without: &old.without,
+        sides,
+    };
+    three_way(
+        &sides,
+        [&before, &after],
+        [&old_bytes, &new_bytes],
+        |file| game.files.get(file).map(String::as_str),
+        |file| game.hashes.get(file).cloned(),
+    )
+}
+
+/// Whose side each file takes, and what the game left out of the block.
+pub(crate) struct Sides<'s> {
+    pub name: &'s str,
+    pub without: &'s BTreeSet<String>,
+    pub sides: &'s BTreeMap<String, Side>,
+}
+
+/// What a three-way merge gives, by the paths of the files in the block.
+pub(crate) struct Merged {
+    /// Those of the game that change.
+    pub texts: BTreeMap<String, Option<String>>,
+    pub bytes: BTreeMap<String, Option<Vec<u8>>>,
+    /// Where the game keeps its own.
+    pub kept: Vec<String>,
+    /// What the game leaves out of the block from now on.
+    pub without: BTreeSet<String>,
+}
+
+/// Merges the old version of a block, the new one and the game's files. `mine` gives the text of
+/// the game for a path in the block, and `mine_hash` the hash of a file of bytes.
+pub(crate) fn three_way<'g>(
+    sides: &Sides<'_>,
+    [before, after]: [&BTreeMap<&str, &str>; 2],
+    [old_bytes, new_bytes]: [&BTreeMap<&str, &[u8]>; 2],
+    mine_text: impl Fn(&str) -> Option<&'g str>,
+    mine_hash: impl Fn(&str) -> Option<Option<String>>,
+) -> Result<Merged, NotUpdated> {
+    let Sides {
+        name,
+        without: old_without,
+        sides,
+    } = *sides;
+    let mut done_kept = vec![];
     let binaries: BTreeSet<_> = old_bytes.keys().chain(new_bytes.keys()).copied().collect();
     let mut files: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
     files.extend(&binaries);
     if let Some(file) = sides.keys().find(|file| !files.contains(file.as_str())) {
         return Err(Refused::one(format!("`{name}` has no file {file:?}")).into());
     }
-    if let Some(file) = sides.keys().find(|file| old.without.contains(*file)) {
+    if let Some(file) = sides.keys().find(|file| old_without.contains(*file)) {
         let why = format!("the game left out {file:?} of `{name}`, so an update doesn't touch it");
         return Err(Refused::one(why).into());
     }
-    let mut without = old.without.clone();
+    let mut without = old_without.clone();
     let mut texts = BTreeMap::new();
     let mut bytes = BTreeMap::new();
     let mut conflicts = vec![];
@@ -126,20 +225,20 @@ pub fn update(
         let (base, theirs) = (old_bytes.get(file).copied(), new_bytes.get(file).copied());
         let [base_hash, theirs_hash] = [base, theirs].map(|bytes| bytes.map(|b| Some(hash(b))));
         // `Some(None)` is a file too large to be one of a block.
-        let mine = game.hashes.get(file).cloned();
+        let mine = mine_hash(file);
         if base.is_none()
             && mine.is_some()
             && (mine == theirs_hash && side.is_none() || side == Some(&Side::Mine))
         {
             without.insert(file.into());
-            done.kept.push(file.into());
+            done_kept.push(file.into());
             continue;
         }
         if mine == theirs_hash {
             continue;
         }
-        if old.without.contains(file) {
-            done.kept.push(file.into());
+        if old_without.contains(file) {
+            done_kept.push(file.into());
             continue;
         }
         let take_theirs = match side {
@@ -160,26 +259,26 @@ pub fn update(
         if take_theirs {
             bytes.insert(file.to_owned(), theirs.map(<[u8]>::to_vec));
         } else {
-            done.kept.push(file.into());
+            done_kept.push(file.into());
         }
     }
     for file in files.into_iter().filter(|file| !is_binary(file)) {
         let (base, theirs) = (before.get(file).copied(), after.get(file).copied());
-        let mine = game.files.get(file).map(String::as_str);
+        let mine = mine_text(file);
         // The game had this file before the block did, so it stays the game's, also with the same text.
         // Otherwise the next version could change it.
         let side = sides.get(file);
         let same = mine == theirs && side.is_none();
         if base.is_none() && mine.is_some() && (same || side == Some(&Side::Mine)) {
             without.insert(file.into());
-            done.kept.push(file.into());
+            done_kept.push(file.into());
             continue;
         }
         if mine == theirs {
             continue;
         }
-        if old.without.contains(file) {
-            done.kept.push(file.into());
+        if old_without.contains(file) {
+            done_kept.push(file.into());
             continue;
         }
         let result = match (side, base, mine, theirs) {
@@ -220,7 +319,7 @@ pub fn update(
             }
         };
         if result.as_deref() != theirs {
-            done.kept.push(file.into());
+            done_kept.push(file.into());
         }
         if result.as_deref() != mine {
             texts.insert(file.to_owned(), result);
@@ -244,35 +343,10 @@ pub fn update(
     });
     Refused::unless(broken.collect(), ())?;
 
-    let (new_copy, new_copy_bytes) = crate::origin::keep(new, origin, &without, game);
-    let copy = format!("{KEPT}/{name}/");
-    for file in game.files.keys().filter(|file| file.starts_with(&copy)) {
-        if !new_copy.contains_key(file) {
-            texts.insert(file.clone(), None);
-        }
-    }
-    for (file, text) in new_copy {
-        if game.files.get(&file) != Some(&text) {
-            texts.insert(file, Some(text));
-        }
-    }
-    for file in game.hashes.keys().filter(|file| file.starts_with(&copy)) {
-        if !new_copy_bytes.contains_key(file) {
-            bytes.insert(file.clone(), None);
-        }
-    }
-    for (file, new) in new_copy_bytes {
-        if game.bytes.get(&file) != Some(&new) {
-            bytes.insert(file, Some(new));
-        }
-    }
-    let mut whole = game.clone();
-    done.plan = Plan::of_files(texts, bytes, &mut whole)?;
-    let missing = missing(&new.manifest.needs, &whole.reports());
-    Refused::unless(missing, ())?;
-    check_whole(game, &whole, "with this update")?;
-    let known = &old.block.manifest.inserts;
-    let inserts = new.manifest.inserts.iter();
-    done.inserts = inserts.filter(|i| !known.contains(i)).cloned().collect();
-    Ok(done)
+    Ok(Merged {
+        texts,
+        bytes,
+        kept: done_kept,
+        without,
+    })
 }

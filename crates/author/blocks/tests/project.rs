@@ -1,0 +1,374 @@
+//! Blocks in a project: each one in `blocks/<name>/`, with its entry in `project.toml`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kepler_blocks::{
+    Block, Conflict, Game, NotUpdated, Origin, Plan, Side, Targets, Update, add, update,
+};
+
+type Files = BTreeMap<String, String>;
+
+const PROJECT: &str = "# A cave.
+name = \"cave\"
+documents = [
+    \"entities\", # the cave itself
+]
+tick = [\"walk/Walk\"]
+
+[[blocks]]
+name = \"walk\"
+path = \"blocks/walk\"
+
+[presentation]
+sounds = \"sounds.toml\"
+
+# Who plays.
+[[roles]]
+name = \"watcher\"
+";
+const VITALS: &str = "kind: AttributeSet\nname: Vitals\nattributes:\n  - name: Health\n    \
+                      defaultBaseValue: 100\n";
+const SCENE: &str = "kind: Scene\nname: Cave\nplacements: []\n";
+const BURN: &str = "# Hot
+kind: GameplayEffect
+name: Burn
+durationPolicy: Infinite
+period:
+  period: 1
+modifiers:
+  - attribute: Health
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -5
+";
+const ACID: &str = r#"name = "acid"
+version = "1.0.0"
+about = "Ground that burns."
+license = "MIT"
+adds = ["entities/burn.yaml", "systems/heat/Cargo.toml", "systems/heat/src/lib.rs"]
+
+[needs]
+attributes = ["Health"]
+
+[[insert]]
+into = "scene"
+list = "regions"
+value = { name = "Pit", shape = "Sphere", origin = [0, 0, 9], radius = 4, appliedEffects = ["Burn"] }
+
+[[system]]
+name = "Heat"
+crate = "heat"
+"#;
+const CARGO: &str = "[package]\nname = \"heat\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\n\
+                     [dependencies]\nkepler-sdk = { workspace = true }\n";
+const LIB: &str = "//! Heat.\n";
+
+fn files(list: &[(&str, &str)]) -> Files {
+    let list = list.iter();
+    list.map(|(name, text)| ((*name).into(), (*text).into()))
+        .collect()
+}
+
+fn acid() -> Files {
+    files(&[
+        ("block.toml", ACID),
+        ("KB.md", "# Acid\n"),
+        ("entities/burn.yaml", BURN),
+        ("systems/heat/Cargo.toml", CARGO),
+        ("systems/heat/src/lib.rs", LIB),
+    ])
+}
+
+fn project() -> Files {
+    files(&[
+        ("project.toml", PROJECT),
+        ("entities/vitals.yaml", VITALS),
+        ("entities/cave.yaml", SCENE),
+    ])
+}
+
+fn origin() -> Origin {
+    Origin {
+        from: "registry".into(),
+        commit: None,
+    }
+}
+
+fn block(files: Files) -> Block {
+    Block::from_files(files).unwrap()
+}
+
+/// The texts of a project after a plan.
+fn after(mut before: Files, plan: &Plan) -> Files {
+    for (name, text) in &plan.texts {
+        match text {
+            Some(text) => drop(before.insert(name.clone(), text.clone())),
+            None => drop(before.remove(name)),
+        }
+    }
+    before
+}
+
+fn added() -> Files {
+    let plan = add(
+        &block(acid()),
+        &Game::new(project()),
+        &origin(),
+        &Targets::default(),
+    );
+    after(project(), &plan.unwrap())
+}
+
+#[test]
+fn the_block_goes_to_its_folder_and_into_project_toml() {
+    let files = added();
+    for (name, text) in acid() {
+        assert_eq!(
+            files.get(&format!("blocks/acid/{name}")),
+            Some(&text),
+            "{name}"
+        );
+        let came = files.get(&format!("blocks/.origin/acid/{name}"));
+        assert_eq!(came, Some(&text), "{name}");
+    }
+    assert!(files.contains_key("blocks/.origin/acid/origin.json"));
+    // Nothing of it in the project's own folders.
+    assert!(!files.contains_key("entities/burn.yaml"));
+    assert!(!files.contains_key("systems/heat/Cargo.toml"));
+    // Its entry goes after the other blocks, and the comments stay.
+    let expected = PROJECT
+        .replace(
+            "    \"entities\", # the cave itself\n",
+            "    \"entities\", # the cave itself\n    \"blocks/acid/entities\",\n",
+        )
+        .replace(
+            "tick = [\"walk/Walk\"]",
+            "tick = [\"walk/Walk\", \"acid/Heat\"]",
+        )
+        .replace(
+            "path = \"blocks/walk\"\n",
+            "path = \"blocks/walk\"\n\n[[blocks]]\nname = \"acid\"\npath = \"blocks/acid\"\n\
+             code = \"blocks/acid/systems/heat/Cargo.toml\"\nsystems = [\"Heat\"]\n",
+        );
+    assert_eq!(files["project.toml"], expected);
+    // The entry of the scene goes where it did before.
+    assert!(files["entities/cave.yaml"].contains("name: Pit"));
+}
+
+#[test]
+fn a_block_that_is_there_is_refused_with_what_to_do() {
+    let game = Game::new(added());
+    let why = add(&block(acid()), &game, &origin(), &Targets::default());
+    let why = why.unwrap_err().to_string();
+    assert_eq!(
+        why,
+        "the game already has `acid`. Use `kepler block update acid`"
+    );
+
+    // Also one that project.toml names, with no copy yet.
+    let mut files = project();
+    let text = PROJECT.replace("\"walk\"", "\"acid\"");
+    files.insert("project.toml".into(), text);
+    let why = add(
+        &block(acid()),
+        &Game::new(files),
+        &origin(),
+        &Targets::default(),
+    );
+    let why = why.unwrap_err().to_string();
+    assert!(
+        why.starts_with("project.toml: blocks: the project already has a block `acid`"),
+        "{why}"
+    );
+}
+
+#[test]
+fn what_the_block_needs_comes_from_any_folder_of_documents() {
+    // The attribute is in a block of the project, not in its own folder.
+    let mut files = project();
+    let vitals = files.remove("entities/vitals.yaml").unwrap();
+    files.insert("blocks/walk/entities/vitals.yaml".into(), vitals);
+    let text = PROJECT.replace(
+        "    \"entities\", # the cave itself\n",
+        "    \"entities\", # the cave itself\n    \"blocks/walk/entities\",\n",
+    );
+    files.insert("project.toml".into(), text);
+    let plan = add(
+        &block(acid()),
+        &Game::new(files.clone()),
+        &origin(),
+        &Targets::default(),
+    );
+    assert!(plan.is_ok(), "{plan:?}");
+
+    files.remove("blocks/walk/entities/vitals.yaml");
+    let why = add(
+        &block(acid()),
+        &Game::new(files),
+        &origin(),
+        &Targets::default(),
+    );
+    assert_eq!(
+        why.unwrap_err().to_string(),
+        "the block needs the attribute \"Health\", and the game has none"
+    );
+}
+
+/// The next version: another burn, and a second system in its crate.
+fn next() -> Files {
+    let mut files = acid();
+    let manifest =
+        ACID.replace("1.0.0", "1.1.0") + "\n[[system]]\nname = \"Cool\"\ncrate = \"heat\"\n";
+    files.insert("block.toml".into(), manifest);
+    files.insert("entities/burn.yaml".into(), BURN.replace("-5", "-7"));
+    files
+}
+
+fn updated(game: Files, sides: &[(&str, Side)]) -> Result<(Files, Update), NotUpdated> {
+    let sides = sides.iter().map(|(file, side)| ((*file).to_owned(), *side));
+    let game_of = Game::new(game.clone());
+    let done = update(&block(next()), &game_of, &origin(), &sides.collect())?;
+    Ok((after(game, &done.plan), done))
+}
+
+#[test]
+fn an_update_keeps_what_the_project_changed_in_its_copy() {
+    let mut game = added();
+    let changed = BURN.replace("# Hot", "# Very hot");
+    game.insert("blocks/acid/entities/burn.yaml".into(), changed);
+    let (files, done) = updated(game, &[]).unwrap();
+    let burn = &files["blocks/acid/entities/burn.yaml"];
+    assert_eq!(
+        *burn,
+        BURN.replace("# Hot", "# Very hot").replace("-5", "-7")
+    );
+    assert_eq!(done.kept, ["blocks/acid/entities/burn.yaml"]);
+    assert_eq!(
+        files["blocks/.origin/acid/block.toml"],
+        next()["block.toml"]
+    );
+    assert_eq!(files["blocks/acid/block.toml"], next()["block.toml"]);
+    // The new system gets its place at the end of the tick.
+    let project = &files["project.toml"];
+    assert!(
+        project.contains("tick = [\"walk/Walk\", \"acid/Heat\", \"acid/Cool\"]"),
+        "{project}"
+    );
+    assert!(
+        project.contains("systems = [\"Heat\", \"Cool\"]"),
+        "{project}"
+    );
+    assert!(project.starts_with("# A cave.\n"), "{project}");
+
+    // Once more changes nothing.
+    let again = Game::new(files);
+    let done = update(&block(next()), &again, &origin(), &BTreeMap::new()).unwrap();
+    assert!(done.plan.edits.is_empty());
+}
+
+#[test]
+fn a_clash_in_the_copy_is_reported_by_its_path_in_the_block() {
+    let mut game = added();
+    let changed = BURN.replace("-5", "-6");
+    game.insert("blocks/acid/entities/burn.yaml".into(), changed);
+    let Err(NotUpdated::Conflicts(all)) = updated(game.clone(), &[]) else {
+        panic!("no conflict");
+    };
+    assert_eq!(
+        all,
+        [Conflict {
+            file: "entities/burn.yaml".into(),
+            line: Some(12),
+            mine: Some("      value: -6\n".into()),
+            theirs: Some("      value: -7\n".into()),
+            bytes: false,
+        }]
+    );
+    let (files, _) = updated(game.clone(), &[("entities/burn.yaml", Side::Mine)]).unwrap();
+    let burn = &files["blocks/acid/entities/burn.yaml"];
+    assert_eq!(*burn, BURN.replace("-5", "-6"));
+    let (files, _) = updated(game, &[("entities/burn.yaml", Side::Theirs)]).unwrap();
+    let burn = &files["blocks/acid/entities/burn.yaml"];
+    assert_eq!(*burn, BURN.replace("-5", "-7"));
+}
+
+#[test]
+fn only_a_block_that_came_through_add_is_updated() {
+    let mut game = added();
+    game.retain(|file, _| !file.starts_with("blocks/.origin/"));
+    let Err(NotUpdated::Refused(why)) = updated(game, &[]) else {
+        panic!("not refused");
+    };
+    assert_eq!(
+        why.to_string(),
+        "the project has no blocks/.origin/acid/origin.json, the block `acid` as it came. Only a \
+         block that `kepler block add` brought can be updated"
+    );
+}
+
+#[test]
+fn an_update_refuses_a_copy_of_a_block_that_project_toml_lacks() {
+    let mut game = added();
+    game.insert("project.toml".into(), PROJECT.into());
+    let Err(NotUpdated::Refused(why)) = updated(game, &[]) else {
+        panic!("not refused");
+    };
+    assert!(
+        why.to_string()
+            .starts_with("project.toml: blocks: the project has no block `acid`"),
+        "{why}"
+    );
+}
+
+/// A new folder that goes away at the end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("kepler-blocks-project-{name}-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_project_on_disk_takes_a_block_and_its_update() {
+    let folder = Folder::new("disk");
+    let (root, registry) = (folder.0.join("cave"), folder.0.join("registry"));
+    put(&root, &project());
+    put(&registry.join("acid"), &acid());
+
+    let game = Game::read(&root).unwrap();
+    let acid = Block::read(&registry.join("acid")).unwrap();
+    let plan = add(&acid, &game, &origin(), &Targets::default()).unwrap();
+    game.write(&root, &plan).unwrap();
+    // The copy is a block as it is.
+    assert_eq!(Block::read(&root.join("blocks/acid")).unwrap(), acid);
+
+    let game = Game::read(&root).unwrap();
+    assert_eq!(game.blocks(), ["acid"]);
+    assert_eq!(game.kept("acid").unwrap().block, acid);
+    let done = update(&block(next()), &game, &origin(), &BTreeMap::new()).unwrap();
+    game.write(&root, &done.plan).unwrap();
+    let burn = fs::read_to_string(root.join("blocks/acid/entities/burn.yaml")).unwrap();
+    assert_eq!(burn, BURN.replace("-5", "-7"));
+}
+
+fn put(root: &Path, files: &Files) {
+    for (name, text) in files {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}

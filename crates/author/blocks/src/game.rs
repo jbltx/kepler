@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::folder::{self, Kind};
 use crate::manifest::{is_allowed, is_binary};
+use crate::project::{self, ORIGINS, PROJECT};
 use crate::{Block, MAX_FILE, Plan, Refused};
 
 /// Where the documents of a game are.
@@ -167,7 +168,52 @@ impl Game {
                 }
             }
         }
+        game.read_project(root)?;
         Ok(game)
+    }
+
+    /// `project.toml`, and the documents of the folders that it names outside of [`FOLDERS`].
+    fn read_project(&mut self, root: &Path) -> Result<(), Refused> {
+        match folder::kind(&root.join(PROJECT)).map_err(Refused::one)? {
+            Some(Kind::File) => {}
+            None => return Ok(()),
+            Some(_) => return Err(Refused::one(format!("`{PROJECT}` isn't a file"))),
+        }
+        let text = folder::read(root, PROJECT, MAX_TEXT).map_err(Refused::one)?;
+        let _ = self.names.add(PROJECT);
+        let others = project::folders(&text).into_iter().filter(|name| {
+            let top = name.split('/').next().unwrap_or_default();
+            // Only a plain path in the project. Its loader says what is wrong with another one.
+            !FOLDERS.contains(&top) && kepler_protocol::Path::parse(name).is_ok()
+        });
+        self.files.insert(PROJECT.into(), text);
+        for start in others.collect::<Vec<_>>() {
+            if folder::kind(&root.join(&start)).map_err(Refused::one)? != Some(Kind::Folder) {
+                continue;
+            }
+            for (name, kind) in folder::list(root, &start, MOST).map_err(Refused::one)? {
+                if kind == Kind::Folder {
+                    let _ = self.names.add_folder(&name);
+                    continue;
+                }
+                let _ = self.names.add(&name);
+                if kind == Kind::File && Format::of(&name).is_some() {
+                    let text = folder::read(root, &name, MAX_TEXT).map_err(Refused::one)?;
+                    self.files.insert(name, text);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it is a project, with a `project.toml`. Then each block is in `blocks/<name>/`.
+    pub(crate) fn is_project(&self) -> bool {
+        self.files.contains_key(PROJECT)
+    }
+
+    /// Where it keeps each block as it came.
+    pub(crate) fn origins(&self) -> &'static str {
+        if self.is_project() { ORIGINS } else { KEPT }
     }
 
     /// Takes the hash of a file of bytes, and the bytes of one in a copy.
@@ -311,11 +357,15 @@ impl Game {
 
     /// The documents of the game, as `kepler-content` sees them.
     pub(crate) fn reports(&self) -> Vec<Report> {
-        let below = format!("{DOCUMENTS}/");
+        let folders = match self.files.get(PROJECT) {
+            Some(text) => project::folders(text),
+            None => vec![DOCUMENTS.to_owned()],
+        };
+        let below: Vec<_> = folders.iter().map(|folder| format!("{folder}/")).collect();
         let files = self
             .files
             .iter()
-            .filter(|(name, _)| name.starts_with(&below));
+            .filter(|(name, _)| below.iter().any(|below| name.starts_with(below.as_str())));
         files
             .filter_map(|(name, text)| Some(check(name, text, Format::of(name)?)))
             .collect()

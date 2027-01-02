@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::game::KEPT;
 use crate::{Block, Game, Refused};
 
 /// The file next to the copy of a block in `blocks/<name>/`.
@@ -55,7 +54,7 @@ pub(crate) fn keep(
     without: &BTreeSet<String>,
     game: &Game,
 ) -> (BTreeMap<String, String>, BTreeMap<String, Vec<u8>>) {
-    let folder = format!("{KEPT}/{}", block.manifest.name);
+    let folder = format!("{}/{}", game.origins(), block.manifest.name);
     let packs = game.form.is_some();
     let (packed, files): (BTreeMap<_, _>, BTreeMap<_, _>) = block
         .files
@@ -93,7 +92,7 @@ impl Game {
     pub fn blocks(&self) -> Vec<&str> {
         let names = self.files.keys().filter_map(|file| {
             let (name, file) = file
-                .strip_prefix(KEPT)?
+                .strip_prefix(self.origins())?
                 .strip_prefix('/')?
                 .split_once('/')?;
             (file == ORIGIN).then_some(name)
@@ -106,14 +105,20 @@ impl Game {
     /// # Errors
     /// If there is none, or somebody changed the copy.
     pub fn kept(&self, name: &str) -> Result<Kept, Refused> {
-        let folder = format!("{KEPT}/{name}/");
+        let folder = format!("{}/{name}/", self.origins());
         let mut files: BTreeMap<String, String> = self
             .files
             .iter()
             .filter_map(|(file, text)| Some((file.strip_prefix(&folder)?.into(), text.clone())))
             .collect();
         let origin = files.remove(ORIGIN);
-        let origin = origin.ok_or_else(|| Refused::one(format!("the game has no `{name}`")))?;
+        let origin = origin.ok_or_else(|| match self.is_project() {
+            true => Refused::one(format!(
+                "the project has no {folder}{ORIGIN}, the block `{name}` as it came. Only a block \
+                 that `kepler block add` brought can be updated"
+            )),
+            false => Refused::one(format!("the game has no `{name}`")),
+        })?;
         let written: Written = serde_json::from_str(&origin)
             .map_err(|e| Refused::one(format!("{folder}{ORIGIN}: {e}")))?;
         for (name, text) in written.files {
@@ -128,9 +133,13 @@ impl Game {
             .filter_map(|(file, bytes)| Some((file.strip_prefix(&folder)?.into(), bytes.clone())))
             .collect();
         if digest(&files, &bytes) != written.sha256 {
+            let own = match self.is_project() {
+                true => format!("{}/{name}/", crate::project::BLOCKS),
+                false => "the files of the game".into(),
+            };
             return Err(Refused::one(format!(
                 "somebody changed a file in {folder}. That is the block as it came, so take the \
-                 change back, and change the files of the game instead"
+                 change back, and change {own} instead"
             )));
         }
         let block = self.formed(&Block::from_parts(files, bytes)?)?;
