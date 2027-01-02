@@ -38,8 +38,8 @@ const USAGE: &str = "usage: kepler-player [options] <project folder>
   --figure <n>          prints a hash of the skinned test model at each of this many ticks, and
                         draws nothing
   --no-post             draws without post effects
-  --preset <name>       without a window: draws with this preset of the project's presets, and its
-                        settings menu open
+  --preset <name>       with a project folder and --frames: draws with this preset of the project's
+                        presets, and its settings menu open
   --bench               with a project folder: measures a frame of the project with each post effect
                         of its look, and fails if one takes longer than its budget
   --join <url>          with a project folder: joins the server that runs it, such as `kepler
@@ -95,8 +95,13 @@ struct Options {
     project: Option<PathBuf>,
 }
 
-/// `None` for `--help`.
-fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lexopt::Error> {
+/// `None` for `--help`. `beside` is the project that plays if no folder is named, as the player that
+/// `kepler build` makes has one: it counts before the options are checked, but not for a pile or
+/// the test model.
+fn options(
+    mut args: lexopt::Parser,
+    beside: Option<PathBuf>,
+) -> std::result::Result<Option<Options>, lexopt::Error> {
     use lexopt::prelude::{Long, Short, Value, ValueExt};
     let mut options = Options::default();
     // A number of ticks, or a file with --join, which may come later.
@@ -132,6 +137,9 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         Some(file) if options.join.is_some() => options.restored = Some(file.into()),
         Some(ticks) => options.hashes = Some(ticks.parse()?),
         None => {}
+    }
+    if options.project.is_none() && options.bodies.is_none() && options.figure.is_none() {
+        options.project = beside;
     }
     let project = Options {
         project: options.project.clone(),
@@ -220,6 +228,11 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.figure.is_some() && options != alone {
         return Err("--figure goes alone".into());
     }
+    if options.preset.is_some() && (options.project.is_none() || options.frames.is_none()) {
+        return Err(
+            "--preset draws the frames of a project: it needs a project folder and --frames".into(),
+        );
+    }
     if options.bench && options.project.is_none() {
         return Err("--bench needs a project folder".into());
     }
@@ -229,13 +242,9 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
 /// With `natives`, the blocks' systems are linked into the program, and without a project folder
 /// it plays [`BESIDE`].
 pub fn run(natives: Option<crate::Natives>) -> ExitCode {
-    let options = match options(lexopt::Parser::from_env()) {
-        Ok(Some(mut options)) => {
-            if natives.is_some() && options.project.is_none() {
-                options.project = Some(beside());
-            }
-            options
-        }
+    let beside = natives.is_some().then(beside);
+    let options = match options(lexopt::Parser::from_env(), beside) {
+        Ok(Some(options)) => options,
         Ok(None) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -429,7 +438,62 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> std::result::Result<Option<Options>, String> {
-        options(lexopt::Parser::from_args(args)).map_err(|e| e.to_string())
+        options(lexopt::Parser::from_args(args), None).map_err(|e| e.to_string())
+    }
+
+    /// A player that `kepler build` made plays the project beside it with what goes with a
+    /// project, but not with a pile or the test model.
+    #[test]
+    fn the_project_beside_takes_what_goes_with_a_project() {
+        let built = |args: &[&str]| {
+            options(lexopt::Parser::from_args(args), Some("beside".into()))
+                .map_err(|e| e.to_string())
+        };
+        let hash = "ab".repeat(32);
+        for args in [
+            &["--join", "https://x:1", "--cert-hash", &hash][..],
+            &["--frames", "5", "--script", "a.json"],
+            &["--frames", "5", "--replay", "a.replay"],
+            &["--marks"],
+        ] {
+            let options = built(args).unwrap().unwrap();
+            assert_eq!(options.project, Some("beside".into()), "{args:?}");
+        }
+        let named = built(&["mine"]).unwrap().unwrap();
+        assert_eq!(named.project, Some("mine".into()));
+        for alone in [&["--bodies", "5"][..], &["--figure", "9"]] {
+            assert_eq!(built(alone).unwrap().unwrap().project, None, "{alone:?}");
+        }
+        // Without one, they still need a folder.
+        assert_eq!(
+            parse(&["--marks"]).unwrap_err(),
+            "--marks needs a project folder"
+        );
+    }
+
+    /// A preset draws frames of a project, so it is refused where it would be ignored.
+    #[test]
+    fn a_preset_needs_a_project_and_frames() {
+        let said = "--preset draws the frames of a project: it needs a project folder and --frames";
+        for bad in [
+            &["--preset", "low", "my-project"][..],
+            &["--preset", "low", "--bodies", "5", "--frames", "9"],
+            &["--preset", "low", "--figure", "9"],
+        ] {
+            let got = parse(bad).unwrap_err();
+            assert!(
+                got == said || got == PROJECT_GOES || got == "--figure goes alone",
+                "{bad:?}: {got}"
+            );
+        }
+        assert_eq!(
+            parse(&["--preset", "low", "--bodies", "5", "--frames", "9"]).unwrap_err(),
+            said
+        );
+        let good = parse(&["--preset", "low", "--frames", "9", "my-project"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(good.preset.as_deref(), Some("low"));
     }
 
     /// A project joins the server of a project, with what goes with --join but --model.
