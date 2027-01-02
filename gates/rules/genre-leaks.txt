@@ -8,8 +8,7 @@ apps/kepler/Cargo.toml 2
 apps/player/Cargo.toml 2
 apps/player/build.rs 4
 apps/player/src/arena.rs 410
-apps/player/src/bubbles.rs 34
-apps/player/src/cli.rs 39
+apps/player/src/cli.rs 37
 apps/player/src/figure.rs 113
 apps/player/src/follow.rs 12
 apps/player/src/join.rs 42

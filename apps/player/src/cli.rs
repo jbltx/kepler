@@ -1,7 +1,7 @@
 use crate::{
     Result,
     arena::{ArenaShow, screens},
-    bench, bubbles,
+    bench,
     figure::{self, Character, Characters},
     file,
     follow::{self, Follow},
@@ -52,8 +52,6 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
                         foot slides. `cargo xtask anim` runs it
   --figure <n>          prints a hash of the skinned test model at each of this many ticks, and
                         draws nothing
-  --bubble <n>          prints where goblin-1's speech bubble should be and where it is, at each of
-                        this many ticks, in pixels of a frame of 1920 x 1080, and draws nothing
   --key <change>        changes a key of arena for the next runs in the window, such as
                         `Fire:Mouse.LeftButton:Key.F`. With `:swap` at the end, the action that has
                         the new key gets the old one
@@ -110,7 +108,6 @@ struct Options {
     model: Option<PathBuf>,
     figure: Option<u64>,
     marks: bool,
-    bubble: Option<u64>,
     controls: bool,
     no_post: bool,
     preset: Option<String>,
@@ -144,7 +141,6 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("model") => options.model = Some(args.value()?.into()),
             Long("figure") => options.figure = Some(args.value()?.parse()?),
             Long("marks") => options.marks = true,
-            Long("bubble") => options.bubble = Some(args.value()?.parse()?),
             Long("controls") => options.controls = true,
             Long("no-post") => options.no_post = true,
             Long("preset") => options.preset = Some(args.value()?.string()?),
@@ -282,13 +278,6 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.figure.is_some() && options != alone {
         return Err("--figure goes alone".into());
     }
-    let alone = Options {
-        bubble: options.bubble,
-        ..Options::default()
-    };
-    if options.bubble.is_some() && options != alone {
-        return Err("--bubble goes alone".into());
-    }
     if options.bench && options != bench_project {
         return Err("--bench goes alone with a project folder".into());
     }
@@ -347,16 +336,6 @@ fn play(options: &Options, natives: Option<crate::Natives>) -> Result {
         for hash in figure::digests(ticks) {
             println!("{hash:016x}");
         }
-        return Ok(());
-    }
-    if let Some(ticks) = options.bubble {
-        let numbers = bubbles::track(ticks)?;
-        for tick in numbers.chunks(bubbles::NUMBERS) {
-            let line: Vec<String> = tick.iter().map(|n| format!("{n:.3}")).collect();
-            println!("{}", line.join(" "));
-        }
-        let (worst, ticks) = bubbles::worst(&numbers)?;
-        eprintln!("the bubble was {worst:.3} pixels from its goblin at most, in {ticks} ticks");
         return Ok(());
     }
     if let Some(path) = &options.replay {
@@ -753,12 +732,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bubble_is_tracked_without_a_window() {
-        let options = parse(&["--bubble", "3"]).unwrap().unwrap();
-        play(&options, None).unwrap();
-    }
-
-    #[test]
     fn options_that_make_no_sense_are_refused() {
         let good = parse(&[
             "--frames",
@@ -786,7 +759,6 @@ mod tests {
             model: None,
             figure: None,
             marks: false,
-            bubble: None,
             controls: false,
             no_post: true,
             preset: Some("low".into()),
@@ -810,7 +782,6 @@ mod tests {
             .unwrap();
         assert_eq!(model.model, Some("hero.glb".into()));
         assert_eq!(parse(&["--figure", "9"]).unwrap().unwrap().figure, Some(9));
-        assert_eq!(parse(&["--bubble", "9"]).unwrap().unwrap().bubble, Some(9));
         let marks = parse(&["--marks", "--model", "a.glb"]).unwrap().unwrap();
         assert!(marks.marks && marks.model.is_some());
         let key = parse(&["--key", "Fire:Mouse.LeftButton:Key.F"])
@@ -851,7 +822,6 @@ mod tests {
             &["--figure", "9", "--frames", "9"],
             &["--figure", "9", "--model", "a.glb"],
             &["--marks", "--frames", "9"],
-            &["--bubble", "9", "--frames", "9"],
             &["--controls", "--reset-keys"],
             &["--controls", "--frames", "9"],
         ] {

@@ -6,7 +6,6 @@
 
 mod arena;
 mod bench;
-mod bubbles;
 mod calm;
 mod cli;
 mod clock;

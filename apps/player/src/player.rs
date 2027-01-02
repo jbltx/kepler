@@ -673,7 +673,7 @@ impl<S: Show> Player<S> {
     }
 
     /// The game as the last tick left it, to read.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(test)]
     pub fn game(&self) -> &S::Game {
         &self.game
     }
