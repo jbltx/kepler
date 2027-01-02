@@ -2282,6 +2282,7 @@ dependencies = [
  "kepler-example-motion",
  "kepler-example-nearest",
  "kepler-math",
+ "kepler-netsim",
  "kepler-physics",
  "kepler-project",
  "kepler-replay",

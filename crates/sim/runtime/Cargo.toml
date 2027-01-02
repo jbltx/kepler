@@ -31,6 +31,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 [dev-dependencies]
 kepler-cook = { workspace = true }
 kepler-script = { workspace = true, features = ["wasm"] }
+kepler-netsim = { workspace = true }
 kepler-server = { workspace = true }
 serde_json = { workspace = true }
 kepler-example-motion = { path = "../../../sdk/examples/motion" }
