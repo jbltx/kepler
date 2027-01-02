@@ -622,3 +622,19 @@ fn a_code_that_the_project_changed_stays_if_the_block_kept_its_crate() {
     let project = &files["project.toml"];
     assert!(project.contains("code = \"own/Cargo.toml\"\n"), "{project}");
 }
+
+#[test]
+fn a_copy_under_another_name_is_refused() {
+    let mut game = added();
+    let text = game["blocks/acid/block.toml"].replace("name = \"acid\"", "name = \"tar\"");
+    game.insert("blocks/acid/block.toml".into(), text);
+    // The name is beside the version, which the update changes, so the project says whose it wants.
+    let Err(NotUpdated::Refused(why)) = updated(game, &[("block.toml", Side::Mine)]) else {
+        panic!("not refused");
+    };
+    let why = why.to_string();
+    assert!(
+        why.contains("blocks/acid/block.toml: name: the copy says `tar`"),
+        "{why}"
+    );
+}

@@ -451,6 +451,15 @@ pub(crate) fn merge<'g>(
             .map(|why| format!("{folder}{why}: with this update"));
         Refused(all.collect())
     })?;
+    if manifest.name != *name {
+        let why = format!(
+            "{folder}{}: name: the copy says `{}`, and {PROJECT} says `{name}`. Name it `{name}` \
+             again",
+            crate::block::MANIFEST,
+            manifest.name
+        );
+        return Err(Refused::one(why).into());
+    }
     let files = copy.iter().filter(|(_, text)| text.is_some());
     let files = files.filter_map(|(file, _)| file.strip_prefix(&folder));
     let entry = Entry::of(&manifest, files)?;
