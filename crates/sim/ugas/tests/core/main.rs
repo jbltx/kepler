@@ -1,5 +1,5 @@
 //! Runs the core corpus of UGAS, `gates/ugas/conformance/core`, and those scenarios of the engine
-//! corpus next to it that the arena demo needs.
+//! corpus next to it that the yard demo needs.
 
 mod compare;
 mod corpus;

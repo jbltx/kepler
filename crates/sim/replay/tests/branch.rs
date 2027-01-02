@@ -20,10 +20,10 @@ fn scene(damage: f64) -> Scene {
             {"name": "GE_Vast", "duration": "infinite",
              "modifiers": [{"attribute": "Armor", "operation": "multiply", "value": 1e300}]}
         ],
-        "controllers": [{"name": "GC_Hero", "attributes": [
+        "controllers": [{"name": "GC_Walker", "attributes": [
             {"name": "Health", "base": 100.0, "min": 0.0}, {"name": "Armor", "base": 3.0}]}],
-        "entities": [{"name": "hero", "controller": "GC_Hero"},
-                     {"name": "foe", "controller": "GC_Hero"}]
+        "entities": [{"name": "walker", "controller": "GC_Walker"},
+                     {"name": "foe", "controller": "GC_Walker"}]
     }"#;
     serde_json::from_str(&text.replace("DAMAGE", &(-damage).to_string())).unwrap()
 }
@@ -49,10 +49,10 @@ fn fresh(scene: &Scene) -> Ugas {
     Ugas::new(scene, 7).unwrap()
 }
 
-/// The hero burns from tick 0, and the foe from tick 50. The last tick is 100.
+/// The walker burns from tick 0, and the foe from tick 50. The last tick is 100.
 fn record(scene: &Scene, every: u64) -> Replay<Input> {
     let mut recorder = Recorder::new(fresh(scene), header(scene), every);
-    recorder.input(apply("GE_Burn", "hero")).unwrap();
+    recorder.input(apply("GE_Burn", "walker")).unwrap();
     recorder.advance(50).unwrap();
     recorder.input(apply("GE_Burn", "foe")).unwrap();
     recorder.advance(50).unwrap();
@@ -103,7 +103,7 @@ fn a_branch_goes_on_with_other_content() {
     branch.follow(&replay).unwrap();
     let (branch, game) = branch.finish().unwrap();
     assert_eq!(
-        game.observe("hero.Health").unwrap(),
+        game.observe("walker.Health").unwrap(),
         100.0 - 5.0 - 2.0 * 20.0
     );
     assert_eq!(game.observe("foe.Health").unwrap(), 100.0 - 20.0);
@@ -121,7 +121,7 @@ fn a_branch_goes_on_with_other_content() {
     let ticks: Vec<u64> = branch.snapshots.iter().map(|s| s.tick).collect();
     assert_eq!(ticks, [60, 90]);
     let again = play(&branch, fresh(&strong), || fresh(&strong)).unwrap();
-    assert_eq!(again.observe("hero.Health").unwrap(), 55.0);
+    assert_eq!(again.observe("walker.Health").unwrap(), 55.0);
     branch.fits(&header(&weak)).unwrap_err();
     // The second execution is due one second in.
     let old = play(&branch, fresh(&weak), || fresh(&weak)).err().unwrap();
@@ -135,11 +135,11 @@ fn a_branch_goes_on_with_other_inputs() {
     let fork = fork(&replay, &scene, 50);
     let mut branch = fork.start(fresh(&scene), header(&scene), 30).unwrap();
     // The input that the run had at this tick is there already, and this one comes after it.
-    branch.input(apply("GE_Armor", "hero")).unwrap();
+    branch.input(apply("GE_Armor", "walker")).unwrap();
     branch.advance(31).unwrap();
     branch.input(apply("GE_Armor", "foe")).unwrap();
     let (branch, game) = branch.finish().unwrap();
-    assert_eq!(game.observe("hero.Armor").unwrap(), 6.0);
+    assert_eq!(game.observe("walker.Armor").unwrap(), 6.0);
     assert_eq!(game.observe("foe.Health").unwrap(), 95.0);
     let ticks: Vec<u64> = branch.inputs.iter().map(|i| i.tick).collect();
     assert_eq!(ticks, [50, 81]);
@@ -263,7 +263,7 @@ fn a_scene_cannot_change_what_the_state_holds() {
     name.controllers[0].attributes[1].name = "Shield".into();
     gone.controllers.clear();
     for changed in [base, name, gone] {
-        let what = "the attributes of `GC_Hero` or their base values";
+        let what = "the attributes of `GC_Walker` or their base values";
         assert_eq!(
             changed.can_follow(&before),
             Err(Wrong::InState(what.into()))
@@ -462,7 +462,7 @@ fn compare_finds_the_first_tick_that_differs() {
 
     // A shorter run has fewer ticks to compare.
     let mut short = Recorder::new(fresh(&weak), header(&weak), 0);
-    short.input(apply("GE_Burn", "hero")).unwrap();
+    short.input(apply("GE_Burn", "walker")).unwrap();
     short.advance(20).unwrap();
     let (short, _) = short.finish().unwrap();
     let expected = Shared {
@@ -498,11 +498,11 @@ fn differences_name_the_values_of_both_states() {
     assert_eq!(
         shown,
         [
-            ("hero.Health".into(), number(95.0), number(80.0)),
-            ("hero.Health.base".into(), number(95.0), number(80.0)),
+            ("walker.Health".into(), number(95.0), number(80.0)),
+            ("walker.Health.base".into(), number(95.0), number(80.0)),
         ]
     );
-    assert_eq!(found.values[0].place, attribute("hero", "Health", false));
+    assert_eq!(found.values[0].place, attribute("walker", "Health", false));
     let same = differences(&a, &a).unwrap();
     assert!(same.parts.is_empty() && same.values.is_empty());
 }
@@ -521,8 +521,8 @@ fn attribute(entity: &str, name: &str, base: bool) -> Place {
 fn similar(health: f64, health_base: f64, effects: f64) -> Scene {
     let text = r#"{
         "effects": [{"name": "GE_Armor", "duration": "infinite"}],
-        "controllers": [{"name": "GC_Hero", "attributes": []}],
-        "entities": [{"name": "hero", "controller": "GC_Hero"}]
+        "controllers": [{"name": "GC_Walker", "attributes": []}],
+        "entities": [{"name": "walker", "controller": "GC_Walker"}]
     }"#;
     let mut scene: Scene = serde_json::from_str(text).unwrap();
     let attributes = [
@@ -553,14 +553,14 @@ fn no_name_hides_another_value() {
         (similar(1.0, 9.0, 3.0), "Health.base"),
         (similar(1.0, 2.0, 9.0), "effects"),
     ] {
-        let both = [false, true].map(|base| attribute("hero", name, base));
+        let both = [false, true].map(|base| attribute("walker", name, base));
         assert_eq!(places(&game, &fresh(&other)), both);
     }
 
     let mut armed = fresh(&similar(1.0, 2.0, 3.0));
-    armed.input(&apply("GE_Armor", "hero")).unwrap();
+    armed.input(&apply("GE_Armor", "walker")).unwrap();
     let effects = Place::Of {
-        entity: "hero".into(),
+        entity: "walker".into(),
         what: Reading::Effects,
     };
     assert_eq!(places(&game, &armed), [effects]);
@@ -573,35 +573,35 @@ fn two_places_never_look_the_same() {
         what: Reading::Effects,
     };
     for (place, text) in [
-        (attribute("hero", "Health", true), "hero.Health.base"),
+        (attribute("walker", "Health", true), "walker.Health.base"),
         (
-            attribute("hero", "Health.base", false),
-            "hero.\"Health.base\"",
+            attribute("walker", "Health.base", false),
+            "walker.\"Health.base\"",
         ),
         (
-            attribute("hero.Health", "base", false),
-            "\"hero.Health\".base",
+            attribute("walker.Health", "base", false),
+            "\"walker.Health\".base",
         ),
         (
-            attribute("hero", "\"Health\"", false),
-            r#"hero."\"Health\"""#,
+            attribute("walker", "\"Health\"", false),
+            r#"walker."\"Health\"""#,
         ),
-        (attribute("hero-1", "Max_HP", false), "hero-1.Max_HP"),
+        (attribute("walker-1", "Max_HP", false), "walker-1.Max_HP"),
         (attribute("", "x", false), "\"\".x"),
-        (attribute("hero", "effects", false), "hero.effects"),
-        (effects("hero"), "hero (active effects)"),
+        (attribute("walker", "effects", false), "walker.effects"),
+        (effects("walker"), "walker (active effects)"),
         (
             Place::Of {
-                entity: "hero.1".into(),
+                entity: "walker.1".into(),
                 what: Reading::Other("position"),
             },
-            "\"hero.1\" (position)",
+            "\"walker.1\" (position)",
         ),
         (
-            Place::Global("hero (active effects)".into()),
-            "\"hero (active effects)\"",
+            Place::Global("walker (active effects)".into()),
+            "\"walker (active effects)\"",
         ),
-        (Place::Global("hero.Health".into()), "\"hero.Health\""),
+        (Place::Global("walker.Health".into()), "\"walker.Health\""),
     ] {
         assert_eq!(place.to_string(), text);
     }
@@ -621,7 +621,7 @@ fn an_effect_name_cannot_pass_for_a_level_or_two_effects() {
         for (effect, level) in inputs {
             let input = Input::Apply {
                 effect: (*effect).into(),
-                to: "hero".into(),
+                to: "walker".into(),
                 level: Some((*level).try_into().unwrap()),
             };
             game.input(&input).unwrap();
@@ -644,20 +644,20 @@ fn observe_refuses_a_path_with_two_meanings() {
     let mut scene = similar(1.0, 2.0, 3.0);
     let unclear = |path: &str| Err(Wrong::Unclear(path.into()));
     let game = fresh(&scene);
-    assert_eq!(game.observe("hero.Health"), Ok(1.0));
+    assert_eq!(game.observe("walker.Health"), Ok(1.0));
     assert_eq!(
-        game.observe("hero.Health.base"),
-        unclear("hero.Health.base")
+        game.observe("walker.Health.base"),
+        unclear("walker.Health.base")
     );
-    assert_eq!(game.observe("hero.Health.base.base"), Ok(2.0));
-    assert_eq!(game.observe("hero.effects.base"), Ok(3.0));
-    let error = game.observe("hero.Health.base").unwrap_err().to_string();
+    assert_eq!(game.observe("walker.Health.base.base"), Ok(2.0));
+    assert_eq!(game.observe("walker.effects.base"), Ok(3.0));
+    let error = game.observe("walker.Health.base").unwrap_err().to_string();
     assert!(
-        error.starts_with("`hero.Health.base` can mean two values"),
+        error.starts_with("`walker.Health.base` can mean two values"),
         "{error}"
     );
 
-    // An entity `hero.Health` with an attribute `base`.
+    // An entity `walker.Health` with an attribute `base`.
     let mut other = scene.controllers[0].clone();
     other.name = "GC_Other".into();
     other.attributes.truncate(1);
@@ -665,17 +665,17 @@ fn observe_refuses_a_path_with_two_meanings() {
     scene.controllers[0].attributes.truncate(1);
     scene.controllers.push(other);
     scene.entities.push(kepler_replay::ugas::Placement {
-        name: "hero.Health".into(),
+        name: "walker.Health".into(),
         controller: "GC_Other".into(),
     });
     let game = fresh(&scene);
-    assert_eq!(game.observe("hero.Health"), Ok(1.0));
+    assert_eq!(game.observe("walker.Health"), Ok(1.0));
     assert_eq!(
-        game.observe("hero.Health.base"),
-        unclear("hero.Health.base")
+        game.observe("walker.Health.base"),
+        unclear("walker.Health.base")
     );
-    assert_eq!(game.observe("hero.Health.base.base"), Ok(1.0));
-    let missing = "hero.Health.Mana";
+    assert_eq!(game.observe("walker.Health.base.base"), Ok(1.0));
+    let missing = "walker.Health.Energy";
     assert_eq!(game.observe(missing), Err(Wrong::NoValue(missing.into())));
 }
 
@@ -687,13 +687,13 @@ fn values_show_effects_and_what_one_side_lacks() {
     for level in [None, Some(2)] {
         let input = Input::Apply {
             effect: "GE_Burn".into(),
-            to: "hero".into(),
+            to: "walker".into(),
             level: level.map(|l: u32| l.try_into().unwrap()),
         };
         a.input(&input).unwrap();
     }
     for _ in 0..2 {
-        a.input(&apply("GE_Vast", "hero")).unwrap();
+        a.input(&apply("GE_Vast", "walker")).unwrap();
     }
     let found = differences(&a, &b).unwrap();
     let at = |place: &str| {
@@ -703,13 +703,13 @@ fn values_show_effects_and_what_one_side_lacks() {
     };
     let text = |text: &str| Some(Value::Text(text.into()));
     assert_eq!(
-        at("hero (active effects)"),
+        at("walker (active effects)"),
         (
             text("GE_Burn until 3 s, GE_Burn level 2 until 3 s, GE_Vast, GE_Vast"),
             text("")
         )
     );
-    assert_eq!(at("hero.Armor"), (text("inf"), Some(Value::Number(3.0))));
+    assert_eq!(at("walker.Armor"), (text("inf"), Some(Value::Number(3.0))));
     assert_eq!(at("foe.Health"), (Some(Value::Number(100.0)), None));
     assert_eq!(Value::from(1.5).to_string(), "1.5");
     assert_eq!(at("foe (active effects)").0.unwrap().to_string(), "");
@@ -843,13 +843,13 @@ fn each_way_to_go_wrong_has_its_error() {
     ));
 }
 
-/// Burns the hero at every tenth tick, so that inputs come at the ticks of the snapshots too. The
+/// Burns the walker at every tenth tick, so that inputs come at the ticks of the snapshots too. The
 /// last tick is `ticks`.
 fn record_kept(scene: &Scene, every: u64, keep: u64, ticks: u64) -> Replay<Input> {
     let mut recorder = Recorder::new(fresh(scene), header(scene), every).keep(keep);
     for tick in 0..ticks {
         if tick % 10 == 0 {
-            recorder.input(apply("GE_Burn", "hero")).unwrap();
+            recorder.input(apply("GE_Burn", "walker")).unwrap();
         }
         recorder.advance(1).unwrap();
     }

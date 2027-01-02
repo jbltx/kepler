@@ -15,7 +15,7 @@ use kepler_ugas::{
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-const HERO: &str = "GC_Hero";
+const WALKER: &str = "GC_Walker";
 const HEALTH: &str = "Health";
 const SEED: u64 = 42;
 
@@ -47,9 +47,9 @@ fn burn(name: &str, seconds: f64, period: f64) -> EffectDef {
     }
 }
 
-fn hero(max: Option<Bound>) -> ControllerDef {
+fn walker(max: Option<Bound>) -> ControllerDef {
     ControllerDef {
-        name: HERO.into(),
+        name: WALKER.into(),
         attribute_sets: vec![AttributeSet {
             name: "Vitals".into(),
             attributes: vec![AttributeDef {
@@ -85,7 +85,7 @@ fn content(
 }
 
 fn world(effects: Vec<EffectDef>) -> World {
-    let content = content(effects, vec![hero(None)]).unwrap();
+    let content = content(effects, vec![walker(None)]).unwrap();
     let mut world = World::new();
     install(&mut world, Arc::new(content));
     world
@@ -107,7 +107,7 @@ fn curve(name: &str, points: &[(f64, f64)]) -> CurveDef {
 
 fn spawn(world: &mut World) -> Entity {
     let entity = world.spawn();
-    add_controller(world, entity, ControllerId::of(HERO), SEED).unwrap();
+    add_controller(world, entity, ControllerId::of(WALKER), SEED).unwrap();
     entity
 }
 
@@ -416,8 +416,8 @@ fn a_write_clamps_bounds_first() {
         min: None,
         max: Some(Bound::Value(100.0)),
     };
-    let mut hero = hero(Some(Bound::Attribute(AttributeId::of("MaxHealth"))));
-    hero.attribute_sets[0].attributes.push(max);
+    let mut walker = walker(Some(Bound::Attribute(AttributeId::of("MaxHealth"))));
+    walker.attribute_sets[0].attributes.push(max);
     let effects = vec![
         EffectDef {
             modifiers: vec![on("MaxHealth", -30.0)],
@@ -430,7 +430,10 @@ fn a_write_clamps_bounds_first() {
         },
     ];
     let mut world = World::new();
-    install(&mut world, Arc::new(content(effects, vec![hero]).unwrap()));
+    install(
+        &mut world,
+        Arc::new(content(effects, vec![walker]).unwrap()),
+    );
     let entity = spawn(&mut world);
     apply(&mut world, entity, spec("Curse")).unwrap();
     apply(&mut world, entity, spec("Feast")).unwrap();
@@ -557,10 +560,10 @@ fn content_is_not_state_but_state_needs_it() {
     let mut nobody = World::new();
     install(&mut nobody, Arc::new(Content::default()));
     nobody.load(&save).unwrap();
-    let hero = ControllerId::of(HERO);
+    let walker = ControllerId::of(WALKER);
     assert_eq!(
         check(&nobody, None),
-        Err(Unfit::Missing(MissingContent::Controller(hero)))
+        Err(Unfit::Missing(MissingContent::Controller(walker)))
     );
 }
 
@@ -653,9 +656,9 @@ fn a_result_beyond_f64_is_clamped_but_not_used() {
             change(Operation::Multiply, 1e-310),
         ],
     );
-    let hero = hero(Some(Bound::Value(150.0)));
+    let walker = walker(Some(Bound::Value(150.0)));
     let mut world = World::new();
-    let content = content(vec![huge, lost], vec![hero]).unwrap();
+    let content = content(vec![huge, lost], vec![walker]).unwrap();
     install(&mut world, Arc::new(content));
     let entity = spawn(&mut world);
     apply(&mut world, entity, spec("Huge")).unwrap();
@@ -685,8 +688,8 @@ fn a_long_chain_of_bounds_is_read_once() {
         attribute: id(i),
         ..add(magnitude)
     };
-    let mut hero = hero(None);
-    hero.attribute_sets[0]
+    let mut walker = walker(None);
+    walker.attribute_sets[0]
         .attributes
         .extend((0..=LAST).map(link));
     let effects = vec![
@@ -697,7 +700,7 @@ fn a_long_chain_of_bounds_is_read_once() {
         instant("Hit", vec![on(LAST, 1.0), on(0, 5.0), on(LAST / 2, 1.0)]),
     ];
     let mut world = World::new();
-    let content = content(effects, vec![hero]).unwrap();
+    let content = content(effects, vec![walker]).unwrap();
     install(&mut world, Arc::new(content));
     let entity = spawn(&mut world);
     let current = |world: &World, i| view(world, entity).unwrap().current(id(i)).unwrap();
@@ -723,8 +726,8 @@ fn a_bound_that_is_nan_stops_a_write() {
         attribute: max,
         ..change(operation, magnitude)
     };
-    let mut hero = hero(Some(Bound::Attribute(max)));
-    hero.attribute_sets[0].attributes.push(AttributeDef {
+    let mut walker = walker(Some(Bound::Attribute(max)));
+    walker.attribute_sets[0].attributes.push(AttributeDef {
         name: "MaxHealth".into(),
         base: f64::MAX,
         min: None,
@@ -738,7 +741,7 @@ fn a_bound_that_is_nan_stops_a_write() {
         ..lasting("Curse", 1.0)
     };
     let mut world = World::new();
-    let content = content(vec![curse, instant("Heal", vec![add(1.0)])], vec![hero]).unwrap();
+    let content = content(vec![curse, instant("Heal", vec![add(1.0)])], vec![walker]).unwrap();
     install(&mut world, Arc::new(content));
     let entity = spawn(&mut world);
     apply(&mut world, entity, spec("Curse")).unwrap();
@@ -804,7 +807,7 @@ fn a_handle_of_a_replaced_controller_names_nothing() {
     let mut world = world(vec![lasting("Buff", 1.0)]);
     let entity = spawn(&mut world);
     let old = apply(&mut world, entity, spec("Buff")).unwrap().handle;
-    add_controller(&mut world, entity, ControllerId::of(HERO), SEED).unwrap();
+    add_controller(&mut world, entity, ControllerId::of(WALKER), SEED).unwrap();
     let new = apply(&mut world, entity, spec("Buff")).unwrap().handle;
     assert!(!remove(&mut world, entity, old).unwrap());
     assert!(remove(&mut world, entity, new).unwrap());
@@ -854,30 +857,30 @@ fn content_that_cannot_work_is_refused() {
     }
 
     let to = |name: &str| Some(Bound::Attribute(AttributeId::of(name)));
-    let mut twice = hero(None);
+    let mut twice = walker(None);
     twice.attribute_sets[0]
         .attributes
-        .extend(hero(None).attribute_sets.remove(0).attributes);
-    let mut circle = hero(to("MaxHealth"));
+        .extend(walker(None).attribute_sets.remove(0).attributes);
+    let mut circle = walker(to("MaxHealth"));
     circle.attribute_sets[0].attributes.push(AttributeDef {
         name: "MaxHealth".into(),
         base: 1.0,
         min: to(HEALTH),
         max: None,
     });
-    let mut endless = hero(None);
+    let mut endless = walker(None);
     endless.attribute_sets[0].attributes[0].base = f64::INFINITY;
     for controllers in [
-        vec![hero(None), hero(None)],
-        vec![hero(to(HEALTH))],
-        vec![hero(to("Nothing"))],
-        vec![hero(Some(Bound::Value(f64::NAN)))],
+        vec![walker(None), walker(None)],
+        vec![walker(to(HEALTH))],
+        vec![walker(to("Nothing"))],
+        vec![walker(Some(Bound::Value(f64::NAN)))],
         vec![twice],
         vec![circle],
         vec![endless],
     ] {
         let error = content(vec![], controllers.clone()).unwrap_err();
-        assert_eq!(error.name, HERO, "{controllers:?}");
+        assert_eq!(error.name, WALKER, "{controllers:?}");
     }
 }
 
@@ -976,7 +979,7 @@ fn a_failure_at_the_end_of_an_application_undoes_all_of_it() {
     ];
     let content = Content::new(Definitions {
         effects,
-        controllers: vec![hero(None)],
+        controllers: vec![walker(None)],
         curves: vec![curve("Power", &[(1.0, 0.0), (2.0, 1.0)])],
         abilities: vec![strike()],
         ..Definitions::default()
@@ -1007,12 +1010,12 @@ fn an_effect_takes_its_grants_with_it_and_nobody_else_can() {
         granted_abilities: vec![strike],
         ..lasting("Sword", 9.0)
     };
-    let mut hero = hero(None);
-    hero.abilities.push(strike);
+    let mut walker = walker(None);
+    walker.abilities.push(strike);
     let mut world = World::new();
     install(
         &mut world,
-        Arc::new(content(vec![sword], vec![hero]).unwrap()),
+        Arc::new(content(vec![sword], vec![walker]).unwrap()),
     );
     let entity = spawn(&mut world);
     let sword = apply(&mut world, entity, spec("Sword")).unwrap().handle;
@@ -1030,7 +1033,7 @@ fn an_effect_takes_its_grants_with_it_and_nobody_else_can() {
     assert_eq!(view(&world, entity).unwrap().grants(), &grants[..1]);
 
     // Not even another controller gives a handle again.
-    add_controller(&mut world, entity, ControllerId::of(HERO), SEED).unwrap();
+    add_controller(&mut world, entity, ControllerId::of(WALKER), SEED).unwrap();
     let new = view(&world, entity).unwrap().grants()[0].handle;
     assert!(grants.iter().all(|g| g.handle < new) && called < new);
     let bare = world.spawn();
@@ -1152,7 +1155,7 @@ fn a_curve_without_a_finite_value_fails_the_application() {
     };
     let content = Content::new(Definitions {
         effects: vec![instant("Hit", vec![hit])],
-        controllers: vec![hero(None)],
+        controllers: vec![walker(None)],
         curves: vec![curve("Steep", &[(1.0, -f64::MAX), (3.0, f64::MAX)])],
         ..Definitions::default()
     });
@@ -1187,14 +1190,14 @@ fn a_curve_between_far_points_has_a_value() {
             magnitude: by_level("Far", 1.0),
             ..change(Operation::Override, 0.0)
         };
-        let heroes = Definitions {
-            controllers: vec![hero(None)],
+        let walkers = Definitions {
+            controllers: vec![walker(None)],
             ..Definitions::default()
         };
         let content = Content::new(Definitions {
             effects: vec![instant("Set", vec![set])],
             curves: vec![curve("Far", &points)],
-            ..heroes
+            ..walkers
         });
         let mut world = World::new();
         install(&mut world, Arc::new(content.unwrap()));
@@ -1223,7 +1226,7 @@ fn a_curve_on_a_point_ignores_the_next_point() {
     };
     let content = Content::new(Definitions {
         effects: vec![instant("Hit", vec![hit])],
-        controllers: vec![hero(None)],
+        controllers: vec![walker(None)],
         curves: vec![curve("Steep", &[(1.0, -f64::MAX), (3.0, f64::MAX)])],
         ..Definitions::default()
     });
@@ -1238,15 +1241,15 @@ fn a_curve_on_a_point_ignores_the_next_point() {
 #[test]
 fn a_cost_is_paid_from_the_base_value_down_to_the_minimum() {
     let cost = |name: &str, magnitude| instant(name, vec![add(magnitude)]);
-    let on_mana = Modifier {
-        attribute: AttributeId::of("Mana"),
+    let on_energy = Modifier {
+        attribute: AttributeId::of("Energy"),
         ..add(-1.0)
     };
     let effects = vec![
         cost("All", -70.0),
         cost("TooMuch", -70.5),
         instant("Refunded", vec![add(-80.0), add(20.0)]),
-        instant("NoMana", vec![on_mana]),
+        instant("NoEnergy", vec![on_energy]),
         EffectDef {
             modifiers: vec![add(-1.0)],
             ..lasting("Timed", 1.0)
@@ -1256,16 +1259,19 @@ fn a_cost_is_paid_from_the_base_value_down_to_the_minimum() {
             ..lasting("Buff", 1.0)
         },
     ];
-    let mut hero = hero(None);
-    hero.attribute_sets[0].attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
-    hero.attribute_sets[0].attributes.push(AttributeDef {
+    let mut walker = walker(None);
+    walker.attribute_sets[0].attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
+    walker.attribute_sets[0].attributes.push(AttributeDef {
         name: "Reserve".into(),
         base: 30.0,
         min: None,
         max: None,
     });
     let mut world = World::new();
-    install(&mut world, Arc::new(content(effects, vec![hero]).unwrap()));
+    install(
+        &mut world,
+        Arc::new(content(effects, vec![walker]).unwrap()),
+    );
     let entity = spawn(&mut world);
     // It raises the Current Value, which pays nothing.
     apply(&mut world, entity, spec("Buff")).unwrap();
@@ -1274,7 +1280,7 @@ fn a_cost_is_paid_from_the_base_value_down_to_the_minimum() {
         ("All", true),
         ("TooMuch", false),
         ("Refunded", true),
-        ("NoMana", false),
+        ("NoEnergy", false),
         ("Timed", false),
         ("Unknown", false),
     ] {
@@ -1344,7 +1350,7 @@ fn a_cost_can_be_checked_if_its_new_minimum_is_not_in_the_state() {
     let cost = || vec![instant("Cost", vec![add(-100.0)])];
     let mut old = world(cost());
     let entity = spawn(&mut old);
-    let mut changed = hero(None);
+    let mut changed = walker(None);
     changed.attribute_sets[0].attributes[0].min =
         Some(Bound::Attribute(AttributeId::of("Reserve")));
     changed.attribute_sets[0].attributes.push(AttributeDef {
@@ -1378,7 +1384,7 @@ fn each_error_says_what_it_is_about() {
     assert_eq!(overflow.to_string(), text);
 
     for missing in [
-        MissingContent::Controller(ControllerId::of(HERO)),
+        MissingContent::Controller(ControllerId::of(WALKER)),
         MissingContent::Effect(EffectId::of("Burn")),
     ] {
         assert_eq!(

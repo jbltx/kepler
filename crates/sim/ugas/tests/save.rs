@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-const HERO: &str = "hero";
+const WALKER: &str = "walker";
 const HEALTH: &str = "Health";
 
 fn lasting(name: &str, seconds: f64) -> EffectDef {
@@ -85,7 +85,7 @@ fn content(effects: Vec<EffectDef>) -> Content {
     Content::new(Definitions {
         effects,
         controllers: vec![ControllerDef {
-            name: "GC_Hero".into(),
+            name: "GC_Walker".into(),
             attribute_sets: vec![
                 set("Vitals", vec![attribute(HEALTH, Some(max))]),
                 set("Limits", vec![attribute("MaxHealth", None)]),
@@ -112,7 +112,7 @@ fn world(content: Content) -> (World, Entity) {
 
 fn spawn(world: &mut World) -> Entity {
     let entity = world.spawn();
-    add_controller(world, entity, ControllerId::of("GC_Hero"), 42).unwrap();
+    add_controller(world, entity, ControllerId::of("GC_Walker"), 42).unwrap();
     entity
 }
 
@@ -156,14 +156,14 @@ fn an_effect_goes_on_in_a_new_world_where_it_was() {
             let (mut old, entity) = world(content(effects()));
             hit(&mut old, entity, "Burn");
             go_to(&mut old, saved_at);
-            let document = capture(&mut old, entity, HERO).unwrap();
+            let document = capture(&mut old, entity, WALKER).unwrap();
             take(&old);
             go_to(&mut old, length * 2.0);
             let expected = take(&old);
 
             // The clock of the new world is younger than the effect.
             let (mut new, entity) = world(content(effects()));
-            restore(&mut new, entity, HERO, &document).unwrap();
+            restore(&mut new, entity, WALKER, &document).unwrap();
             assert!(take(&new).is_empty());
             go_to(&mut new, length * 2.0);
             let seen = take(&new);
@@ -188,7 +188,7 @@ fn many_small_steps_lose_no_execution() {
         let content = content(vec![burn("Burn", period * 50.0, period)]);
         let (mut world, entity) = world(self::content(vec![burn("Burn", period * 50.0, period)]));
         hit(&mut world, entity, "Burn");
-        let mut document = capture(&mut world, entity, HERO).unwrap();
+        let mut document = capture(&mut world, entity, WALKER).unwrap();
         let mut count = 0;
         while !document.active_effects.is_empty() {
             let step = advance(&content, &document, 1.0 / 60.0, None).unwrap();
@@ -215,7 +215,7 @@ fn a_long_time_away_is_counted_not_performed() {
     for _ in 0..100 {
         hit(&mut world, entity, "Chain");
     }
-    let document = capture(&mut world, entity, HERO).unwrap();
+    let document = capture(&mut world, entity, WALKER).unwrap();
     let away = advance(&content(effects()), &document, seconds, Some(5.0)).unwrap();
     assert_eq!(away.document.active_effects.len(), 1);
     assert_eq!(away.document.capture_timestamp, Some(5.0));
@@ -244,12 +244,12 @@ fn waiting_effects_keep_the_order_of_their_applications() {
         for name in ["B", "A", "A", "B", "A"] {
             hit(&mut world, entity, name);
         }
-        let document = capture(&mut world, entity, HERO).unwrap();
+        let document = capture(&mut world, entity, WALKER).unwrap();
         let names: Vec<_> = document.active_effects.iter().collect();
         let names: Vec<_> = names.iter().map(|r| r.effect_class.as_str()).collect();
         assert_eq!(names, ["B", "A", "B", "A", "A"]);
         if reload {
-            restore(&mut world, entity, HERO, &document).unwrap();
+            restore(&mut world, entity, WALKER, &document).unwrap();
         }
         world.resource_mut::<Events>().take();
         hit(&mut world, entity, "Cleanse");
@@ -267,8 +267,8 @@ fn restored_effects_come_after_those_of_other_entities() {
     let second = spawn(&mut world);
     hit(&mut world, first, "Burn");
     hit(&mut world, second, "Burn");
-    let document = capture(&mut world, first, HERO).unwrap();
-    restore(&mut world, first, HERO, &document).unwrap();
+    let document = capture(&mut world, first, WALKER).unwrap();
+    restore(&mut world, first, WALKER, &document).unwrap();
     world.resource_mut::<Events>().take();
     go_to(&mut world, 1.5);
     let events = world.resource_mut::<Events>().take();
@@ -303,7 +303,7 @@ fn full() -> (World, Entity, Snapshot) {
         hit(&mut world, entity, name);
     }
     go_to(&mut world, 1.5);
-    let document = capture(&mut world, entity, HERO).unwrap();
+    let document = capture(&mut world, entity, WALKER).unwrap();
     (world, entity, document)
 }
 
@@ -349,7 +349,7 @@ fn a_refused_document_changes_nothing() {
         },
         |d| {
             d.regions = vec![SavedRegion {
-                region: "Lava".into(),
+                region: "Acid".into(),
                 applied_effects: vec![Digits(99)],
             }];
         },
@@ -358,7 +358,7 @@ fn a_refused_document_changes_nothing() {
         let (mut world, entity, mut document) = full();
         bad(&mut document);
         let before = world.save().unwrap();
-        let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+        let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
         assert_eq!(refused.reason, Reason::Malformed, "{n}: {refused}");
         assert!(world.save().unwrap() == before, "{n}: {refused}");
         let refused = advance(&content(vec![]), &document, 1.0, None).unwrap_err();
@@ -375,7 +375,7 @@ fn a_load_refuses_what_the_world_cannot_have() {
         }),
         (Reason::UnknownReference, |d| {
             d.regions = vec![SavedRegion {
-                region: "Lava".into(),
+                region: "Acid".into(),
                 applied_effects: vec![],
             }];
         }),
@@ -398,7 +398,7 @@ fn a_load_refuses_what_the_world_cannot_have() {
         let (mut world, entity, mut document) = full();
         bad(&mut document);
         let before = world.save().unwrap();
-        let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+        let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
         assert_eq!(refused.reason, *reason, "{n}: {refused}");
         assert!(world.save().unwrap() == before, "{n}: {refused}");
         let refused = advance(&content(one_of_everything()), &document, 1.0, None).unwrap_err();
@@ -432,7 +432,7 @@ fn ranks_above_the_limit_are_counted_again() {
     for name in ["Short", "Chain", "Long", "Chain", "Chain"] {
         hit(&mut world, entity, name);
     }
-    let mut document = capture(&mut world, entity, HERO).unwrap();
+    let mut document = capture(&mut world, entity, WALKER).unwrap();
     let limit = LIMIT as i64;
     for (record, rank) in document.active_effects.iter_mut().zip([-3, 7, limit]) {
         record.activation_order = Some(rank);
@@ -452,7 +452,7 @@ fn ranks_above_the_limit_are_counted_again() {
     // What started is gone again.
     assert_eq!(order(16.0), [(3, Some(limit))]);
     let after = advance(&content(effects()), &document, 6.0, None).unwrap();
-    restore(&mut world, entity, HERO, &after.document).unwrap();
+    restore(&mut world, entity, WALKER, &after.document).unwrap();
 }
 
 #[test]
@@ -465,12 +465,12 @@ fn an_advance_that_needs_too_many_grants_is_refused() {
     for _ in 0..3 {
         hit(&mut world, entity, "Boots");
     }
-    let mut document = capture(&mut world, entity, HERO).unwrap();
+    let mut document = capture(&mut world, entity, WALKER).unwrap();
     document.last_grant_handle = Some(Digits(LIMIT - 1));
     let after = |seconds| advance(&content(vec![boots()]), &document, seconds, None);
     let last = after(6.0).unwrap().document;
     assert_eq!(last.last_grant_handle, Some(Digits(LIMIT)));
-    restore(&mut world, entity, HERO, &last).unwrap();
+    restore(&mut world, entity, WALKER, &last).unwrap();
     // The third one needs another, also if it is gone again.
     for seconds in [11.0, 16.0] {
         assert_eq!(after(seconds).unwrap_err().reason, Reason::NotSupported);
@@ -484,13 +484,13 @@ fn an_effect_that_outlasts_the_clock_stops_an_advance_beyond_it() {
     for (name, works) in [("Curse", false), ("Short", true)] {
         let (mut world, entity) = world(self::content(effects()));
         hit(&mut world, entity, name);
-        let document = capture(&mut world, entity, HERO).unwrap();
+        let document = capture(&mut world, entity, WALKER).unwrap();
         let away = advance(&content, &document, 1e10, None);
         assert_eq!(away.map_err(|e| e.reason).is_ok(), works, "{name}");
         advance(&content, &document, 3e9, None).unwrap();
         // The same in the world itself.
         go_to(&mut world, 1e10);
-        assert_eq!(capture(&mut world, entity, HERO).is_ok(), works, "{name}");
+        assert_eq!(capture(&mut world, entity, WALKER).is_ok(), works, "{name}");
     }
 }
 
@@ -529,10 +529,14 @@ fn a_capture_refuses_what_no_load_accepts() {
     for (n, (change, act)) in cases.iter().enumerate() {
         let (mut world, entity, mut document) = full();
         change(&mut document);
-        restore(&mut world, entity, HERO, &document).unwrap();
-        assert_eq!(capture(&mut world, entity, HERO).unwrap(), document, "{n}");
+        restore(&mut world, entity, WALKER, &document).unwrap();
+        assert_eq!(
+            capture(&mut world, entity, WALKER).unwrap(),
+            document,
+            "{n}"
+        );
         act(&mut world, entity);
-        let error = capture(&mut world, entity, HERO).unwrap_err();
+        let error = capture(&mut world, entity, WALKER).unwrap_err();
         assert!(matches!(error, CaptureError::Refused(_)), "{n}: {error}");
     }
     // The clock ends before the second execution.
@@ -543,13 +547,13 @@ fn a_capture_refuses_what_no_load_accepts() {
     let (mut world, entity) = world(content(vec![age]));
     hit(&mut world, entity, "Age");
     go_to(&mut world, 1e9);
-    capture(&mut world, entity, HERO).unwrap();
+    capture(&mut world, entity, WALKER).unwrap();
     go_to(&mut world, 2e9);
-    let error = capture(&mut world, entity, HERO).unwrap_err();
+    let error = capture(&mut world, entity, WALKER).unwrap_err();
     assert!(matches!(error, CaptureError::Refused(_)), "{error}");
 }
 
-const CONTROLLERS: [&str; 3] = ["GC_Hero", "GC_Rider", "GC_Golem"];
+const CONTROLLERS: [&str; 3] = ["GC_Walker", "GC_Rider", "GC_Golem"];
 
 /// Three controllers. `Vitals` isn't the same set in the third one.
 fn three_controllers(effects: Vec<EffectDef>) -> Content {
@@ -566,8 +570,11 @@ fn three_controllers(effects: Vec<EffectDef>) -> Content {
             .collect(),
     };
     let sets = [
-        vec![set("Vitals", &[HEALTH, "Mana"])],
-        vec![set("Vitals", &[HEALTH, "Mana"]), set("Vehicle", &["Speed"])],
+        vec![set("Vitals", &[HEALTH, "Energy"])],
+        vec![
+            set("Vitals", &[HEALTH, "Energy"]),
+            set("Vehicle", &["Speed"]),
+        ],
         vec![set("Vitals", &[HEALTH, "Armor"])],
     ];
     let controllers = CONTROLLERS.iter().zip(sets);
@@ -609,7 +616,7 @@ fn empty_document(attribute_sets: Vec<SavedSet>) -> Snapshot {
         schema: None,
         kind: None,
         version: VERSION,
-        owner_actor_id: HERO.into(),
+        owner_actor_id: WALKER.into(),
         capture_timestamp: None,
         attribute_sets,
         active_effects: vec![],
@@ -626,11 +633,11 @@ fn an_advance_needs_one_controller_with_all_attributes() {
     let content = three_controllers(vec![]);
     let vitals = |names| saved_set("Vitals", names);
     let vehicle = || saved_set("Vehicle", &["Speed"]);
-    let mana = [HEALTH, "Mana"];
+    let energy = [HEALTH, "Energy"];
     let armor = [HEALTH, "Armor"];
     for (sets, reason) in [
-        (vec![vitals(&mana)], None),
-        (vec![vehicle(), vitals(&mana)], None),
+        (vec![vitals(&energy)], None),
+        (vec![vehicle(), vitals(&energy)], None),
         (vec![vitals(&armor)], None),
         (vec![], Some(Reason::ContentMismatch)),
         (vec![vehicle()], Some(Reason::ContentMismatch)),
@@ -641,7 +648,7 @@ fn an_advance_needs_one_controller_with_all_attributes() {
             Some(Reason::UnknownReference),
         ),
         (
-            vec![vitals(&[HEALTH, "Mana", "Armor"])],
+            vec![vitals(&[HEALTH, "Energy", "Armor"])],
             Some(Reason::UnknownReference),
         ),
     ] {
@@ -683,12 +690,12 @@ impl Maker {
     }
 
     fn sets(&mut self) -> Vec<SavedSet> {
-        let mana = saved_set("Vitals", &[HEALTH, "Mana"]);
+        let energy = saved_set("Vitals", &[HEALTH, "Energy"]);
         let armor = saved_set("Vitals", &[HEALTH, "Armor"]);
         let vehicle = saved_set("Vehicle", &["Speed"]);
         let all = [
-            vec![mana.clone()],
-            vec![mana, vehicle.clone()],
+            vec![energy.clone()],
+            vec![energy, vehicle.clone()],
             vec![armor.clone()],
             vec![armor, vehicle],
             vec![],
@@ -724,7 +731,7 @@ impl Maker {
                 DurationPolicy::Infinite
             },
             level: NonZeroU32::MIN,
-            instigator: Some(if self.one_in(60) { "wizard" } else { HERO }.into()),
+            instigator: Some(if self.one_in(60) { "wizard" } else { WALKER }.into()),
             source_ability: self.one_in(60).then(|| "Kick".into()),
             remaining_duration: lasts.then(|| self.pick(&left)),
             periodic_state: period,
@@ -804,7 +811,7 @@ fn load(content: &Arc<Content>, name: &str, document: &Snapshot, now: f64) -> Lo
     let entity = world.spawn();
     add_controller(&mut world, entity, ControllerId::of(name), 42).unwrap();
     go_to(&mut world, now);
-    restore(&mut world, entity, HERO, document).map(|()| (world, entity))
+    restore(&mut world, entity, WALKER, document).map(|()| (world, entity))
 }
 
 /// The rule of all three calls: what `advance` accepts could be loaded, and what `advance` and
@@ -860,7 +867,7 @@ fn what_is_returned_can_be_loaded() {
             loaded += 1;
             // One with copies of the Current Values, from a world that went on.
             go_to(&mut world, now + maker.pick(&[0.0, 0.5, 1.0, 40.0]));
-            match capture(&mut world, entity, HERO) {
+            match capture(&mut world, entity, WALKER) {
                 Ok(document) => {
                     load(&content, name, &document, 0.0).unwrap();
                     documents.push(document);
@@ -915,12 +922,12 @@ fn what_is_returned_can_be_loaded() {
 fn a_document_needs_an_entity_with_a_controller() {
     let (mut world, entity, document) = full();
     let bare = world.spawn();
-    let refused = restore(&mut world, bare, HERO, &document).unwrap_err();
+    let refused = restore(&mut world, bare, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::UnknownReference);
-    let error = capture(&mut world, bare, HERO).unwrap_err();
+    let error = capture(&mut world, bare, WALKER).unwrap_err();
     assert_eq!(error, CaptureError::NoController);
-    restore(&mut world, entity, HERO, &document).unwrap();
-    assert_eq!(capture(&mut world, entity, HERO), Ok(document));
+    restore(&mut world, entity, WALKER, &document).unwrap();
+    assert_eq!(capture(&mut world, entity, WALKER), Ok(document));
 }
 
 #[test]
@@ -945,7 +952,7 @@ fn a_name_that_the_content_lacks_stops_a_capture() {
         ..AbilityGrant::new(AbilityId::of("Kick"))
     };
     grant(&mut world, entity, kick).unwrap();
-    let error = capture(&mut world, entity, HERO).unwrap_err();
+    let error = capture(&mut world, entity, WALKER).unwrap_err();
     let missing = MissingContent::Input(InputId::of("Lost"));
     assert_eq!(error, CaptureError::Missing(missing));
 }
@@ -963,8 +970,8 @@ fn a_document_is_accepted_right_before_a_long_period_ends() {
         let (mut world, entity) = world(content(vec![endless()]));
         hit(&mut world, entity, "Burn");
         go_to(&mut world, period);
-        let document = capture(&mut world, entity, HERO).unwrap();
-        restore(&mut world, entity, HERO, &document).unwrap();
+        let document = capture(&mut world, entity, WALKER).unwrap();
+        restore(&mut world, entity, WALKER, &document).unwrap();
         let before = advance(
             &content(vec![endless()]),
             &document,
@@ -972,7 +979,7 @@ fn a_document_is_accepted_right_before_a_long_period_ends() {
             None,
         );
         let before = before.unwrap().document;
-        restore(&mut world, entity, HERO, &before).unwrap();
+        restore(&mut world, entity, WALKER, &before).unwrap();
     }
 }
 
@@ -1002,12 +1009,12 @@ fn an_effect_from_the_world_has_no_instigator() {
     let (mut world, entity) = world(content(vec![lasting("Mud", 5.0)]));
     hit(&mut world, entity, "Mud");
     apply_from_world(&mut world, entity, EffectSpec::new(EffectId::of("Mud"))).unwrap();
-    let document = capture(&mut world, entity, HERO).unwrap();
+    let document = capture(&mut world, entity, WALKER).unwrap();
     let instigators = document
         .active_effects
         .iter()
         .map(|r| r.instigator.as_deref());
-    assert_eq!(instigators.collect::<Vec<_>>(), [Some(HERO), None]);
+    assert_eq!(instigators.collect::<Vec<_>>(), [Some(WALKER), None]);
 }
 
 #[test]
@@ -1033,7 +1040,7 @@ fn a_document_can_leave_effects_out() {
     let first = hit(&mut world, entity, "Next");
     let second = hit(&mut world, entity, "Next");
 
-    let mut without = |handles: &[Handle]| capture_without(&mut world, entity, HERO, handles);
+    let mut without = |handles: &[Handle]| capture_without(&mut world, entity, WALKER, handles);
     let document = without(&[left_out, second]).unwrap();
     let handles: Vec<Digits> = document.active_effects.iter().map(|r| r.handle).collect();
     let all = without(&[]).unwrap().active_effects;
@@ -1054,7 +1061,7 @@ fn a_document_can_leave_effects_out() {
     assert_eq!(current(&world), 2.5e5);
     assert_eq!(view(&world, entity).unwrap().grants().len(), 2);
     // And the document loads.
-    restore(&mut world, entity, HERO, &document).unwrap();
+    restore(&mut world, entity, WALKER, &document).unwrap();
     assert_eq!(current(&world), 5e5);
     assert_eq!(view(&world, entity).unwrap().grants()[0].source, Some(kept));
 }
@@ -1080,7 +1087,7 @@ fn a_document_has_no_negative_zero() {
     };
     let (mut world, entity) = world(content(vec![void]));
     hit(&mut world, entity, "Void");
-    let mut document = capture(&mut world, entity, HERO).unwrap();
+    let mut document = capture(&mut world, entity, WALKER).unwrap();
     attribute(&mut document, "MaxHealth").base_value = -0.0;
     for attribute in document
         .attribute_sets
@@ -1089,12 +1096,12 @@ fn a_document_has_no_negative_zero() {
     {
         attribute.current_value = None;
     }
-    restore(&mut world, entity, HERO, &document).unwrap();
+    restore(&mut world, entity, WALKER, &document).unwrap();
     let current = view(&world, entity)
         .unwrap()
         .current(AttributeId::of(HEALTH));
     assert!(current.unwrap().is_sign_negative());
-    let mut saved = capture(&mut world, entity, HERO).unwrap();
+    let mut saved = capture(&mut world, entity, WALKER).unwrap();
     let max = attribute(&mut saved, "MaxHealth");
     assert!(max.base_value.is_sign_positive());
     let health = attribute(&mut saved, HEALTH).current_value.unwrap();
@@ -1106,9 +1113,9 @@ fn a_document_has_no_negative_zero() {
 #[test]
 fn an_unknown_attribute_is_named_if_there_is_one_controller() {
     let (mut world, entity) = world(content(vec![]));
-    let mut document = capture(&mut world, entity, HERO).unwrap();
+    let mut document = capture(&mut world, entity, WALKER).unwrap();
     attribute(&mut document, "MaxHealth").name = "Stamina".into();
-    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::UnknownReference);
     assert_eq!(refused.detail, "the attribute `Stamina` doesn't exist");
 
@@ -1125,7 +1132,7 @@ fn a_record_at_its_whole_period_is_refused() {
     let mut records = document.active_effects.iter_mut();
     let burn = records.find(|r| r.effect_class == "Burn").unwrap();
     burn.periodic_state.as_mut().unwrap().period_elapsed = 1.0;
-    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::ContentMismatch);
     assert_eq!(refused.detail, "`Burn` is further than its period");
 }
@@ -1140,10 +1147,10 @@ fn a_period_longer_than_the_clock_is_saved_before_it_executes() {
     let (mut world, entity) = world(content(vec![endless]));
     hit(&mut world, entity, "Age");
     go_to(&mut world, 1.0);
-    let document = capture(&mut world, entity, HERO).unwrap();
+    let document = capture(&mut world, entity, WALKER).unwrap();
     let state = document.active_effects[0].periodic_state.unwrap();
     assert_eq!(state.execution_count, 0);
-    restore(&mut world, entity, HERO, &document).unwrap();
+    restore(&mut world, entity, WALKER, &document).unwrap();
 }
 
 /// The ranks of restored effects are used up: an effect applied later goes after them, also on an
@@ -1153,8 +1160,8 @@ fn an_effect_applied_after_a_load_comes_after_the_restored_one() {
     let (mut world, first) = world(content(vec![burn("Burn", 9.0, 1.0)]));
     let second = spawn(&mut world);
     hit(&mut world, second, "Burn");
-    let document = capture(&mut world, second, HERO).unwrap();
-    restore(&mut world, second, HERO, &document).unwrap();
+    let document = capture(&mut world, second, WALKER).unwrap();
+    restore(&mut world, second, WALKER, &document).unwrap();
     hit(&mut world, first, "Burn");
     world.resource_mut::<Events>().take();
     go_to(&mut world, 1.5);
@@ -1168,13 +1175,13 @@ fn an_effect_applied_after_a_load_comes_after_the_restored_one() {
 #[test]
 fn a_large_current_value_may_differ_by_a_small_part() {
     let (mut world, entity) = world(content(vec![]));
-    let mut document = capture(&mut world, entity, HERO).unwrap();
+    let mut document = capture(&mut world, entity, WALKER).unwrap();
     let health = attribute(&mut document, HEALTH);
     assert_eq!(health.current_value, Some(1e6));
     health.current_value = Some(1e6 + 1e-4);
-    restore(&mut world, entity, HERO, &document).unwrap();
+    restore(&mut world, entity, WALKER, &document).unwrap();
     attribute(&mut document, HEALTH).current_value = Some(1e6 + 1e-2);
-    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::ValueMismatch);
 }
 
@@ -1190,7 +1197,7 @@ fn two_records_with_the_same_activation_order_are_malformed() {
         count += 1;
     }
     assert!(count >= 2);
-    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::Malformed);
     assert_eq!(
         refused.detail,
@@ -1239,10 +1246,10 @@ fn each_capture_error_says_what_went_wrong() {
 fn the_highest_execution_count_is_not_malformed() {
     let (mut world, entity, mut document) = full();
     burn_count(&mut document, LIMIT);
-    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::ClockMismatch, "{refused}");
     burn_count(&mut document, LIMIT + 1);
-    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::Malformed, "{refused}");
 }
 
@@ -1266,18 +1273,18 @@ fn nothing_periodic_is_saved_or_loaded_where_the_clock_has_stopped() {
     let stopped = Time::from_seconds(1e18).unwrap();
     let (mut live, entity) = world(endless());
     hit(&mut live, entity, "Burn");
-    let document = capture(&mut live, entity, HERO).unwrap();
+    let document = capture(&mut live, entity, WALKER).unwrap();
     kepler_ugas::advance(&mut live, stopped).unwrap();
-    let Err(CaptureError::Refused(refused)) = capture(&mut live, entity, HERO) else {
+    let Err(CaptureError::Refused(refused)) = capture(&mut live, entity, WALKER) else {
         panic!("a capture where the clock has stopped");
     };
     assert_eq!(refused.reason, Reason::ClockMismatch, "{refused}");
 
     let (mut early, entity) = world(endless());
-    restore(&mut early, entity, HERO, &document).unwrap();
+    restore(&mut early, entity, WALKER, &document).unwrap();
     let (mut late, entity) = world(endless());
     kepler_ugas::advance(&mut late, stopped).unwrap();
-    let refused = restore(&mut late, entity, HERO, &document).unwrap_err();
+    let refused = restore(&mut late, entity, WALKER, &document).unwrap_err();
     assert_eq!(refused.reason, Reason::ClockMismatch, "{refused}");
 }
 
@@ -1301,7 +1308,7 @@ fn a_record_of_a_period_too_short_is_refused() {
             effect.period.as_mut().unwrap().seconds = shortest / 2.0;
         }
         let (mut world, entity) = world(content(effects.clone()));
-        let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+        let refused = restore(&mut world, entity, WALKER, &document).unwrap_err();
         assert_eq!(refused.reason, Reason::ClockMismatch, "{name}: {refused}");
         let refused = advance(&content(effects), &document, 1.0, None).unwrap_err();
         assert_eq!(refused.reason, Reason::ClockMismatch, "{name}: {refused}");

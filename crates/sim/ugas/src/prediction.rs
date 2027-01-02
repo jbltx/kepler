@@ -1618,16 +1618,16 @@ mod tests {
     fn an_update_after_the_last_base_resolved_is_valid() {
         let definitions = Definitions {
             controllers: vec![ControllerDef {
-                name: "Hero".into(),
+                name: "Walker".into(),
                 ..ControllerDef::default()
             }],
             ..Definitions::default()
         };
         let mut world = World::new();
         crate::install(&mut world, Arc::new(Content::new(definitions).unwrap()));
-        let hero = world.spawn();
-        crate::add_controller(&mut world, hero, ControllerId::of("Hero"), 1).unwrap();
-        let state = capture(&world, hero).unwrap();
+        let walker = world.spawn();
+        crate::add_controller(&mut world, walker, ControllerId::of("Walker"), 1).unwrap();
+        let state = capture(&world, walker).unwrap();
         let p = Predictor {
             epoch: 1,
             limits: Limits::default(),

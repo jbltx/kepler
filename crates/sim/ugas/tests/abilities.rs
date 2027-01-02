@@ -1,4 +1,4 @@
-//! The arena demo's fireball, and what the corpus doesn't show of abilities.
+//! The yard demo's spark, and what the corpus doesn't show of abilities.
 
 use kepler_ecs::{Entity, Schedule, World};
 use kepler_math::Pcg32;
@@ -17,10 +17,10 @@ use kepler_ugas::{
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-const HERO: &str = "GC_PlayerCharacter";
-const GOBLIN: &str = "GC_Goblin";
-const FIREBALL: &str = "FireballAbility";
-const COOLDOWN: &str = "Cooldown.Ability.Fireball";
+const WALKER: &str = "GC_PlayerCharacter";
+const DUMMY: &str = "GC_Dummy";
+const SPARK: &str = "SparkAbility";
+const COOLDOWN: &str = "Cooldown.Ability.Spark";
 
 fn add(attribute: &str, magnitude: f64) -> Modifier {
     Modifier {
@@ -60,13 +60,13 @@ fn to_owner(effect: &str) -> Task {
     Task::ApplyEffectToOwner(EffectId::of(effect))
 }
 
-/// `gates/ugas/schemas/examples/fireball_ability.yaml`.
-fn fireball() -> AbilityDef {
+/// The ability of an example in `gates/ugas/schemas/examples`, with neutral names.
+fn spark() -> AbilityDef {
     let ids = |names: &[&str]| names.iter().map(|n| TagId::of(n)).collect();
     let tags = |names: &[&str]| names.iter().map(|n| Tag::new(n)).collect();
     AbilityDef {
-        name: FIREBALL.into(),
-        ability_tags: tags(&["Ability.Magic.Fireball", "Ability.Offensive"]),
+        name: SPARK.into(),
+        ability_tags: tags(&["Ability.Magic.Spark", "Ability.Offensive"]),
         required_tags: ids(&["State.CanCast"]),
         blocked_tags: ids(&[
             "State.Dead",
@@ -75,8 +75,8 @@ fn fireball() -> AbilityDef {
             "State.Disarmed.Magic",
         ]),
         owned_tags: tags(&["State.Casting", "State.Busy"]),
-        cost: Some(EffectId::of("ManaCostEffect_25")),
-        cooldown: Some(EffectId::of("FireballCooldown_5s")),
+        cost: Some(EffectId::of("EnergyCostEffect_25")),
+        cooldown: Some(EffectId::of("SparkCooldown_5s")),
         tasks: vec![
             Task::Presentation("PlayMontage".into()),
             Task::WaitDelay(0.5),
@@ -91,8 +91,8 @@ fn fireball() -> AbilityDef {
     }
 }
 
-/// The controllers and effects of the arena, next to the fireball in the same folder.
-fn arena() -> Definitions {
+/// The controllers and effects of the same example, with neutral names.
+fn yard() -> Definitions {
     let attribute = |name: &str, base, max| AttributeDef {
         name: name.into(),
         base,
@@ -106,14 +106,14 @@ fn arena() -> Definitions {
             attributes: vec![
                 attribute("Health", health, most()),
                 attribute("MaxHealth", 100.0, Bound::Value(9999.0)),
-                attribute("Mana", 100.0, Bound::Value(100.0)),
+                attribute("Energy", 100.0, Bound::Value(100.0)),
             ],
         }]
     };
     Definitions {
         effects: vec![
-            instant("ManaCostEffect_25", "Mana", -25.0),
-            lasting("FireballCooldown_5s", 5.0, COOLDOWN),
+            instant("EnergyCostEffect_25", "Energy", -25.0),
+            lasting("SparkCooldown_5s", 5.0, COOLDOWN),
             EffectDef {
                 modifiers: vec![Modifier {
                     magnitude: Magnitude::Curve {
@@ -133,22 +133,22 @@ fn arena() -> Definitions {
                 }),
                 modifiers: vec![add("Health", -5.0)],
                 effect_tags: vec![Tag::new("DamageType.Fire")],
-                ..lasting("LavaBurnEffect", 1.0, "State.Debuff.Burning")
+                ..lasting("AcidBurnEffect", 1.0, "State.Debuff.Burning")
             },
         ],
         controllers: vec![
             ControllerDef {
-                name: HERO.into(),
+                name: WALKER.into(),
                 attribute_sets: sets(100.0),
                 abilities: vec![AbilityGrant {
                     input: Some(InputId::of("Fire")),
-                    ..AbilityGrant::new(AbilityId::of(FIREBALL))
+                    ..AbilityGrant::new(AbilityId::of(SPARK))
                 }],
                 owned_tags: vec![Tag::new("State.Alive"), Tag::new("State.CanCast")],
                 team: Some("Player".into()),
             },
             ControllerDef {
-                name: GOBLIN.into(),
+                name: DUMMY.into(),
                 attribute_sets: sets(60.0),
                 owned_tags: vec![Tag::new("State.Alive")],
                 team: Some("Enemy".into()),
@@ -159,16 +159,16 @@ fn arena() -> Definitions {
             name: "DamageByLevel".into(),
             points: vec![(1.0, 25.0), (5.0, 60.0), (10.0, 90.0)],
         }],
-        abilities: vec![fireball()],
+        abilities: vec![spark()],
         inputs: vec!["Fire".into()],
     }
 }
 
-struct Arena {
+struct Yard {
     world: World,
-    hero: Entity,
+    walker: Entity,
     /// The first one is nearer.
-    goblins: [Entity; 2],
+    dummies: [Entity; 2],
 }
 
 fn spawn(world: &mut World, config: &str, position: [f64; 3]) -> Entity {
@@ -178,23 +178,23 @@ fn spawn(world: &mut World, config: &str, position: [f64; 3]) -> Entity {
     entity
 }
 
-fn play(definitions: Definitions) -> Arena {
+fn play(definitions: Definitions) -> Yard {
     let content = Content::new(definitions).unwrap();
     assert_eq!(content.warnings(), []);
     let mut world = World::new();
     install(&mut world, Arc::new(content));
-    let hero = spawn(&mut world, HERO, [0.0, 0.0, 0.0]);
-    let goblins = [[5.0, 0.0, 3.0], [-4.0, 0.0, 6.0]].map(|at| spawn(&mut world, GOBLIN, at));
-    Arena {
+    let walker = spawn(&mut world, WALKER, [0.0, 0.0, 0.0]);
+    let dummies = [[5.0, 0.0, 3.0], [-4.0, 0.0, 6.0]].map(|at| spawn(&mut world, DUMMY, at));
+    Yard {
         world,
-        hero,
-        goblins,
+        walker,
+        dummies,
     }
 }
 
-/// The arena with a hero who has one more ability, and nobody has any other effect than these.
-fn with(effects: Vec<EffectDef>, abilities: Vec<AbilityDef>) -> Arena {
-    let mut definitions = arena();
+/// The yard with a walker who has one more ability, and nobody has any other effect than these.
+fn with(effects: Vec<EffectDef>, abilities: Vec<AbilityDef>) -> Yard {
+    let mut definitions = yard();
     let grants = abilities.iter().map(|a| AbilityId::of(&a.name));
     definitions.controllers[0]
         .abilities
@@ -204,18 +204,18 @@ fn with(effects: Vec<EffectDef>, abilities: Vec<AbilityDef>) -> Arena {
     play(definitions)
 }
 
-impl Arena {
+impl Yard {
     fn go_to(&mut self, seconds: f64) {
         kepler_ugas::advance(&mut self.world, at(seconds)).unwrap();
     }
 
     fn cast(&mut self, ability: &str) -> Result<GrantHandle, NotActivated> {
-        activate_by_name(&mut self.world, self.hero, AbilityId::of(ability), None)
+        activate_by_name(&mut self.world, self.walker, AbilityId::of(ability), None)
     }
 
     fn cast_at(&mut self, ability: &str, target: Entity) -> Result<GrantHandle, NotActivated> {
         let ability = AbilityId::of(ability);
-        activate_by_name(&mut self.world, self.hero, ability, Some(target))
+        activate_by_name(&mut self.world, self.walker, ability, Some(target))
     }
 
     fn hit(&mut self, entity: Entity, effect: &str) -> kepler_ugas::Handle {
@@ -234,11 +234,11 @@ impl Arena {
     }
 
     fn healths(&self) -> [f64; 2] {
-        self.goblins.map(|goblin| self.value(goblin, "Health"))
+        self.dummies.map(|dummy| self.value(dummy, "Health"))
     }
 
     fn is_active(&self, grant: GrantHandle) -> bool {
-        view(&self.world, self.hero).unwrap().is_active(grant)
+        view(&self.world, self.walker).unwrap().is_active(grant)
     }
 
     /// What abilities did since the last call.
@@ -257,20 +257,20 @@ fn at(seconds: f64) -> Time {
     Time::from_seconds(seconds).unwrap()
 }
 
-/// `playtests/cast-fireball.json` of the arena sample, by 60 Hz ticks. With `reloads`, each tick
+/// `playtests/cast-spark.json` of the yard sample, by 60 Hz ticks. With `reloads`, each tick
 /// starts in a new world, loaded from a save.
-fn cast_fireball(reloads: bool) -> Vec<u64> {
-    let Arena {
+fn cast_spark(reloads: bool) -> Vec<u64> {
+    let Yard {
         mut world,
-        hero,
-        goblins,
-    } = play(arena());
+        walker,
+        dummies,
+    } = play(yard());
     let mut schedule = Schedule::new();
     schedule.add("ugas", kepler_ugas::tick);
     let mut hashes = vec![];
     for tick in 0..400 {
         if [6, 100, 310].contains(&tick) {
-            let results = trigger(&mut world, hero, InputId::of("Fire"), None);
+            let results = trigger(&mut world, walker, InputId::of("Fire"), None);
             let results: Vec<_> = results.into_iter().map(|(_, result)| result).collect();
             let expected = if tick == 100 {
                 Err(NotActivated::OnCooldown)
@@ -282,7 +282,7 @@ fn cast_fireball(reloads: bool) -> Vec<u64> {
         if reloads {
             let save = world.save().unwrap();
             world = World::new();
-            install(&mut world, Arc::new(Content::new(arena()).unwrap()));
+            install(&mut world, Arc::new(Content::new(yard()).unwrap()));
             world.load(&save).unwrap();
             let expected = Time::from_ticks(world.tick());
             kepler_ugas::check(&world, Some(expected)).unwrap();
@@ -295,7 +295,7 @@ fn cast_fireball(reloads: bool) -> Vec<u64> {
             let view = view(&world, entity).unwrap();
             view.current(AttributeId::of(name)).unwrap()
         };
-        let has = |tag| view(&world, hero).unwrap().tag_count(TagId::of(tag)) > 0;
+        let has = |tag| view(&world, walker).unwrap().tag_count(TagId::of(tag)) > 0;
         // What is due when a tick ends happens in the next one.
         let (casts, hits) = match done {
             ..=6 => (0.0, 0.0),
@@ -304,10 +304,10 @@ fn cast_fireball(reloads: bool) -> Vec<u64> {
             311..341 => (2.0, 1.0),
             _ => (2.0, 2.0),
         };
-        assert_eq!(value(hero, "Mana"), 100.0 - 25.0 * casts, "{done}");
-        assert_eq!(value(hero, "Health"), 100.0, "{done}");
-        assert_eq!(value(goblins[0], "Health"), 60.0 - 25.0 * hits, "{done}");
-        assert_eq!(value(goblins[1], "Health"), 60.0, "{done}");
+        assert_eq!(value(walker, "Energy"), 100.0 - 25.0 * casts, "{done}");
+        assert_eq!(value(walker, "Health"), 100.0, "{done}");
+        assert_eq!(value(dummies[0], "Health"), 60.0 - 25.0 * hits, "{done}");
+        assert_eq!(value(dummies[1], "Health"), 60.0, "{done}");
         assert_eq!(has("State.Casting"), casts > hits, "{done}");
         let cools = (7..307).contains(&done) || done > 310;
         assert_eq!(has(COOLDOWN), cools, "{done}");
@@ -316,25 +316,27 @@ fn cast_fireball(reloads: bool) -> Vec<u64> {
 }
 
 #[test]
-fn the_hero_of_the_arena_casts_a_fireball() {
-    let hashes = cast_fireball(false);
-    assert_eq!(hashes, cast_fireball(true));
+fn the_walker_of_the_yard_casts_a_spark() {
+    let hashes = cast_spark(false);
+    assert_eq!(hashes, cast_spark(true));
 }
 
 #[test]
 fn a_cast_tells_when_to_show_what() {
-    let mut arena = play(arena());
-    let grant = arena.cast(FIREBALL).unwrap();
-    assert!(arena.is_active(grant));
-    arena.go_to(1.0);
-    assert!(!arena.is_active(grant));
-    let events = arena.world.resource::<Events>().abilities().to_vec();
-    assert!(events.iter().all(|e| {
-        (e.owner, e.grant, e.ability) == (arena.hero, grant, AbilityId::of(FIREBALL))
-    }));
+    let mut yard = play(yard());
+    let grant = yard.cast(SPARK).unwrap();
+    assert!(yard.is_active(grant));
+    yard.go_to(1.0);
+    assert!(!yard.is_active(grant));
+    let events = yard.world.resource::<Events>().abilities().to_vec();
+    assert!(
+        events.iter().all(|e| {
+            (e.owner, e.grant, e.ability) == (yard.walker, grant, AbilityId::of(SPARK))
+        })
+    );
     let hit = at(0.5);
     assert_eq!(
-        arena.ability_events(),
+        yard.ability_events(),
         [
             (Time::ZERO, Kind::Activated),
             (Time::ZERO, Kind::Presentation(0)),
@@ -346,7 +348,7 @@ fn a_cast_tells_when_to_show_what() {
 
 /// From the cast to the last of the burn, on another entity than the caster.
 #[test]
-fn a_fireball_can_burn() {
+fn a_spark_can_burn() {
     let burn = EffectDef {
         period: Some(Period {
             seconds: 1.0,
@@ -361,22 +363,22 @@ fn a_fireball_can_burn() {
         ..AbilityDef::default()
     };
     let start = || {
-        let mut arena = with(vec![burn.clone()], vec![scorch.clone()]);
-        let far = arena.goblins[1];
-        arena.cast_at("Scorch", far).unwrap();
-        (arena, far)
+        let mut yard = with(vec![burn.clone()], vec![scorch.clone()]);
+        let far = yard.dummies[1];
+        yard.cast_at("Scorch", far).unwrap();
+        (yard, far)
     };
-    let (mut arena, far) = start();
+    let (mut yard, far) = start();
     for (seconds, health, burns) in [(0.4, 60.0, false), (2.6, 52.0, true), (9.0, 48.0, false)] {
-        arena.go_to(seconds);
-        assert_eq!(arena.healths(), [60.0, health], "{seconds}");
-        assert_eq!(arena.has(far, "State.Debuff.Burning"), burns, "{seconds}");
-        assert!(!arena.has(arena.hero, "State.Debuff.Burning"));
+        yard.go_to(seconds);
+        assert_eq!(yard.healths(), [60.0, health], "{seconds}");
+        assert_eq!(yard.has(far, "State.Debuff.Burning"), burns, "{seconds}");
+        assert!(!yard.has(yard.walker, "State.Debuff.Burning"));
     }
     // All of it inside one call.
-    let (mut arena, _) = start();
-    arena.go_to(9.0);
-    assert_eq!(arena.healths(), [60.0, 48.0]);
+    let (mut yard, _) = start();
+    yard.go_to(9.0);
+    assert_eq!(yard.healths(), [60.0, 48.0]);
 }
 
 /// Each reason in its place among the checks, and none of them changes anything.
@@ -397,13 +399,13 @@ fn an_ability_that_cannot_start_changes_nothing() {
     // The cost is paid before the cooldown turns out to be impossible.
     let jinxed = AbilityDef {
         name: "Jinxed".into(),
-        cost: Some(EffectId::of("ManaCostEffect_25")),
+        cost: Some(EffectId::of("EnergyCostEffect_25")),
         cooldown: Some(EffectId::of("Jinx")),
         ..AbilityDef::default()
     };
     let effects = vec![
         lasting("Stun", 9.0, "State.Stunned.Hard"),
-        instant("Drain", "Mana", -80.0),
+        instant("Drain", "Energy", -80.0),
         EffectDef {
             blocked_tags: vec![TagId::of("State.Alive")],
             ..lasting("Jinx", 1.0, "Cooldown.Jinx")
@@ -415,71 +417,71 @@ fn an_ability_that_cannot_start_changes_nothing() {
             vec![guard.clone(), snipe.clone(), jinxed.clone()],
         )
     };
-    let refuse = |arena: &mut Arena, ability: &str, target, why| {
-        let before = arena.world.save().unwrap();
-        let owner = arena.hero;
-        let result = activate_by_name(&mut arena.world, owner, AbilityId::of(ability), target);
+    let refuse = |yard: &mut Yard, ability: &str, target, why| {
+        let before = yard.world.save().unwrap();
+        let owner = yard.walker;
+        let result = activate_by_name(&mut yard.world, owner, AbilityId::of(ability), target);
         assert_eq!(result, Err(why));
-        assert!(arena.world.save().unwrap() == before, "{why}");
+        assert!(yard.world.save().unwrap() == before, "{why}");
     };
 
-    let mut arena = new();
-    refuse(&mut arena, "Punch", None, NotActivated::NotGranted);
-    arena.cast(FIREBALL).unwrap();
-    refuse(&mut arena, FIREBALL, None, NotActivated::Active);
-    arena.go_to(1.0);
-    refuse(&mut arena, FIREBALL, None, NotActivated::OnCooldown);
+    let mut yard = new();
+    refuse(&mut yard, "Punch", None, NotActivated::NotGranted);
+    yard.cast(SPARK).unwrap();
+    refuse(&mut yard, SPARK, None, NotActivated::Active);
+    yard.go_to(1.0);
+    refuse(&mut yard, SPARK, None, NotActivated::OnCooldown);
 
-    let mut arena = new();
-    let (hero, [near, far]) = (arena.hero, arena.goblins);
-    arena.hit(hero, "Drain");
-    refuse(&mut arena, FIREBALL, None, NotActivated::CantPay);
-    arena.cast("Guard").unwrap();
-    refuse(&mut arena, FIREBALL, None, NotActivated::BlockedByAbility);
-    arena.hit(hero, "Stun");
-    refuse(&mut arena, FIREBALL, None, NotActivated::BlockedTag);
+    let mut yard = new();
+    let (walker, [near, far]) = (yard.walker, yard.dummies);
+    yard.hit(walker, "Drain");
+    refuse(&mut yard, SPARK, None, NotActivated::CantPay);
+    yard.cast("Guard").unwrap();
+    refuse(&mut yard, SPARK, None, NotActivated::BlockedByAbility);
+    yard.hit(walker, "Stun");
+    refuse(&mut yard, SPARK, None, NotActivated::BlockedTag);
 
-    let ball = AbilityGrant::new(AbilityId::of(FIREBALL));
-    let ball = grant(&mut arena.world, near, ball).unwrap();
-    let result = activate(&mut arena.world, near, ball, None);
+    let ball = AbilityGrant::new(AbilityId::of(SPARK));
+    let ball = grant(&mut yard.world, near, ball).unwrap();
+    let result = activate(&mut yard.world, near, ball, None);
     assert_eq!(result, Err(NotActivated::MissingTag));
 
-    refuse(&mut arena, "Snipe", Some(near), NotActivated::OutOfRange);
-    refuse(&mut arena, "Snipe", Some(hero), NotActivated::WrongTarget);
-    arena.world.insert(
+    refuse(&mut yard, "Snipe", Some(near), NotActivated::OutOfRange);
+    refuse(&mut yard, "Snipe", Some(walker), NotActivated::WrongTarget);
+    yard.world.insert(
         far,
         Anchor {
             position: [3.0, 4.0, 0.0],
         },
     );
-    arena.cast_at("Snipe", far).unwrap();
-    arena.world.despawn(far);
-    refuse(&mut arena, "Snipe", Some(far), NotActivated::OutOfRange);
+    yard.cast_at("Snipe", far).unwrap();
+    yard.world.despawn(far);
+    refuse(&mut yard, "Snipe", Some(far), NotActivated::OutOfRange);
 
-    let mut arena = new();
+    let mut yard = new();
     let why = NotActivated::Rejected(Rejected::BlockedTag);
-    refuse(&mut arena, "Jinxed", None, why);
-    assert_eq!(arena.effect_events(), []);
+    refuse(&mut yard, "Jinxed", None, why);
+    assert_eq!(yard.effect_events(), []);
 
-    let mut arena = new();
-    let (world, bare) = (&mut arena.world, arena.goblins[0]);
+    let mut yard = new();
+    let (world, bare) = (&mut yard.world, yard.dummies[0]);
     world.remove::<Anchor>(bare);
-    world.despawn(arena.hero);
-    let result = activate(world, arena.hero, ball, None);
+    world.despawn(yard.walker);
+    let result = activate(world, yard.walker, ball, None);
     assert_eq!(result, Err(NotActivated::NotGranted));
-    assert_eq!(trigger(world, arena.hero, InputId::of("Fire"), None), []);
-    assert!(!cancel(world, arena.hero, ball) && !cancel(world, bare, ball));
-    assert!(!set_team(world, arena.hero, None));
+    assert_eq!(trigger(world, yard.walker, InputId::of("Fire"), None), []);
+    assert!(!cancel(world, yard.walker, ball) && !cancel(world, bare, ball));
+    assert!(!set_team(world, yard.walker, None));
 }
 
-/// Takes 1 to 60 mana, and adds as much to `MaxHealth`, which shows it without a clamp.
+/// Takes 1 to 60 energy, and adds as much to `MaxHealth`, which shows it without a clamp.
 #[derive(Debug)]
 struct Gamble;
 
 impl Calculation for Gamble {
     fn execute(&self, random: &mut Pcg32) -> Vec<Change> {
         let stake = f64::from(random.next_int(1, 61).unwrap());
-        let changes = [("Mana", -stake), ("MaxHealth", stake)];
+        let changes = [("Energy", -stake), ("MaxHealth", stake)];
         let changes = changes.map(|(attribute, magnitude)| Change {
             attribute: AttributeId::of(attribute),
             operation: Operation::Add,
@@ -495,32 +497,36 @@ fn a_random_cost_is_the_one_that_was_shown() {
     let stake = EffectDef {
         modifiers: vec![],
         calculations: vec![Arc::new(Gamble)],
-        ..instant("Stake", "Mana", 0.0)
+        ..instant("Stake", "Energy", 0.0)
     };
     let bet = AbilityDef {
         name: "Bet".into(),
         cost: Some(EffectId::of("Stake")),
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![stake], vec![bet]);
-    let hero = arena.hero;
+    let mut yard = with(vec![stake], vec![bet]);
+    let walker = yard.walker;
     for seed in 0..200 {
-        add_controller(&mut arena.world, hero, ControllerId::of(HERO), seed).unwrap();
+        add_controller(&mut yard.world, walker, ControllerId::of(WALKER), seed).unwrap();
         loop {
-            let before = arena.world.save().unwrap();
+            let before = yard.world.save().unwrap();
             let stake = EffectSpec::new(EffectId::of("Stake"));
-            let affordable = view(&arena.world, hero).unwrap().affordable(stake);
-            let mana = arena.value(hero, "Mana");
-            let result = arena.cast("Bet").map(|_| ());
+            let affordable = view(&yard.world, walker).unwrap().affordable(stake);
+            let energy = yard.value(walker, "Energy");
+            let result = yard.cast("Bet").map(|_| ());
             if !affordable {
-                assert_eq!(result, Err(NotActivated::CantPay), "{seed}: {mana}");
-                assert!(arena.world.save().unwrap() == before, "{seed}: {mana}");
+                assert_eq!(result, Err(NotActivated::CantPay), "{seed}: {energy}");
+                assert!(yard.world.save().unwrap() == before, "{seed}: {energy}");
                 break;
             }
-            assert_eq!(result, Ok(()), "{seed}: {mana}");
+            assert_eq!(result, Ok(()), "{seed}: {energy}");
             // What was paid is what was checked: nothing had to be clamped.
-            let paid = arena.value(hero, "MaxHealth") - 100.0;
-            assert_eq!(arena.value(hero, "Mana"), 100.0 - paid, "{seed}: {mana}");
+            let paid = yard.value(walker, "MaxHealth") - 100.0;
+            assert_eq!(
+                yard.value(walker, "Energy"),
+                100.0 - paid,
+                "{seed}: {energy}"
+            );
         }
     }
 }
@@ -550,7 +556,7 @@ fn channel(name: &str) -> AbilityDef {
         name: name.into(),
         ability_tags: vec![Tag::new("Ability.Channel")],
         owned_tags: vec![Tag::new("State.Channeling")],
-        cost: Some(EffectId::of("ManaCostEffect_25")),
+        cost: Some(EffectId::of("EnergyCostEffect_25")),
         tasks: vec![
             to_owner("Aura"),
             Task::WaitDelay(4.0),
@@ -572,32 +578,32 @@ fn a_cancelled_ability_only_cleans_up() {
         ..AbilityDef::default()
     };
     let effects = vec![lasting("Aura", 60.0, "State.Aura")];
-    let mut arena = with(effects, vec![channel("Channel"), interrupt]);
-    let hero = arena.hero;
-    let channel = arena.cast("Channel").unwrap();
-    arena.cast(FIREBALL).unwrap();
-    assert!(arena.has(hero, "State.Aura") && arena.has(hero, "State.Channeling"));
-    arena.ability_events();
+    let mut yard = with(effects, vec![channel("Channel"), interrupt]);
+    let walker = yard.walker;
+    let channel = yard.cast("Channel").unwrap();
+    yard.cast(SPARK).unwrap();
+    assert!(yard.has(walker, "State.Aura") && yard.has(walker, "State.Channeling"));
+    yard.ability_events();
 
-    let interrupt = arena.cast("Interrupt").unwrap();
-    assert!(!arena.is_active(channel) && arena.is_active(interrupt));
-    assert!(!arena.has(hero, "State.Aura") && !arena.has(hero, "State.Channeling"));
-    assert!(arena.has(hero, "State.Casting"), "the fireball goes on");
-    assert_eq!(arena.value(hero, "Mana"), 50.0, "nothing is paid back");
-    let kinds: Vec<_> = arena.ability_events().into_iter().map(|e| e.1).collect();
+    let interrupt = yard.cast("Interrupt").unwrap();
+    assert!(!yard.is_active(channel) && yard.is_active(interrupt));
+    assert!(!yard.has(walker, "State.Aura") && !yard.has(walker, "State.Channeling"));
+    assert!(yard.has(walker, "State.Casting"), "the spark goes on");
+    assert_eq!(yard.value(walker, "Energy"), 50.0, "nothing is paid back");
+    let kinds: Vec<_> = yard.ability_events().into_iter().map(|e| e.1).collect();
     assert_eq!(kinds, [Kind::Activated, Kind::Cancelled]);
-    arena.go_to(9.0);
-    assert_eq!(arena.healths(), [35.0, 60.0], "only the fireball hits");
+    yard.go_to(9.0);
+    assert_eq!(yard.healths(), [35.0, 60.0], "only the spark hits");
 
-    let channel = arena.cast("Channel").unwrap();
-    assert!(cancel(&mut arena.world, hero, channel));
-    assert!(!cancel(&mut arena.world, hero, channel));
-    assert!(!arena.has(hero, "State.Aura"));
-    let channel = arena.cast("Channel").unwrap();
+    let channel = yard.cast("Channel").unwrap();
+    assert!(cancel(&mut yard.world, walker, channel));
+    assert!(!cancel(&mut yard.world, walker, channel));
+    assert!(!yard.has(walker, "State.Aura"));
+    let channel = yard.cast("Channel").unwrap();
     // This grant is of the configuration, and no effect holds it.
-    assert!(ungrant(&mut arena.world, hero, channel));
-    assert!(!arena.has(hero, "State.Aura") && !arena.has(hero, "State.Channeling"));
-    assert_eq!(arena.cast("Channel"), Err(NotActivated::NotGranted));
+    assert!(ungrant(&mut yard.world, walker, channel));
+    assert!(!yard.has(walker, "State.Aura") && !yard.has(walker, "State.Channeling"));
+    assert_eq!(yard.cast("Channel"), Err(NotActivated::NotGranted));
 }
 
 /// UGAS §9.8 rule 4: the ability ends while its effect is still there, then the effect goes.
@@ -621,45 +627,45 @@ fn an_ability_ends_with_the_effect_that_granted_it() {
         granted_abilities: vec![AbilityGrant::new(AbilityId::of("Throw"))],
         ..lasting("Rod", 9.0, "Item.Rod")
     };
-    let mut definitions = arena();
+    let mut definitions = yard();
     let aura = lasting("Aura", 60.0, "State.Aura");
     definitions.effects.extend([staff("Staff"), rod, aura]);
     definitions.abilities.extend([channel("Channel"), throw]);
-    let mut arena = play(definitions);
-    let hero = arena.hero;
+    let mut yard = play(definitions);
+    let walker = yard.walker;
 
     for expires in [true, false] {
-        let staff = arena.hit(hero, "Staff");
-        let channel = arena.cast("Channel").unwrap();
-        arena.effect_events();
+        let staff = yard.hit(walker, "Staff");
+        let channel = yard.cast("Channel").unwrap();
+        yard.effect_events();
         if expires {
-            arena.go_to(3.0);
+            yard.go_to(3.0);
         } else {
-            assert_eq!(remove(&mut arena.world, hero, staff), Ok(true));
+            assert_eq!(remove(&mut yard.world, walker, staff), Ok(true));
         }
         let end = if expires {
             EventKind::Expired
         } else {
             EventKind::Removed
         };
-        let events = arena.effect_events();
+        let events = yard.effect_events();
         let expected = [
             (EffectId::of("Aura"), EventKind::Removed),
             (EffectId::of("Staff"), end),
         ];
         assert_eq!(events, expected);
-        assert!(!arena.is_active(channel) && !arena.has(hero, "State.Channeling"));
-        assert_eq!(arena.cast("Channel"), Err(NotActivated::NotGranted));
+        assert!(!yard.is_active(channel) && !yard.has(walker, "State.Channeling"));
+        assert_eq!(yard.cast("Channel"), Err(NotActivated::NotGranted));
     }
 
-    arena.hit(hero, "Aura");
-    arena.hit(hero, "Rod");
-    arena.ability_events();
-    arena.cast("Throw").unwrap();
-    let kinds: Vec<_> = arena.ability_events().into_iter().map(|e| e.1).collect();
+    yard.hit(walker, "Aura");
+    yard.hit(walker, "Rod");
+    yard.ability_events();
+    yard.cast("Throw").unwrap();
+    let kinds: Vec<_> = yard.ability_events().into_iter().map(|e| e.1).collect();
     assert_eq!(kinds, [Kind::Activated, Kind::Cancelled]);
-    assert!(!arena.has(hero, "Item.Rod") && !arena.has(hero, "State.Aura"));
-    assert_eq!(arena.healths(), [60.0, 60.0]);
+    assert!(!yard.has(walker, "Item.Rod") && !yard.has(walker, "State.Aura"));
+    assert_eq!(yard.healths(), [60.0, 60.0]);
 }
 
 /// UGAS §10.7 rule 8, for an execution and an expiry at once.
@@ -670,7 +676,7 @@ fn a_wait_ends_before_the_effects_of_its_instant() {
             seconds: 0.5,
             execute_on_application: false,
         }),
-        modifiers: vec![add("Mana", -1.0)],
+        modifiers: vec![add("Energy", -1.0)],
         ..lasting("Shield", 1.0, "State.Shield")
     };
     let block = AbilityDef {
@@ -684,34 +690,34 @@ fn a_wait_ends_before_the_effects_of_its_instant() {
         ],
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![shield], vec![block]);
-    arena.cast("Block").unwrap();
-    arena.go_to(5.0);
-    assert_eq!(arena.value(arena.hero, "Mana"), 99.0);
+    let mut yard = with(vec![shield], vec![block]);
+    yard.cast("Block").unwrap();
+    yard.go_to(5.0);
+    assert_eq!(yard.value(yard.walker, "Energy"), 99.0);
     let shield = EffectId::of("Shield");
     let kinds = [EventKind::Applied, EventKind::Executed, EventKind::Removed];
-    assert_eq!(arena.effect_events(), kinds.map(|kind| (shield, kind)));
+    assert_eq!(yard.effect_events(), kinds.map(|kind| (shield, kind)));
 }
 
 /// Waits of one instant go on in the order they began, whoever waits.
 #[test]
 fn waits_keep_their_order_on_all_controllers() {
-    let duel = AbilityDef {
-        name: "Duel".into(),
+    let challenge = AbilityDef {
+        name: "Challenge".into(),
         tasks: vec![Task::WaitDelay(1.0), to_target("Stun")],
         required_tags: vec![TagId::of("State.Alive")],
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![lasting("Stun", 9.0, "State.Stunned")], vec![duel]);
-    let (hero, goblin) = (arena.hero, arena.goblins[0]);
-    let duel = AbilityGrant::new(AbilityId::of("Duel"));
-    let of_goblin = grant(&mut arena.world, goblin, duel).unwrap();
-    activate(&mut arena.world, goblin, of_goblin, Some(hero)).unwrap();
-    arena.cast_at("Duel", goblin).unwrap();
-    arena.go_to(1.5);
-    let events = arena.world.resource::<Events>().as_slice().to_vec();
+    let mut yard = with(vec![lasting("Stun", 9.0, "State.Stunned")], vec![challenge]);
+    let (walker, dummy) = (yard.walker, yard.dummies[0]);
+    let challenge = AbilityGrant::new(AbilityId::of("Challenge"));
+    let of_dummy = grant(&mut yard.world, dummy, challenge).unwrap();
+    activate(&mut yard.world, dummy, of_dummy, Some(walker)).unwrap();
+    yard.cast_at("Challenge", dummy).unwrap();
+    yard.go_to(1.5);
+    let events = yard.world.resource::<Events>().as_slice().to_vec();
     let targets: Vec<_> = events.iter().map(|e| e.target).collect();
-    assert_eq!(targets, [hero, goblin]);
+    assert_eq!(targets, [walker, dummy]);
 }
 
 #[test]
@@ -728,63 +734,63 @@ fn a_hit_that_fails_does_not_stop_the_ability() {
         tasks: vec![to_target("Smite"), to_owner("Glow")],
         ..AbilityDef::default()
     };
-    let mut arena = with(effects, vec![smite]);
-    arena.cast("Smite").unwrap();
+    let mut yard = with(effects, vec![smite]);
+    yard.cast("Smite").unwrap();
     let rejected = EventKind::Rejected(Rejected::BlockedTag);
     assert_eq!(
-        arena.effect_events(),
+        yard.effect_events(),
         [
             (EffectId::of("Smite"), rejected),
             (EffectId::of("Glow"), EventKind::Applied)
         ]
     );
-    assert_eq!(arena.healths(), [60.0, 60.0]);
+    assert_eq!(yard.healths(), [60.0, 60.0]);
 }
 
 #[test]
 fn a_target_can_go_away_during_the_cast() {
-    let mut arena = play(arena());
-    let [near, far] = arena.goblins;
-    let ball = arena.cast_at(FIREBALL, far).unwrap();
-    arena.world.despawn(far);
-    arena.go_to(1.0);
-    assert!(!arena.is_active(ball));
-    assert_eq!(arena.value(near, "Health"), 60.0, "nobody else is hit");
+    let mut yard = play(yard());
+    let [near, far] = yard.dummies;
+    let ball = yard.cast_at(SPARK, far).unwrap();
+    yard.world.despawn(far);
+    yard.go_to(1.0);
+    assert!(!yard.is_active(ball));
+    assert_eq!(yard.value(near, "Health"), 60.0, "nobody else is hit");
 
     // The hit looks at where they are then, not at the start.
-    arena.go_to(6.0);
-    arena.cast_at(FIREBALL, near).unwrap();
+    yard.go_to(6.0);
+    yard.cast_at(SPARK, near).unwrap();
     let away = Anchor {
         position: [20.0, 0.0, 0.001],
     };
-    arena.world.insert(near, away);
-    arena.go_to(12.0);
-    assert_eq!(arena.value(near, "Health"), 60.0);
-    arena.cast(FIREBALL).unwrap();
+    yard.world.insert(near, away);
+    yard.go_to(12.0);
+    assert_eq!(yard.value(near, "Health"), 60.0);
+    yard.cast(SPARK).unwrap();
     let edge = Anchor {
         position: [0.0, 12.0, 16.0],
     };
-    arena.world.insert(near, edge);
-    arena.go_to(18.0);
-    assert_eq!(arena.value(near, "Health"), 35.0);
+    yard.world.insert(near, edge);
+    yard.go_to(18.0);
+    assert_eq!(yard.value(near, "Health"), 35.0);
 }
 
 /// A range is measured from the caster, wherever it stands.
 #[test]
 fn a_range_starts_at_the_caster() {
-    let mut arena = play(arena());
-    let [near, far] = arena.goblins;
+    let mut yard = play(yard());
+    let [near, far] = yard.dummies;
     for (entity, [x, y, z]) in [
-        (arena.hero, [0.0, 0.0, 0.0]),
+        (yard.walker, [0.0, 0.0, 0.0]),
         (near, [5.0, 0.0, 3.0]),
         (far, [-4.0, 0.0, 6.0]),
     ] {
         let position = [x + 100.0, y - 40.0, z + 70.0];
-        arena.world.insert(entity, Anchor { position });
+        yard.world.insert(entity, Anchor { position });
     }
-    arena.cast(FIREBALL).unwrap();
-    arena.go_to(1.0);
-    assert_eq!(arena.healths(), [35.0, 60.0]);
+    yard.cast(SPARK).unwrap();
+    yard.go_to(1.0);
+    assert_eq!(yard.healths(), [35.0, 60.0]);
 }
 
 /// UGAS §10.8 rule 1: only a range or an affiliation of the ability itself stops the activation.
@@ -792,7 +798,7 @@ fn a_range_starts_at_the_caster() {
 fn a_target_can_be_gone_before_the_cast() {
     let doom = |name: &str, max_range, target| AbilityDef {
         name: name.into(),
-        cost: Some(EffectId::of("ManaCostEffect_25")),
+        cost: Some(EffectId::of("EnergyCostEffect_25")),
         cooldown: Some(EffectId::of("Rest")),
         max_range,
         target,
@@ -808,25 +814,25 @@ fn a_target_can_be_gone_before_the_cast() {
         doom("Any", None, Some(Affiliation::Any)),
         doom("Free", None, None),
     ];
-    let mut arena = with(vec![lasting("Rest", 5.0, "Cooldown.Rest")], abilities);
-    let (hero, [near, gone]) = (arena.hero, arena.goblins);
-    arena.world.despawn(gone);
-    let before = arena.world.save().unwrap();
+    let mut yard = with(vec![lasting("Rest", 5.0, "Cooldown.Rest")], abilities);
+    let (walker, [near, gone]) = (yard.walker, yard.dummies);
+    yard.world.despawn(gone);
+    let before = yard.world.save().unwrap();
     for (ability, why) in [
         ("Near", NotActivated::OutOfRange),
         ("Any", NotActivated::WrongTarget),
     ] {
-        assert_eq!(arena.cast_at(ability, gone), Err(why));
-        assert!(arena.world.save().unwrap() == before, "{ability}");
+        assert_eq!(yard.cast_at(ability, gone), Err(why));
+        assert!(yard.world.save().unwrap() == before, "{ability}");
     }
 
-    let free = arena.cast_at("Free", gone).unwrap();
-    assert!(arena.is_active(free));
-    arena.go_to(1.0);
-    assert!(!arena.is_active(free));
-    assert_eq!(arena.value(hero, "Mana"), 75.0);
-    assert!(arena.has(hero, "Cooldown.Rest"));
-    assert_eq!(arena.value(near, "Health"), 60.0, "nobody else is hit");
+    let free = yard.cast_at("Free", gone).unwrap();
+    assert!(yard.is_active(free));
+    yard.go_to(1.0);
+    assert!(!yard.is_active(free));
+    assert_eq!(yard.value(walker, "Energy"), 75.0);
+    assert!(yard.has(walker, "Cooldown.Rest"));
+    assert_eq!(yard.value(near, "Health"), 60.0, "nobody else is hit");
 }
 
 #[test]
@@ -838,7 +844,7 @@ fn the_nearest_target_is_somewhere() {
     };
     let far = [3e200, 0.0, 0.0];
     let nowhere = [f64::NAN, 0.0, 0.0];
-    // Of the first and the second goblin, and who is hit.
+    // Of the first and the second dummy, and who is hit.
     let cases = [
         (Some([1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0]), [35.0, 60.0]),
         (Some([1.1, 0.0, 0.0]), Some([0.0, 1.0, 0.0]), [60.0, 35.0]),
@@ -848,24 +854,24 @@ fn the_nearest_target_is_somewhere() {
         (Some(far), None, [35.0, 60.0]),
     ];
     for (first, second, healths) in cases {
-        let mut arena = with(vec![], vec![poke.clone()]);
-        for (goblin, position) in arena.goblins.into_iter().zip([first, second]) {
-            arena.world.remove::<Anchor>(goblin);
+        let mut yard = with(vec![], vec![poke.clone()]);
+        for (dummy, position) in yard.dummies.into_iter().zip([first, second]) {
+            yard.world.remove::<Anchor>(dummy);
             if let Some(position) = position {
-                arena.world.insert(goblin, Anchor { position });
+                yard.world.insert(dummy, Anchor { position });
             }
         }
-        arena.cast("Poke").unwrap();
-        assert_eq!(arena.healths(), healths, "{first:?} {second:?}");
+        yard.cast("Poke").unwrap();
+        assert_eq!(yard.healths(), healths, "{first:?} {second:?}");
     }
 
     // A named one can be nowhere, as long as there is no range.
-    let mut arena = with(vec![], vec![poke]);
-    arena.world.remove::<Anchor>(arena.hero);
-    arena.cast("Poke").unwrap();
-    assert_eq!(arena.healths(), [60.0, 60.0]);
-    arena.cast_at("Poke", arena.goblins[1]).unwrap();
-    assert_eq!(arena.healths(), [60.0, 35.0]);
+    let mut yard = with(vec![], vec![poke]);
+    yard.world.remove::<Anchor>(yard.walker);
+    yard.cast("Poke").unwrap();
+    assert_eq!(yard.healths(), [60.0, 60.0]);
+    yard.cast_at("Poke", yard.dummies[1]).unwrap();
+    assert_eq!(yard.healths(), [60.0, 35.0]);
 }
 
 /// UGAS §17.2.
@@ -887,17 +893,17 @@ fn an_affiliation_says_who_is_hit() {
             target: Some(affiliation),
             ..AbilityDef::default()
         };
-        let mut arena = with(vec![], vec![poke]);
-        let (hero, [friend, stranger]) = (arena.hero, arena.goblins);
-        let enemy = spawn(&mut arena.world, GOBLIN, [9.0, 0.0, 0.0]);
+        let mut yard = with(vec![], vec![poke]);
+        let (walker, [friend, stranger]) = (yard.walker, yard.dummies);
+        let enemy = spawn(&mut yard.world, DUMMY, [9.0, 0.0, 0.0]);
         assert!(set_team(
-            &mut arena.world,
+            &mut yard.world,
             friend,
             Some(TeamId::of("Player"))
         ));
-        assert!(set_team(&mut arena.world, stranger, None));
-        for (target, fits) in [hero, friend, enemy, stranger].into_iter().zip(expected) {
-            let result = arena.cast_at("Poke", target);
+        assert!(set_team(&mut yard.world, stranger, None));
+        for (target, fits) in [walker, friend, enemy, stranger].into_iter().zip(expected) {
+            let result = yard.cast_at("Poke", target);
             let is_right = match result {
                 Ok(_) => fits,
                 Err(why) => !fits && why == NotActivated::WrongTarget,
@@ -909,81 +915,77 @@ fn an_affiliation_says_who_is_hit() {
 
 #[test]
 fn a_view_tells_the_team_and_the_creation_order() {
-    let mut arena = play(arena());
-    let (hero, [goblin, _]) = (arena.hero, arena.goblins);
-    assert!(set_team(
-        &mut arena.world,
-        goblin,
-        Some(TeamId::of("Ogres"))
-    ));
-    let gone = spawn(&mut arena.world, GOBLIN, [0.0; 3]);
-    assert!(arena.world.despawn(gone));
-    let later = spawn(&mut arena.world, GOBLIN, [0.0; 3]);
-    let world = &arena.world;
+    let mut yard = play(yard());
+    let (walker, [dummy, _]) = (yard.walker, yard.dummies);
+    assert!(set_team(&mut yard.world, dummy, Some(TeamId::of("Ogres"))));
+    let gone = spawn(&mut yard.world, DUMMY, [0.0; 3]);
+    assert!(yard.world.despawn(gone));
+    let later = spawn(&mut yard.world, DUMMY, [0.0; 3]);
+    let world = &yard.world;
     let born = |e| view(world, e).unwrap().born();
-    assert!(born(hero) < born(goblin) && born(goblin) < born(later));
+    assert!(born(walker) < born(dummy) && born(dummy) < born(later));
     let team = |e| view(world, e).unwrap().team();
-    assert_eq!(team(goblin), Some(TeamId::of("Ogres")));
+    assert_eq!(team(dummy), Some(TeamId::of("Ogres")));
     assert_eq!(team(later), Some(TeamId::of("Enemy")));
 }
 
 /// How the game connects a region: `Regions::visit` of `kepler-spatial` says who entered and left,
 /// and the game keeps the handle of what it applied.
 #[test]
-fn lava_burns_who_stands_in_it() {
-    let mut arena = play(arena());
-    let hero = arena.hero;
-    let burn = arena.hit(hero, "LavaBurnEffect");
-    assert_eq!(arena.value(hero, "Health"), 95.0);
-    arena.go_to(2.5);
-    assert_eq!(arena.value(hero, "Health"), 85.0);
-    assert!(arena.has(hero, "State.Debuff.Burning"));
-    assert_eq!(remove(&mut arena.world, hero, burn), Ok(true));
-    arena.go_to(9.0);
-    assert_eq!(arena.value(hero, "Health"), 85.0);
-    assert!(!arena.has(hero, "State.Debuff.Burning"));
+fn acid_burns_who_stands_in_it() {
+    let mut yard = play(yard());
+    let walker = yard.walker;
+    let burn = yard.hit(walker, "AcidBurnEffect");
+    assert_eq!(yard.value(walker, "Health"), 95.0);
+    yard.go_to(2.5);
+    assert_eq!(yard.value(walker, "Health"), 85.0);
+    assert!(yard.has(walker, "State.Debuff.Burning"));
+    assert_eq!(remove(&mut yard.world, walker, burn), Ok(true));
+    yard.go_to(9.0);
+    assert_eq!(yard.value(walker, "Health"), 85.0);
+    assert!(!yard.has(walker, "State.Debuff.Burning"));
 }
 
-fn document(arena: &mut Arena, entity: Entity) -> Result<Snapshot, CaptureError> {
-    capture(&mut arena.world, entity, "someone")
+fn document(yard: &mut Yard, entity: Entity) -> Result<Snapshot, CaptureError> {
+    capture(&mut yard.world, entity, "someone")
 }
 
 /// UGAS §14.2: as if the abilities were cancelled, but they go on.
 #[test]
 fn a_document_has_no_running_abilities() {
     let effects = vec![lasting("Aura", 60.0, "State.Aura")];
-    let mut arena = with(effects, vec![channel("Channel")]);
-    let hero = arena.hero;
-    let ball = arena.cast(FIREBALL).unwrap();
-    let channel = arena.cast("Channel").unwrap();
-    arena.ability_events();
-    arena.effect_events();
-    let before = arena.world.save().unwrap();
-    let saved = document(&mut arena, hero).unwrap();
-    assert!(arena.world.save().unwrap() == before);
+    let mut yard = with(effects, vec![channel("Channel")]);
+    let walker = yard.walker;
+    let ball = yard.cast(SPARK).unwrap();
+    let channel = yard.cast("Channel").unwrap();
+    yard.ability_events();
+    yard.effect_events();
+    let before = yard.world.save().unwrap();
+    let saved = document(&mut yard, walker).unwrap();
+    assert!(yard.world.save().unwrap() == before);
     let [cooldown] = &saved.active_effects[..] else {
         panic!("{:?}", saved.active_effects);
     };
-    assert_eq!(cooldown.effect_class, "FireballCooldown_5s");
+    assert_eq!(cooldown.effect_class, "SparkCooldown_5s");
     assert_eq!(cooldown.instigator.as_deref(), Some("someone"));
-    assert_eq!(cooldown.source_ability.as_deref(), Some(FIREBALL));
+    assert_eq!(cooldown.source_ability.as_deref(), Some(SPARK));
 
-    restore(&mut arena.world, hero, "someone", &saved).unwrap();
-    assert!(!arena.is_active(ball) && !arena.is_active(channel));
-    assert!(!arena.has(hero, "State.Casting") && !arena.has(hero, "State.Aura"));
+    restore(&mut yard.world, walker, "someone", &saved).unwrap();
+    assert!(!yard.is_active(ball) && !yard.is_active(channel));
+    assert!(!yard.has(walker, "State.Casting") && !yard.has(walker, "State.Aura"));
     assert_eq!(
-        (arena.ability_events(), arena.effect_events()),
+        (yard.ability_events(), yard.effect_events()),
         (vec![], vec![])
     );
-    assert_eq!(document(&mut arena, hero).unwrap(), saved);
-    assert_eq!(arena.cast(FIREBALL), Err(NotActivated::OnCooldown));
-    arena.go_to(1.0);
-    assert_eq!(arena.healths(), [60.0, 60.0], "the cast is over");
+    assert_eq!(document(&mut yard, walker).unwrap(), saved);
+    assert_eq!(yard.cast(SPARK), Err(NotActivated::OnCooldown));
+    yard.go_to(1.0);
+    assert_eq!(yard.healths(), [60.0, 60.0], "the cast is over");
     // The team is of the entity, not of the document.
-    arena.go_to(6.0);
-    arena.cast(FIREBALL).unwrap();
-    arena.go_to(7.0);
-    assert_eq!(arena.healths(), [35.0, 60.0]);
+    yard.go_to(6.0);
+    yard.cast(SPARK).unwrap();
+    yard.go_to(7.0);
+    assert_eq!(yard.healths(), [35.0, 60.0]);
 }
 
 #[test]
@@ -993,23 +995,23 @@ fn a_document_cannot_name_another_entity_yet() {
         tasks: vec![to_target("Curse")],
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![lasting("Curse", 9.0, "State.Cursed")], vec![hex]);
-    let (hero, goblin) = (arena.hero, arena.goblins[0]);
-    arena.cast("Hex").unwrap();
-    match document(&mut arena, goblin) {
+    let mut yard = with(vec![lasting("Curse", 9.0, "State.Cursed")], vec![hex]);
+    let (walker, dummy) = (yard.walker, yard.dummies[0]);
+    yard.cast("Hex").unwrap();
+    match document(&mut yard, dummy) {
         Err(CaptureError::Refused(refused)) => assert_eq!(refused.reason, Reason::NotSupported),
         other => panic!("{other:?}"),
     }
     // Once the caster is gone, there is nobody to name.
-    arena.world.despawn(hero);
-    let saved = document(&mut arena, goblin).unwrap();
+    yard.world.despawn(walker);
+    let saved = document(&mut yard, dummy).unwrap();
     assert_eq!(saved.active_effects[0].instigator, None);
     assert_eq!(
         saved.active_effects[0].source_ability.as_deref(),
         Some("Hex")
     );
-    restore(&mut arena.world, goblin, "someone", &saved).unwrap();
-    assert_eq!(document(&mut arena, goblin).unwrap(), saved);
+    restore(&mut yard.world, dummy, "someone", &saved).unwrap();
+    assert_eq!(document(&mut yard, dummy).unwrap(), saved);
 }
 
 /// UGAS §4.3: nobody gets it, and the rest goes on.
@@ -1046,7 +1048,7 @@ fn an_ability_that_cannot_work_is_not_granted() {
         cost(id("Sword")),
         cost(id("Purge")),
         cooldown(id("Nothing")),
-        cooldown(id("ManaCostEffect_25")),
+        cooldown(id("EnergyCostEffect_25")),
         cooldown(id("Sword")),
         cooldown(id("Bare")),
         cooldown(id("Restart")),
@@ -1062,11 +1064,11 @@ fn an_ability_that_cannot_work_is_not_granted() {
     ];
     let grants = vec![
         AbilityGrant::new(AbilityId::of("Bad")),
-        AbilityGrant::new(AbilityId::of(FIREBALL)),
+        AbilityGrant::new(AbilityId::of(SPARK)),
     ];
     let purges = vec![TagId::of("State")];
     for ability in bad {
-        let mut definitions = arena();
+        let mut definitions = yard();
         definitions.effects.extend([
             EffectDef {
                 granted_abilities: grants.clone(),
@@ -1074,7 +1076,7 @@ fn an_ability_that_cannot_work_is_not_granted() {
             },
             EffectDef {
                 remove_effects_with: purges.clone(),
-                ..instant("Purge", "Mana", -1.0)
+                ..instant("Purge", "Energy", -1.0)
             },
             EffectDef {
                 remove_effects_with: purges.clone(),
@@ -1087,48 +1089,48 @@ fn an_ability_that_cannot_work_is_not_granted() {
         definitions.abilities.push(ability.clone());
         let content = Content::new(definitions).unwrap();
         let names: Vec<_> = content.warnings().iter().map(|w| w.name.as_str()).collect();
-        assert_eq!(names, ["Bad", "Sword", GOBLIN], "{ability:?}");
+        assert_eq!(names, ["Bad", "Sword", DUMMY], "{ability:?}");
         assert!(content.ability(AbilityId::of("Bad")).is_none());
 
         let mut world = World::new();
         install(&mut world, Arc::new(content));
-        let goblin = spawn(&mut world, GOBLIN, [0.0; 3]);
-        apply(&mut world, goblin, EffectSpec::new(EffectId::of("Sword"))).unwrap();
-        assert_eq!(grant(&mut world, goblin, grants[0]), None);
-        let held = view(&world, goblin).unwrap().grants().to_vec();
+        let dummy = spawn(&mut world, DUMMY, [0.0; 3]);
+        apply(&mut world, dummy, EffectSpec::new(EffectId::of("Sword"))).unwrap();
+        assert_eq!(grant(&mut world, dummy, grants[0]), None);
+        let held = view(&world, dummy).unwrap().grants().to_vec();
         assert_eq!(held.len(), 2);
-        assert!(held.iter().all(|g| g.ability == AbilityId::of(FIREBALL)));
+        assert!(held.iter().all(|g| g.ability == AbilityId::of(SPARK)));
     }
 
-    let mut twice = arena();
-    twice.abilities.push(fireball());
-    assert_eq!(Content::new(twice).unwrap_err().name, FIREBALL);
-    let mut nameless = arena();
+    let mut twice = yard();
+    twice.abilities.push(spark());
+    assert_eq!(Content::new(twice).unwrap_err().name, SPARK);
+    let mut nameless = yard();
     nameless.controllers[0].team = Some(String::new());
-    assert_eq!(Content::new(nameless).unwrap_err().name, HERO);
+    assert_eq!(Content::new(nameless).unwrap_err().name, WALKER);
 }
 
 /// A save of a cast, loaded with abilities that changed since.
 #[test]
 fn a_cast_needs_the_content_it_was_made_with() {
-    let mut arena_world = play(arena());
-    arena_world.cast(FIREBALL).unwrap();
-    let save = arena_world.world.save().unwrap();
+    let mut yard_world = play(yard());
+    yard_world.cast(SPARK).unwrap();
+    let save = yard_world.world.save().unwrap();
     let check = |definitions| {
         let mut world = World::new();
         install(&mut world, Arc::new(Content::new(definitions).unwrap()));
         world.load(&save).unwrap();
         kepler_ugas::check(&world, None)
     };
-    assert_eq!(check(arena()), Ok(()));
-    let ball = AbilityId::of(FIREBALL);
-    let mut shorter = arena();
+    assert_eq!(check(yard()), Ok(()));
+    let ball = AbilityId::of(SPARK);
+    let mut shorter = yard();
     shorter.abilities[0].tasks.remove(0);
     assert_eq!(
         check(shorter),
         Err(Unfit::Missing(MissingContent::Tasks(ball)))
     );
-    let mut without = arena();
+    let mut without = yard();
     without.abilities.clear();
     assert_eq!(
         check(without),
@@ -1144,18 +1146,18 @@ fn a_name_means_any_grant_of_the_ability() {
         tasks: vec![to_target("SimpleDamageEffect"), Task::WaitDelay(1.0)],
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![], vec![slam]);
+    let mut yard = with(vec![], vec![slam]);
     let strong = AbilityGrant {
         level: NonZeroU32::new(5).unwrap(),
         ..AbilityGrant::new(AbilityId::of("Slam"))
     };
-    let strong = grant(&mut arena.world, arena.hero, strong).unwrap();
-    let weak = arena.cast("Slam").unwrap();
+    let strong = grant(&mut yard.world, yard.walker, strong).unwrap();
+    let weak = yard.cast("Slam").unwrap();
     assert!(weak < strong);
-    assert_eq!(arena.healths(), [35.0, 60.0]);
-    assert_eq!(arena.cast_at("Slam", arena.goblins[1]), Ok(strong));
-    assert_eq!(arena.healths(), [35.0, 0.0]);
-    assert_eq!(arena.cast("Slam"), Err(NotActivated::Active));
+    assert_eq!(yard.healths(), [35.0, 60.0]);
+    assert_eq!(yard.cast_at("Slam", yard.dummies[1]), Ok(strong));
+    assert_eq!(yard.healths(), [35.0, 0.0]);
+    assert_eq!(yard.cast("Slam"), Err(NotActivated::Active));
 }
 
 /// A range of 0 sets no limit, just like none.
@@ -1167,31 +1169,31 @@ fn a_range_of_zero_reaches_anywhere() {
         tasks: vec![to_target("SimpleDamageEffect")],
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![], vec![touch]);
-    let far = arena.goblins[1];
-    arena.cast_at("Touch", far).unwrap();
-    assert_eq!(arena.healths(), [60.0, 35.0]);
+    let mut yard = with(vec![], vec![touch]);
+    let far = yard.dummies[1];
+    yard.cast_at("Touch", far).unwrap();
+    assert_eq!(yard.healths(), [60.0, 35.0]);
 }
 
 /// As above, but the first wait is on the entity that comes first, so the order of entities
 /// can't stand in for the order of waits.
 #[test]
 fn waits_keep_their_order_whatever_the_order_of_entities() {
-    let duel = AbilityDef {
-        name: "Duel".into(),
+    let challenge = AbilityDef {
+        name: "Challenge".into(),
         tasks: vec![Task::WaitDelay(1.0), to_target("Stun")],
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![lasting("Stun", 9.0, "State.Stunned")], vec![duel]);
-    let (hero, goblin) = (arena.hero, arena.goblins[0]);
-    arena.cast_at("Duel", goblin).unwrap();
-    let duel = AbilityGrant::new(AbilityId::of("Duel"));
-    let of_goblin = grant(&mut arena.world, goblin, duel).unwrap();
-    activate(&mut arena.world, goblin, of_goblin, Some(hero)).unwrap();
-    arena.go_to(1.5);
-    let events = arena.world.resource::<Events>().as_slice().to_vec();
+    let mut yard = with(vec![lasting("Stun", 9.0, "State.Stunned")], vec![challenge]);
+    let (walker, dummy) = (yard.walker, yard.dummies[0]);
+    yard.cast_at("Challenge", dummy).unwrap();
+    let challenge = AbilityGrant::new(AbilityId::of("Challenge"));
+    let of_dummy = grant(&mut yard.world, dummy, challenge).unwrap();
+    activate(&mut yard.world, dummy, of_dummy, Some(walker)).unwrap();
+    yard.go_to(1.5);
+    let events = yard.world.resource::<Events>().as_slice().to_vec();
     let targets: Vec<_> = events.iter().map(|e| e.target).collect();
-    assert_eq!(targets, [goblin, hero]);
+    assert_eq!(targets, [dummy, walker]);
 }
 
 /// UGAS §17.2: of two that are equally near, the one made first, even if its entity comes later.
@@ -1203,22 +1205,22 @@ fn the_nearest_target_is_the_oldest_of_the_nearest() {
         tasks: vec![to_target("SimpleDamageEffect")],
         ..AbilityDef::default()
     };
-    // Of the first and the second goblin, and who is hit.
+    // Of the first and the second dummy, and who is hit.
     let cases = [
         ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [60.0, 35.0]),
         ([1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [35.0, 60.0]),
     ];
     for (first, second, healths) in cases {
-        let mut arena = with(vec![], vec![poke.clone()]);
-        let [younger, older] = arena.goblins;
-        // A new controller makes the first goblin younger than the second.
-        add_controller(&mut arena.world, younger, ControllerId::of(GOBLIN), 7).unwrap();
-        let born = |entity| view(&arena.world, entity).unwrap().born();
+        let mut yard = with(vec![], vec![poke.clone()]);
+        let [younger, older] = yard.dummies;
+        // A new controller makes the first dummy younger than the second.
+        add_controller(&mut yard.world, younger, ControllerId::of(DUMMY), 7).unwrap();
+        let born = |entity| view(&yard.world, entity).unwrap().born();
         assert!(born(older) < born(younger));
-        arena.world.insert(younger, Anchor { position: first });
-        arena.world.insert(older, Anchor { position: second });
-        arena.cast("Poke").unwrap();
-        assert_eq!(arena.healths(), healths, "{first:?} {second:?}");
+        yard.world.insert(younger, Anchor { position: first });
+        yard.world.insert(older, Anchor { position: second });
+        yard.cast("Poke").unwrap();
+        assert_eq!(yard.healths(), healths, "{first:?} {second:?}");
     }
 }
 
@@ -1229,21 +1231,21 @@ fn the_ability_events_of_one_tick_stay_until_the_next() {
         name: "Strike".into(),
         ..AbilityDef::default()
     };
-    let mut arena = with(vec![], vec![strike]);
+    let mut yard = with(vec![], vec![strike]);
     let mut schedule = Schedule::new();
     schedule.add("ugas", kepler_ugas::tick);
-    schedule.tick(&mut arena.world).unwrap();
-    arena.cast("Strike").unwrap();
-    schedule.tick(&mut arena.world).unwrap();
-    let kinds = |arena: &Arena| {
-        let events = arena.world.resource::<Events>();
+    schedule.tick(&mut yard.world).unwrap();
+    yard.cast("Strike").unwrap();
+    schedule.tick(&mut yard.world).unwrap();
+    let kinds = |yard: &Yard| {
+        let events = yard.world.resource::<Events>();
         events
             .abilities()
             .iter()
             .map(|e| e.kind)
             .collect::<Vec<_>>()
     };
-    assert_eq!(kinds(&arena), [Kind::Activated, Kind::Ended]);
-    schedule.tick(&mut arena.world).unwrap();
-    assert_eq!(kinds(&arena), []);
+    assert_eq!(kinds(&yard), [Kind::Activated, Kind::Ended]);
+    schedule.tick(&mut yard.world).unwrap();
+    assert_eq!(kinds(&yard), []);
 }

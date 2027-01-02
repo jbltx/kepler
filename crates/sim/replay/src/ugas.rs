@@ -18,7 +18,7 @@ use std::sync::Arc;
 use xxhash_rust::xxh3::xxh3_64;
 
 /// What a scene starts from. It reads from JSON, such as
-/// `{"effects": [...], "controllers": [...], "entities": [{"name": "hero", "controller": "GC_Hero"}]}`.
+/// `{"effects": [...], "controllers": [...], "entities": [{"name": "walker", "controller": "GC_Walker"}]}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
@@ -283,7 +283,7 @@ impl Scene {
 }
 
 /// Something from outside that changes the scene. It reads from JSON, such as
-/// `{"apply": {"effect": "GE_Burn", "to": "hero"}}`.
+/// `{"apply": {"effect": "GE_Burn", "to": "walker"}}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
@@ -447,7 +447,7 @@ impl Ugas {
         self.rejected
     }
 
-    /// A value such as `hero.Health`, the Current Value, or `hero.Health.base`.
+    /// A value such as `walker.Health`, the Current Value, or `walker.Health.base`.
     ///
     /// # Errors
     /// If there is no such entity or attribute, or if names with dots make it mean two values.
@@ -509,7 +509,7 @@ pub(crate) struct Found {
     pub value: f64,
 }
 
-/// Finds a path such as `hero.Health` or `hero.Health.base`.
+/// Finds a path such as `walker.Health` or `walker.Health.base`.
 pub(crate) fn find(
     world: &World,
     path: &str,

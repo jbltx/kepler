@@ -22,8 +22,8 @@
 //!     }],
 //!     ..EffectDef::default()
 //! };
-//! let hero = ControllerDef {
-//!     name: "GC_Hero".into(),
+//! let walker = ControllerDef {
+//!     name: "GC_Walker".into(),
 //!     attribute_sets: vec![AttributeSet {
 //!         name: "Vitals".into(),
 //!         attributes: vec![AttributeDef {
@@ -39,13 +39,13 @@
 //! let mut world = World::new();
 //! let content = Content::new(Definitions {
 //!     effects: vec![burn],
-//!     controllers: vec![hero],
+//!     controllers: vec![walker],
 //!     ..Definitions::default()
 //! })?;
 //! kepler_ugas::install(&mut world, Arc::new(content));
 //! let entity = world.spawn();
 //! let seed = 7;
-//! kepler_ugas::add_controller(&mut world, entity, ControllerId::of("GC_Hero"), seed)?;
+//! kepler_ugas::add_controller(&mut world, entity, ControllerId::of("GC_Walker"), seed)?;
 //! kepler_ugas::apply(&mut world, entity, EffectSpec::new(EffectId::of("GE_Burn")))?;
 //!
 //! let mut schedule = Schedule::new();

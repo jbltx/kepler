@@ -1349,15 +1349,15 @@ mod tests {
         const FIXED_PART: usize = 97;
         const CONTACT: usize = 73;
         let mut entities = kepler_ecs::World::new();
-        let (floor, hero) = (entities.spawn(), entities.spawn());
+        let (floor, walker) = (entities.spawn(), entities.spawn());
         let half = Vec3::new(5.0, 1.0, 5.0);
         let mut p = Physics::default();
         p.add_body(
             floor,
             Body::new(Shape::Box { half }, Motion::Static, -Vec3::Y),
         );
-        p.add_character(hero, Vec3::Y * 0.9);
-        let walk = BTreeMap::from([(hero, [1.0, 0.0])]);
+        p.add_character(walker, Vec3::Y * 0.9);
+        let walk = BTreeMap::from([(walker, [1.0, 0.0])]);
         (0..30).for_each(|_| p.step(&walk));
         let mut out = Writer::new();
         p.save(&mut out).unwrap();

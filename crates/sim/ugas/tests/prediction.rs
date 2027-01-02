@@ -34,7 +34,7 @@ fn add(attribute: &str, magnitude: f64) -> Modifier {
 fn instant(name: &str, magnitude: f64) -> EffectDef {
     EffectDef {
         name: name.into(),
-        modifiers: vec![add("Mana", magnitude)],
+        modifiers: vec![add("Energy", magnitude)],
         ..EffectDef::default()
     }
 }
@@ -58,7 +58,7 @@ fn ability(name: &str, cost: &str, cooldown: Option<&str>, tasks: Vec<Task>) -> 
     }
 }
 
-/// Costs 10 mana and holds its tag for 10 s: long enough for a client to cancel it.
+/// Costs 10 energy and holds its tag for 10 s: long enough for a client to cancel it.
 fn channel(name: &str, tag: &str, cooldown: Option<&str>) -> AbilityDef {
     AbilityDef {
         owned_tags: vec![Tag::new(tag)],
@@ -66,7 +66,7 @@ fn channel(name: &str, tag: &str, cooldown: Option<&str>) -> AbilityDef {
     }
 }
 
-/// Takes 1 to 10 mana, drawn from the stream it is given.
+/// Takes 1 to 10 energy, drawn from the stream it is given.
 #[derive(Debug)]
 struct Drain;
 
@@ -74,21 +74,21 @@ impl Calculation for Drain {
     fn execute(&self, random: &mut Pcg32) -> Vec<Change> {
         let amount = f64::from(random.next_int(1, 11).unwrap());
         vec![Change {
-            attribute: AttributeId::of("Mana"),
+            attribute: AttributeId::of("Energy"),
             operation: Operation::Add,
             magnitude: -amount,
         }]
     }
 }
 
-/// Takes 5 mana from what only the authority knows: a client can't predict it (UGAS §9.5 rule 4).
+/// Takes 5 energy from what only the authority knows: a client can't predict it (UGAS §9.5 rule 4).
 #[derive(Debug)]
 struct Omen(f64);
 
 impl Calculation for Omen {
     fn execute(&self, _: &mut Pcg32) -> Vec<Change> {
         vec![Change {
-            attribute: AttributeId::of("Mana"),
+            attribute: AttributeId::of("Energy"),
             operation: Operation::Add,
             magnitude: -self.0,
         }]
@@ -122,7 +122,7 @@ fn content() -> Arc<Content> {
                 seconds: 0.1,
                 execute_on_application: false,
             }),
-            modifiers: vec![add("Mana", 1.0)],
+            modifiers: vec![add("Energy", 1.0)],
             ..EffectDef::default()
         },
         EffectDef {
@@ -136,7 +136,7 @@ fn content() -> Arc<Content> {
                 seconds: 0.1,
                 execute_on_application: false,
             }),
-            modifiers: vec![add("Mana", 1e308)],
+            modifiers: vec![add("Energy", 1e308)],
             ..EffectDef::default()
         },
         EffectDef {
@@ -184,7 +184,7 @@ fn content() -> Arc<Content> {
             granted_abilities: vec![AbilityGrant::new(AbilityId::of("Heavy"))],
             ..EffectDef::default()
         },
-        // Takes 5 mana every 0.1 s, from what the client can't predict.
+        // Takes 5 energy every 0.1 s, from what the client can't predict.
         EffectDef {
             name: "Doom".into(),
             duration: Duration::Infinite,
@@ -390,12 +390,12 @@ fn content() -> Arc<Content> {
     let grants = abilities
         .iter()
         .map(|a| AbilityGrant::new(AbilityId::of(&a.name)));
-    let hero = ControllerDef {
-        name: "Hero".into(),
+    let walker = ControllerDef {
+        name: "Walker".into(),
         attribute_sets: vec![AttributeSet {
             name: "Pool".into(),
             attributes: vec![AttributeDef {
-                name: "Mana".into(),
+                name: "Energy".into(),
                 base: 100.0,
                 min: None,
                 max: None,
@@ -407,16 +407,16 @@ fn content() -> Arc<Content> {
     let definitions = Definitions {
         effects,
         abilities,
-        controllers: vec![hero],
+        controllers: vec![walker],
         ..Definitions::default()
     };
     Arc::new(Content::new(definitions).unwrap())
 }
 
-/// One world, client or server, with one hero.
+/// One world, client or server, with one walker.
 struct Side {
     world: World,
-    hero: Entity,
+    walker: Entity,
     schedule: Schedule,
     /// The client's local monotonic time, in milliseconds.
     local: u64,
@@ -427,13 +427,13 @@ impl Side {
         let mut world = World::new();
         kepler_ugas::install(&mut world, content.clone());
         prediction::install(&mut world);
-        let hero = world.spawn();
-        kepler_ugas::add_controller(&mut world, hero, ControllerId::of("Hero"), 1).unwrap();
+        let walker = world.spawn();
+        kepler_ugas::add_controller(&mut world, walker, ControllerId::of("Walker"), 1).unwrap();
         let mut schedule = Schedule::new();
         schedule.add("ugas", kepler_ugas::tick);
         Self {
             world,
-            hero,
+            walker,
             schedule,
             local: 0,
         }
@@ -443,7 +443,7 @@ impl Side {
         let mut side = Self::new(content);
         assert!(prediction::connect(
             &mut side.world,
-            side.hero,
+            side.walker,
             EPOCH,
             limits
         ));
@@ -451,7 +451,7 @@ impl Side {
     }
 
     fn grant(&self, ability: &str) -> GrantHandle {
-        let view = view(&self.world, self.hero).unwrap();
+        let view = view(&self.world, self.walker).unwrap();
         let grant = view
             .grants()
             .iter()
@@ -462,29 +462,36 @@ impl Side {
     /// Another entity with a controller, the same on every side that makes it in the same order.
     fn foe(&mut self) -> Entity {
         let foe = self.world.spawn();
-        kepler_ugas::add_controller(&mut self.world, foe, ControllerId::of("Hero"), 1).unwrap();
+        kepler_ugas::add_controller(&mut self.world, foe, ControllerId::of("Walker"), 1).unwrap();
         foe
     }
 
     fn predict_at(&mut self, ability: &str, target: Entity) -> prediction::Submission {
         let grant = self.grant(ability);
-        prediction::predict(&mut self.world, self.hero, grant, Some(target), Some(SEED)).unwrap()
+        prediction::predict(
+            &mut self.world,
+            self.walker,
+            grant,
+            Some(target),
+            Some(SEED),
+        )
+        .unwrap()
     }
 
     fn overlays(&self) -> Vec<Overlay> {
-        prediction::overlays(&self.world, self.hero).unwrap()
+        prediction::overlays(&self.world, self.walker).unwrap()
     }
 
-    fn mana_of(&self, entity: Entity) -> f64 {
+    fn energy_of(&self, entity: Entity) -> f64 {
         view(&self.world, entity)
             .unwrap()
-            .current(AttributeId::of("Mana"))
+            .current(AttributeId::of("Energy"))
             .unwrap()
     }
 
     fn predict(&mut self, ability: &str) -> prediction::Submission {
         let grant = self.grant(ability);
-        prediction::predict(&mut self.world, self.hero, grant, None, Some(SEED)).unwrap()
+        prediction::predict(&mut self.world, self.walker, grant, None, Some(SEED)).unwrap()
     }
 
     /// Nodes of a group: an ability, and the Sub of its parent.
@@ -499,21 +506,21 @@ impl Side {
 
     fn predict_group(&mut self, nodes: &[(&str, u16)]) -> Result<Vec<Submission>, Refused> {
         let nodes = self.nodes(nodes);
-        prediction::predict_group(&mut self.world, self.hero, &nodes, Some(SEED))
+        prediction::predict_group(&mut self.world, self.walker, &nodes, Some(SEED))
     }
 
     fn serve_group(&mut self, nodes: &[Request]) -> Result<Vec<Result<(), Unserved>>, Unserved> {
-        prediction::serve_group(&mut self.world, self.hero, nodes, SEED)
+        prediction::serve_group(&mut self.world, self.walker, nodes, SEED)
     }
 
     fn serve(&mut self, request: &Request) -> Result<(), Unserved> {
-        prediction::serve(&mut self.world, self.hero, request, SEED)
+        prediction::serve(&mut self.world, self.walker, request, SEED)
     }
 
     fn apply(&mut self, effect: &str) {
         apply(
             &mut self.world,
-            self.hero,
+            self.walker,
             EffectSpec::new(EffectId::of(effect)),
         )
         .unwrap();
@@ -528,7 +535,7 @@ impl Side {
     /// One step of the client, `millis` of local time after the last one. Whether the window expired.
     fn step(&mut self, millis: u64) -> bool {
         self.local += millis;
-        let expired = prediction::step(&mut self.world, self.hero, self.local);
+        let expired = prediction::step(&mut self.world, self.walker, self.local);
         self.schedule.tick(&mut self.world).unwrap();
         expired
     }
@@ -543,32 +550,32 @@ impl Side {
     /// Only the local clock moves.
     fn elapse(&mut self, millis: u64) -> bool {
         self.local += millis;
-        prediction::elapse(&mut self.world, self.hero, self.local)
+        prediction::elapse(&mut self.world, self.walker, self.local)
     }
 
-    fn mana(&self) -> f64 {
-        view(&self.world, self.hero)
+    fn energy(&self) -> f64 {
+        view(&self.world, self.walker)
             .unwrap()
-            .current(AttributeId::of("Mana"))
+            .current(AttributeId::of("Energy"))
             .unwrap()
     }
 
     fn tags(&self, tag: &str) -> usize {
-        view(&self.world, self.hero)
+        view(&self.world, self.walker)
             .unwrap()
             .tag_count(TagId::of(tag))
     }
 
     fn status(&self) -> Status {
-        prediction::status(&self.world, self.hero).unwrap()
+        prediction::status(&self.world, self.walker).unwrap()
     }
 
     fn state(&self) -> prediction::State {
-        prediction::capture(&self.world, self.hero).unwrap()
+        prediction::capture(&self.world, self.walker).unwrap()
     }
 
     fn update(&mut self, update: &Update) -> Result<Reconciled, InvalidUpdate> {
-        prediction::update(&mut self.world, self.hero, update)
+        prediction::update(&mut self.world, self.walker, update)
     }
 }
 
@@ -606,7 +613,8 @@ fn bases_count_from_one_for_every_request_predicted_or_not() {
     let mut client = Side::client(&content, Limits::default());
     let first = client.predict("Bolt");
     let grant = client.grant("Heavy");
-    let unseeded = prediction::predict(&mut client.world, client.hero, grant, None, None).unwrap();
+    let unseeded =
+        prediction::predict(&mut client.world, client.walker, grant, None, None).unwrap();
     let third = client.predict("Bolt");
 
     let keys = [first, unseeded, third].map(|s| s.request.key);
@@ -623,7 +631,7 @@ fn bases_count_from_one_for_every_request_predicted_or_not() {
     assert_eq!(client.status().pending, [1, 2, 3]);
     assert_eq!(client.status().journal, [1]);
     assert_eq!(
-        prediction::request(&client.world, client.hero, 2),
+        prediction::request(&client.world, client.walker, 2),
         Some(unseeded.request)
     );
 }
@@ -633,7 +641,7 @@ fn a_prediction_pays_at_once_and_stays_pending() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
     client.predict("Bolt");
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
     assert_eq!(client.tags("Cooldown.Bolt"), 1);
     client.ticks(5);
     let status = client.status();
@@ -657,7 +665,7 @@ fn a_confirm_keeps_the_speculation_and_matches_the_server() {
     let status = client.status();
     assert_eq!((status.revision, status.watermark), (1, 1));
     assert!(status.pending.is_empty() && status.journal.is_empty());
-    assert_eq!(prediction::request(&client.world, client.hero, 1), None);
+    assert_eq!(prediction::request(&client.world, client.walker, 1), None);
 }
 
 #[test]
@@ -667,7 +675,7 @@ fn a_reject_leaves_no_trace_beyond_what_the_server_sent() {
     let mut server = Side::new(&content);
     let rejected = client.predict("Gamble").request;
     assert!(
-        client.mana() < 90.0,
+        client.energy() < 90.0,
         "the drain drew from the stream of the Base"
     );
     client.ticks(2);
@@ -678,7 +686,7 @@ fn a_reject_leaves_no_trace_beyond_what_the_server_sent() {
     let result = client.update(&update(1, 1, &[(rejected.key.base, false)], &server));
     assert_eq!(result, applied(&[], &[]));
     assert_eq!(client.state(), server.state());
-    assert_eq!(client.mana(), 105.0);
+    assert_eq!(client.energy(), 105.0);
     let hashes = |side: &Side| side.world.part_hashes().unwrap()["ugas.controller"];
     assert_eq!(hashes(&client), hashes(&server));
 }
@@ -691,7 +699,7 @@ fn a_reject_replays_the_later_prediction_on_the_servers_state() {
     let mut server = Side::new(&content);
     let first = client.predict("Bolt").request;
     let second = client.predict("Heavy").request;
-    assert_eq!(client.mana(), 70.0);
+    assert_eq!(client.energy(), 70.0);
     client.ticks(2);
     server.ticks(2);
     server.apply("Regen");
@@ -699,7 +707,7 @@ fn a_reject_replays_the_later_prediction_on_the_servers_state() {
     let result = client.update(&update(1, 1, &[(first.key.base, false)], &server));
     assert_eq!(result, applied(&[2], &[]));
     assert_eq!(
-        client.mana(),
+        client.energy(),
         85.0,
         "charged once, on top of the server's 105"
     );
@@ -713,7 +721,7 @@ fn a_reject_replays_the_later_prediction_on_the_servers_state() {
     let result = client.update(&update(2, 2, &[(2, true)], &server));
     assert_eq!(result, applied(&[], &[]));
     assert_eq!(
-        client.mana(),
+        client.energy(),
         85.0,
         "an incorporated Base isn't charged again"
     );
@@ -731,7 +739,7 @@ fn an_included_base_is_not_charged_again_and_stays_pending() {
     message.included = vec![1];
 
     assert_eq!(client.update(&message), applied(&[], &[]));
-    assert_eq!(client.mana(), 80.0);
+    assert_eq!(client.energy(), 80.0);
     let status = client.status();
     assert_eq!((status.pending, status.journal), (vec![1], vec![]));
 }
@@ -745,10 +753,10 @@ fn a_replay_drops_a_prediction_that_fails_its_check() {
     client.predict("Bolt");
     server.apply("Sap");
 
-    // Mana 10: Heavy can't pay any more, Bolt still can.
+    // Energy 10: Heavy can't pay any more, Bolt still can.
     let result = client.update(&update(1, 0, &[], &server));
     assert_eq!(result, applied(&[2], &[1]));
-    assert_eq!(client.mana(), 0.0);
+    assert_eq!(client.energy(), 0.0);
     assert_eq!(client.tags("Cooldown.Heavy"), 0);
     let status = client.status();
     assert_eq!((status.pending, status.journal), (vec![1, 2], vec![2]));
@@ -766,7 +774,7 @@ fn a_replay_runs_the_steps_after_the_checkpoint() {
 
     // 18 ticks are 0.3 s: the executions at 0.1 and 0.2 have run, that at 0.3 is still due.
     assert_eq!(client.update(&state), applied(&[], &[]));
-    assert_eq!(client.mana(), 102.0);
+    assert_eq!(client.energy(), 102.0);
     server.ticks(18);
     assert_eq!(client.state(), server.state());
 }
@@ -785,7 +793,7 @@ fn a_client_that_never_steps_replays_what_was_due_before_each_request() {
     // At 1.1 s, the cooldown of the State has ended before the Bolt is made again.
     assert_eq!(client.update(&state), applied(&[1], &[]));
     assert_eq!(client.tags("Cooldown.Bolt"), 1);
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
 }
 
 /// What is due at the very time of a request comes after it, as in the tick that made it.
@@ -802,7 +810,7 @@ fn a_replay_makes_a_prediction_before_what_is_due_at_its_time() {
 
     // At 1 s, the cooldown of the State hasn't ended yet when the Bolt is made again.
     assert_eq!(client.update(&state), applied(&[], &[1]));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     // Only the cooldown of the State, which ends in the next tick.
     assert_eq!(client.tags("Cooldown.Bolt"), 1);
     client.ticks(1);
@@ -832,9 +840,9 @@ fn a_replay_makes_a_prediction_at_its_own_time_and_emits_nothing() {
     assert_eq!(events(&client), before);
     // Bolt waits 0.5 s from 0.1 s: it runs at 0.2 s, and has ended by 0.7 s.
     let bolt = client.grant("Bolt");
-    assert!(view(&client.world, client.hero).unwrap().is_active(bolt));
+    assert!(view(&client.world, client.walker).unwrap().is_active(bolt));
     client.ticks(30);
-    assert!(!view(&client.world, client.hero).unwrap().is_active(bolt));
+    assert!(!view(&client.world, client.walker).unwrap().is_active(bolt));
 
     // The server made it at the same time: the client agrees with it.
     let mut server = Side::new(&content);
@@ -873,7 +881,7 @@ fn the_activation_stream_is_that_of_the_seed_and_sub() {
     // A plain activation draws from the controller stream instead, so it draws other numbers.
     let mut plain = Side::new(&content);
     let gamble = plain.grant("Gamble");
-    kepler_ugas::activate(&mut plain.world, plain.hero, gamble, None).unwrap();
+    kepler_ugas::activate(&mut plain.world, plain.walker, gamble, None).unwrap();
     assert_ne!(plain.state(), server.state());
 }
 
@@ -895,7 +903,7 @@ fn an_update_from_another_epoch_or_an_old_revision_is_ignored() {
     let old = update(1, 9, &[], &server);
     assert_eq!(client.update(&old), Ok(Reconciled::Ignored));
     assert!(client.status().ready);
-    assert_eq!(client.mana(), 0.0);
+    assert_eq!(client.energy(), 0.0);
 }
 
 /// Makes a valid update invalid.
@@ -966,7 +974,7 @@ fn an_invalid_update_discards_the_speculation_until_a_valid_one_comes() {
         let mut message = update(1, 0, &[], &server);
         spoil(&mut message);
         assert_eq!(client.update(&message), Err(error), "case {n}");
-        assert_eq!(client.mana(), 100.0, "case {n}: back to the baseline");
+        assert_eq!(client.energy(), 100.0, "case {n}: back to the baseline");
         let status = client.status();
         assert!(!status.ready && status.journal.is_empty(), "case {n}");
         assert_eq!(
@@ -975,7 +983,7 @@ fn an_invalid_update_discards_the_speculation_until_a_valid_one_comes() {
             "case {n}"
         );
         assert_eq!(client.predict("Bolt").predicted, Err(Declined::NotReady));
-        assert_eq!(client.mana(), 100.0);
+        assert_eq!(client.energy(), 100.0);
 
         assert_eq!(
             client.update(&update(1, 0, &[], &server)),
@@ -1043,11 +1051,11 @@ fn requests_wait_for_the_watermark_once_the_budget_is_spent() {
     client.predict("Bolt");
     client.predict("Heavy");
     let grant = client.grant("Bolt");
-    let refused = prediction::predict(&mut client.world, client.hero, grant, None, Some(SEED));
+    let refused = prediction::predict(&mut client.world, client.walker, grant, None, Some(SEED));
     assert_eq!(refused, Err(Refused::Backpressure));
     // A terminal outcome above the watermark still holds its identity.
     client.update(&update(1, 0, &[(2, true)], &server)).unwrap();
-    let refused = prediction::predict(&mut client.world, client.hero, grant, None, Some(SEED));
+    let refused = prediction::predict(&mut client.world, client.walker, grant, None, Some(SEED));
     assert_eq!(refused, Err(Refused::Backpressure));
     client
         .update(&update(2, 2, &[(1, false)], &server))
@@ -1068,7 +1076,7 @@ fn what_this_runtime_cant_predict_goes_to_the_authority() {
             "{ability}"
         );
     }
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert_eq!(client.status().pending, [1, 2]);
     assert!(client.status().journal.is_empty());
 }
@@ -1089,17 +1097,17 @@ fn an_application_to_another_entity_is_an_overlay_and_changes_it_not() {
     let mut client = Side::client(&content, Limits::default());
     let foe = client.foe();
     assert_eq!(client.predict_at("Shove", foe).predicted, Ok(()));
-    assert_eq!(client.mana(), 90.0);
-    assert_eq!(client.mana_of(foe), 100.0);
+    assert_eq!(client.energy(), 90.0);
+    assert_eq!(client.energy_of(foe), 100.0);
     assert_eq!(client.overlays(), [overlay(1, foe, "Regen")]);
     assert_eq!(client.status().journal, [1]);
     // The server applies it for real.
     let mut server = Side::new(&content);
     assert_eq!(server.foe(), foe);
     server
-        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .serve(&prediction::request(&client.world, client.walker, 1).unwrap())
         .unwrap();
-    assert_eq!(server.mana_of(foe), 105.0);
+    assert_eq!(server.energy_of(foe), 105.0);
 }
 
 #[test]
@@ -1119,9 +1127,9 @@ fn an_overlay_lives_as_long_as_its_speculation() {
         applied(&[1, 2], &[])
     );
     assert_eq!(client.overlays(), both);
-    assert_eq!(client.mana_of(foe), 100.0);
+    assert_eq!(client.energy_of(foe), 100.0);
     // A local cancel takes those of its Base away, and a replay doesn't make them again.
-    assert!(prediction::cancel(&mut client.world, client.hero, 2));
+    assert!(prediction::cancel(&mut client.world, client.walker, 2));
     assert_eq!(client.overlays(), [overlay(1, foe, "Regen")]);
     assert_eq!(
         client.update(&update(2, 0, &[], &server)),
@@ -1129,7 +1137,7 @@ fn an_overlay_lives_as_long_as_its_speculation() {
     );
     assert_eq!(client.overlays(), [overlay(1, foe, "Regen")]);
     // A confirm: the State holds it now.
-    let request = prediction::request(&client.world, client.hero, 1).unwrap();
+    let request = prediction::request(&client.world, client.walker, 1).unwrap();
     server.serve(&request).unwrap();
     assert_eq!(
         client.update(&update(3, 0, &[(1, true)], &server)),
@@ -1162,11 +1170,11 @@ fn an_overlay_draws_its_seed_as_the_application_would() {
     server.foe();
     client.predict_at("Hex", foe);
     server
-        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .serve(&prediction::request(&client.world, client.walker, 1).unwrap())
         .unwrap();
     // The owner's Drain draws after the foe's on both sides.
-    assert_eq!(client.mana(), server.mana());
-    assert_ne!(server.mana_of(foe), 100.0);
+    assert_eq!(client.energy(), server.energy());
+    assert_ne!(server.energy_of(foe), 100.0);
 }
 
 #[test]
@@ -1175,26 +1183,26 @@ fn the_client_refuses_an_authoritative_only_effect_and_predicts_the_rest() {
     let mut client = Side::client(&content, Limits::default());
     // Its cost is refused, and the Commit goes on: the ability runs and is in the journal.
     assert_eq!(client.predict("Pray").predicted, Ok(()));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert_eq!(client.predict("Tithe").predicted, Ok(()));
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
     let foe = client.foe();
     assert_eq!(client.predict_at("Smite", foe).predicted, Ok(()));
-    assert_eq!(client.mana(), 80.0);
+    assert_eq!(client.energy(), 80.0);
     assert!(client.overlays().is_empty());
     assert_eq!(client.status().journal, [1, 2, 3]);
     // The authority applies them.
     let mut server = Side::new(&content);
     server
-        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .serve(&prediction::request(&client.world, client.walker, 1).unwrap())
         .unwrap();
-    assert_eq!(server.mana(), 99.0);
+    assert_eq!(server.energy(), 99.0);
 }
 
 #[test]
 fn a_predicted_effect_grants_no_ability() {
     let content = content();
-    let grants = |side: &Side| view(&side.world, side.hero).unwrap().grants().len();
+    let grants = |side: &Side| view(&side.world, side.walker).unwrap().grants().len();
     let mut client = Side::client(&content, Limits::default());
     let mut server = Side::new(&content);
     let before = grants(&client);
@@ -1207,7 +1215,7 @@ fn a_predicted_effect_grants_no_ability() {
     );
     assert_eq!(grants(&client), before);
     server
-        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .serve(&prediction::request(&client.world, client.walker, 1).unwrap())
         .unwrap();
     assert_eq!(grants(&server), before + 1);
     // The State brings it.
@@ -1218,7 +1226,7 @@ fn a_predicted_effect_grants_no_ability() {
 #[test]
 fn a_predicted_effect_that_starts_after_a_wait_grants_no_ability() {
     let content = content();
-    let grants = |side: &Side| view(&side.world, side.hero).unwrap().grants().len();
+    let grants = |side: &Side| view(&side.world, side.walker).unwrap().grants().len();
     let mut client = Side::client(&content, Limits::default());
     let before = grants(&client);
     assert_eq!(client.predict("Vow").predicted, Ok(()));
@@ -1226,7 +1234,7 @@ fn a_predicted_effect_that_starts_after_a_wait_grants_no_ability() {
     client.steps(15, 16);
     assert_eq!(client.status().pending, [1]);
     assert!(
-        view(&client.world, client.hero)
+        view(&client.world, client.walker)
             .unwrap()
             .effects()
             .any(|e| e.effect == EffectId::of("Blessing"))
@@ -1237,13 +1245,13 @@ fn a_predicted_effect_that_starts_after_a_wait_grants_no_ability() {
 #[test]
 fn a_predicted_effect_that_waited_in_a_queue_grants_no_ability() {
     let content = content();
-    let grants = |side: &Side| view(&side.world, side.hero).unwrap().grants().len();
+    let grants = |side: &Side| view(&side.world, side.walker).unwrap().grants().len();
     let mut client = Side::client(&content, Limits::default());
     let before = grants(&client);
     assert_eq!(client.predict("Pledge").predicted, Ok(()));
     // The first Pact ends at 0.5 s, and the second one starts.
     client.ticks(40);
-    let view = view(&client.world, client.hero).unwrap();
+    let view = view(&client.world, client.walker).unwrap();
     assert!(view.effects().any(|e| e.effect == EffectId::of("Pact")));
     drop(view);
     assert_eq!(grants(&client), before);
@@ -1256,15 +1264,15 @@ fn a_client_applies_no_expiration_effect() {
     let mut server = Side::new(&content);
     assert_eq!(client.predict("Fade").predicted, Ok(()));
     server
-        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .serve(&prediction::request(&client.world, client.walker, 1).unwrap())
         .unwrap();
     // Fading lasts 1 s, then Regen would add 5.
     client.update(&update(1, 1, &[(1, true)], &server)).unwrap();
     client.ticks(70);
     server.ticks(70);
     assert_eq!(client.tags("State.Fading"), 0);
-    assert_eq!(client.mana(), 90.0);
-    assert_eq!(server.mana(), 95.0);
+    assert_eq!(client.energy(), 90.0);
+    assert_eq!(server.energy(), 95.0);
 }
 
 #[test]
@@ -1272,9 +1280,9 @@ fn only_a_connected_controller_predicts() {
     let content = content();
     let mut side = Side::new(&content);
     let grant = side.grant("Bolt");
-    let refused = prediction::predict(&mut side.world, side.hero, grant, None, Some(SEED));
+    let refused = prediction::predict(&mut side.world, side.walker, grant, None, Some(SEED));
     assert_eq!(refused, Err(Refused::NotConnected));
-    assert_eq!(prediction::status(&side.world, side.hero), None);
+    assert_eq!(prediction::status(&side.world, side.walker), None);
     let message = update(1, 0, &[], &side);
     assert_eq!(side.update(&message), Ok(Reconciled::Ignored));
     let nobody = side.world.spawn();
@@ -1306,7 +1314,7 @@ fn the_server_refuses_a_key_that_names_no_root() {
     server.serve(&request).unwrap();
     let again = server.serve(&request);
     assert_eq!(again, Err(Unserved::NotActivated(NotActivated::Active)));
-    assert_eq!(server.mana(), 90.0);
+    assert_eq!(server.energy(), 90.0);
 }
 
 #[test]
@@ -1315,13 +1323,13 @@ fn a_predicted_ability_ends_on_the_client_as_it_would_on_the_server() {
     let mut client = Side::client(&content, Limits::default());
     let bolt = client.grant("Bolt");
     client.predict("Bolt");
-    assert!(view(&client.world, client.hero).unwrap().is_active(bolt));
+    assert!(view(&client.world, client.walker).unwrap().is_active(bolt));
     // The wait ends at 0.5 s, the end of the 30th tick, so the 31st runs it.
     client.ticks(30);
     assert_eq!(client.state().at(), Time::from_seconds(0.5).unwrap());
-    assert!(view(&client.world, client.hero).unwrap().is_active(bolt));
+    assert!(view(&client.world, client.walker).unwrap().is_active(bolt));
     client.ticks(1);
-    assert!(!view(&client.world, client.hero).unwrap().is_active(bolt));
+    assert!(!view(&client.world, client.walker).unwrap().is_active(bolt));
 }
 
 #[test]
@@ -1329,32 +1337,32 @@ fn a_replay_changes_no_other_entity() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
     let mut server = Side::new(&content);
-    let goblins = [&mut client, &mut server].map(|side| {
-        let goblin = side.world.spawn();
-        kepler_ugas::add_controller(&mut side.world, goblin, ControllerId::of("Hero"), 2).unwrap();
-        goblin
+    let dummies = [&mut client, &mut server].map(|side| {
+        let dummy = side.world.spawn();
+        kepler_ugas::add_controller(&mut side.world, dummy, ControllerId::of("Walker"), 2).unwrap();
+        dummy
     });
-    assert_eq!(goblins[0], goblins[1]);
-    let goblin = goblins[0];
-    // The server's hero lobs at the goblin. The client learns of it from the State, while it waits.
+    assert_eq!(dummies[0], dummies[1]);
+    let dummy = dummies[0];
+    // The server's walker lobs at the dummy. The client learns of it from the State, while it waits.
     let lob = server.grant("Lob");
-    kepler_ugas::activate(&mut server.world, server.hero, lob, Some(goblin)).unwrap();
+    kepler_ugas::activate(&mut server.world, server.walker, lob, Some(dummy)).unwrap();
     let state = update(1, 0, &[], &server);
     client.ticks(18);
 
     assert_eq!(client.update(&state), applied(&[], &[]));
-    let goblin_mana = |side: &Side| {
-        let view = view(&side.world, goblin).unwrap();
-        view.current(AttributeId::of("Mana")).unwrap()
+    let dummy_energy = |side: &Side| {
+        let view = view(&side.world, dummy).unwrap();
+        view.current(AttributeId::of("Energy")).unwrap()
     };
     assert_eq!(
-        goblin_mana(&client),
+        dummy_energy(&client),
         100.0,
-        "the goblin's own State brings the hit"
+        "the dummy's own State brings the hit"
     );
-    assert!(!view(&client.world, client.hero).unwrap().is_active(lob));
+    assert!(!view(&client.world, client.walker).unwrap().is_active(lob));
     server.ticks(18);
-    assert!(goblin_mana(&server) < 100.0);
+    assert!(dummy_energy(&server) < 100.0);
     assert_eq!(
         client.state(),
         server.state(),
@@ -1376,13 +1384,13 @@ fn a_replay_that_overflows_leaves_the_state_and_no_speculation() {
     let Err(InvalidUpdate::Overflow(overflow)) = result else {
         panic!("{result:?}");
     };
-    assert_eq!(overflow.attribute, AttributeId::of("Mana"));
+    assert_eq!(overflow.attribute, AttributeId::of("Energy"));
     let status = client.status();
     assert!(!status.ready && status.journal.is_empty());
     assert_eq!(status.pending, [1]);
     // The cost and the cooldown of the replayed Heavy are gone with the speculation.
     assert_eq!(client.tags("Cooldown.Heavy"), 0);
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
 }
 
 #[test]
@@ -1431,13 +1439,13 @@ fn a_replay_draws_the_seeds_of_the_hits_it_skips() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
     let mut server = Side::new(&content);
-    let goblin = [&mut client, &mut server].map(|side| {
-        let goblin = side.world.spawn();
-        kepler_ugas::add_controller(&mut side.world, goblin, ControllerId::of("Hero"), 2).unwrap();
-        goblin
+    let dummy = [&mut client, &mut server].map(|side| {
+        let dummy = side.world.spawn();
+        kepler_ugas::add_controller(&mut side.world, dummy, ControllerId::of("Walker"), 2).unwrap();
+        dummy
     })[0];
     let volley = server.grant("Volley");
-    kepler_ugas::activate(&mut server.world, server.hero, volley, Some(goblin)).unwrap();
+    kepler_ugas::activate(&mut server.world, server.walker, volley, Some(dummy)).unwrap();
     let state = update(1, 0, &[], &server);
     client.ticks(18);
     client.update(&state).unwrap();
@@ -1445,8 +1453,12 @@ fn a_replay_draws_the_seeds_of_the_hits_it_skips() {
     assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
     client.ticks(12);
     server.ticks(12);
-    assert!(!view(&server.world, server.hero).unwrap().is_active(volley));
-    assert_eq!(client.mana(), server.mana());
+    assert!(
+        !view(&server.world, server.walker)
+            .unwrap()
+            .is_active(volley)
+    );
+    assert_eq!(client.energy(), server.energy());
     assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
 }
 
@@ -1458,20 +1470,20 @@ fn an_installed_state_shares_no_rank_with_another_entity() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
     let mut server = Side::new(&content);
-    let goblin = [&mut client, &mut server].map(|side| {
-        let goblin = side.world.spawn();
-        kepler_ugas::add_controller(&mut side.world, goblin, ControllerId::of("Hero"), 2).unwrap();
-        goblin
+    let dummy = [&mut client, &mut server].map(|side| {
+        let dummy = side.world.spawn();
+        kepler_ugas::add_controller(&mut side.world, dummy, ControllerId::of("Walker"), 2).unwrap();
+        dummy
     })[0];
     let trickle = |side: &mut Side| {
         apply(
             &mut side.world,
-            goblin,
+            dummy,
             EffectSpec::new(EffectId::of("Trickle")),
         )
         .unwrap();
     };
-    // Rank 3 on both sides: the goblin's Trickle on the client, the hero's on the server.
+    // Rank 3 on both sides: the dummy's Trickle on the client, the walker's on the server.
     trickle(&mut client);
     server.apply("Trickle");
     trickle(&mut server);
@@ -1479,26 +1491,26 @@ fn an_installed_state_shares_no_rank_with_another_entity() {
     client.ticks(18);
     server.ticks(18);
     client.update(&state).unwrap();
-    // Made at 0.3 s, after the update: it executes at 0.4 s, as the hero's does.
+    // Made at 0.3 s, after the update: it executes at 0.4 s, as the walker's does.
     trickle(&mut client);
     trickle(&mut server);
-    let mana = |side: &Side| {
-        [side.hero, goblin].map(|entity| {
+    let energy = |side: &Side| {
+        [side.walker, dummy].map(|entity| {
             let view = view(&side.world, entity).unwrap();
-            view.current(AttributeId::of("Mana")).unwrap()
+            view.current(AttributeId::of("Energy")).unwrap()
         })
     };
     for tick in 19..=31 {
         client.ticks(1);
         server.ticks(1);
-        assert_eq!(mana(&client), mana(&server), "tick {tick}");
+        assert_eq!(energy(&client), energy(&server), "tick {tick}");
     }
-    assert_eq!(mana(&client), [105.0, 107.0]);
+    assert_eq!(energy(&client), [105.0, 107.0]);
 }
 
 /// Back to the baseline, with no speculation, and nothing predicted until an update comes.
 fn assert_expired(client: &mut Side, pending: &[u32]) {
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert_eq!(client.tags("Cooldown.Bolt"), 0);
     let status = client.status();
     assert!(!status.ready);
@@ -1518,7 +1530,7 @@ fn the_window_closes_at_the_sixteenth_step_since_it_opened() {
     assert_eq!((status.journal, status.records), (vec![1], 16));
     assert_eq!(status.frame, 15);
     assert!(status.ready);
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
 
     assert!(client.step(1));
     assert_eq!(client.status().frame, 16);
@@ -1634,13 +1646,13 @@ fn an_update_slides_the_window_to_the_oldest_record_left() {
     assert_eq!(client.update(&message), applied(&[2], &[]));
     let status = client.status();
     assert_eq!((status.journal, status.records), (vec![2], 1));
-    assert_eq!(client.mana(), 70.0);
+    assert_eq!(client.energy(), 70.0);
 
     // The window began at frame 10 and at 10 ms, with Heavy.
     client.steps(15, 1);
     assert!(client.status().ready);
     assert!(client.step(1));
-    assert_eq!(client.mana(), 90.0, "the baseline is the State");
+    assert_eq!(client.energy(), 90.0, "the baseline is the State");
     assert_eq!(client.tags("Cooldown.Heavy"), 0);
     assert_eq!(client.status().pending, [2]);
 }
@@ -1668,7 +1680,7 @@ fn an_update_replays_the_steps_after_its_checkpoint_and_the_requests_it_lacks() 
     assert_eq!(result, Ok(replayed));
     let status = client.status();
     assert_eq!((status.journal, status.records), (vec![1, 2], 4));
-    assert_eq!(client.mana(), 70.0);
+    assert_eq!(client.energy(), 70.0);
 
     // A request incorporated by its outcome leaves its record, and an empty one goes.
     let mut message = update(2, 0, &[(1, true)], &server);
@@ -1719,7 +1731,8 @@ fn a_frame_predicts_at_most_max_actions_nodes() {
     // A request that isn't predicted takes no action.
     client.steps(1, 1);
     let grant = client.grant("Gamble");
-    let unseeded = prediction::predict(&mut client.world, client.hero, grant, None, None).unwrap();
+    let unseeded =
+        prediction::predict(&mut client.world, client.walker, grant, None, None).unwrap();
     assert_eq!(unseeded.predicted, Err(Declined::NoSeed));
     assert_eq!(client.predict("Gamble").predicted, Ok(()));
     assert_eq!(client.status().journal, [1, 4, 6]);
@@ -1767,10 +1780,10 @@ fn an_update_without_its_history_runs_nothing_of_the_interval() {
     // 0.3 s later, the State is shown as it was, and it waits there for the next update: the client
     // simulates nothing ahead of it (UGAS §13.8.2).
     assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert_eq!(client.tags("Cooldown.Heavy"), 0);
     client.ticks(12);
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
 
     // So nothing that was due in the interval can overflow either.
     let mut client = Side::client(&content, Limits::default());
@@ -1780,13 +1793,13 @@ fn an_update_without_its_history_runs_nothing_of_the_interval() {
     message.complete_history = false;
     client.ticks(18);
     assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert!(!client.status().ready);
 }
 
-/// The Trickle of the hero.
+/// The Trickle of the walker.
 fn trickle(side: &Side) -> kepler_ugas::ActiveEffect {
-    let view = view(&side.world, side.hero).unwrap();
+    let view = view(&side.world, side.walker).unwrap();
     let mut effects = view.effects();
     effects
         .find(|e| e.effect == EffectId::of("Trickle"))
@@ -1800,16 +1813,16 @@ fn an_owner_that_awaits_an_update_runs_nothing() {
     client.apply("Trickle");
     client.predict("Heavy");
     client.steps(15, 1);
-    assert_eq!(client.mana(), 82.0);
+    assert_eq!(client.energy(), 82.0);
     assert_eq!(trickle(&client).executions, 2);
 
     // The baseline is shown as it was when the window opened, and its period waits with it.
     assert!(client.step(1));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     let held = trickle(&client);
     assert_eq!((held.executions, held.start), (0, Time::from_ticks(16)));
     client.ticks(30);
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     let held = trickle(&client);
     assert_eq!((held.executions, held.start), (0, Time::from_ticks(46)));
     assert_eq!(held.age, Time::ZERO);
@@ -1825,7 +1838,7 @@ fn an_owner_that_awaits_an_update_runs_nothing() {
     client.steps(18, 1);
     assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
     kepler_ugas::settle(&mut client.world).unwrap();
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert_eq!(trickle(&client).executions, 0);
 
     // The next update it accepts lets it run. This one shows the State now, at frame 18.
@@ -1833,62 +1846,62 @@ fn an_owner_that_awaits_an_update_runs_nothing() {
     next.checkpoint = 18;
     assert_eq!(client.update(&next), applied(&[], &[]));
     kepler_ugas::settle(&mut client.world).unwrap();
-    assert_eq!(client.mana(), 101.0);
+    assert_eq!(client.energy(), 101.0);
     assert_eq!(trickle(&client).executions, 1);
 }
 
-/// A client whose hero holds a Trickle and has just closed its window at frame 16, with a goblin
+/// A client whose walker holds a Trickle and has just closed its window at frame 16, with a dummy
 /// beside it that doesn't predict.
-fn held_with_goblin(content: &Arc<Content>) -> (Side, Entity) {
+fn held_with_dummy(content: &Arc<Content>) -> (Side, Entity) {
     let mut client = Side::client(content, Limits::default());
     client.apply("Trickle");
     client.predict("Heavy");
     client.steps(15, 1);
     assert!(client.step(1));
-    let goblin = client.world.spawn();
-    kepler_ugas::add_controller(&mut client.world, goblin, ControllerId::of("Hero"), 2).unwrap();
-    (client, goblin)
+    let dummy = client.world.spawn();
+    kepler_ugas::add_controller(&mut client.world, dummy, ControllerId::of("Walker"), 2).unwrap();
+    (client, dummy)
 }
 
 #[test]
 fn a_held_owner_waits_only_as_long_as_the_clock_moved() {
     let content = content();
-    let (mut client, goblin) = held_with_goblin(&content);
-    // The Surge of the goblin overflows at its second execution, at frame 28.
+    let (mut client, dummy) = held_with_dummy(&content);
+    // The Surge of the dummy overflows at its second execution, at frame 28.
     let surge = apply(
         &mut client.world,
-        goblin,
+        dummy,
         EffectSpec::new(EffectId::of("Surge")),
     )
     .unwrap();
     let to = Time::from_ticks(40);
     assert!(kepler_ugas::advance(&mut client.world, to).is_err());
     assert!(kepler_ugas::advance(&mut client.world, to).is_err());
-    assert!(kepler_ugas::remove(&mut client.world, goblin, surge.handle).unwrap());
+    assert!(kepler_ugas::remove(&mut client.world, dummy, surge.handle).unwrap());
     kepler_ugas::advance(&mut client.world, to).unwrap();
 
     let held = trickle(&client);
     assert_eq!((held.executions, held.start), (0, to));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
 }
 
 #[test]
 fn another_entity_changes_no_held_owner() {
     let content = content();
-    let (mut client, goblin) = held_with_goblin(&content);
-    // The goblin waits 0.2 s, then drains the hero.
-    let lob = view(&client.world, goblin)
+    let (mut client, dummy) = held_with_dummy(&content);
+    // The dummy waits 0.2 s, then drains the walker.
+    let lob = view(&client.world, dummy)
         .unwrap()
         .grants()
         .iter()
         .find(|g| g.ability == AbilityId::of("Lob"))
         .unwrap()
         .handle;
-    kepler_ugas::activate(&mut client.world, goblin, lob, Some(client.hero)).unwrap();
+    kepler_ugas::activate(&mut client.world, dummy, lob, Some(client.walker)).unwrap();
     client.ticks(18);
 
-    assert!(!view(&client.world, goblin).unwrap().is_active(lob));
-    assert_eq!(client.mana(), 100.0);
+    assert!(!view(&client.world, dummy).unwrap().is_active(lob));
+    assert_eq!(client.energy(), 100.0);
     assert_eq!(trickle(&client).executions, 0);
 }
 
@@ -1907,7 +1920,7 @@ fn the_state_is_installed_at_the_time_of_its_checkpoint_frame() {
     // Applied at 0: it executes at 0.1 s, 0.2 s, and so on.
     server.apply("Trickle");
     // The client steps once a tick, to 0.3 s. Its frame 6 ends at 0.1 s.
-    let mana = |checkpoint: u64| {
+    let energy = |checkpoint: u64| {
         let mut client = Side::client(&content, long());
         client.steps(18, 1);
         let mut message = update(1, 0, &[], &server);
@@ -1920,12 +1933,12 @@ fn the_state_is_installed_at_the_time_of_its_checkpoint_frame() {
             steps: if checkpoint == 18 { vec![] } else { steps },
         };
         assert_eq!(result, Ok(replayed), "checkpoint {checkpoint}");
-        client.mana()
+        client.energy()
     };
     // Each step after the checkpoint runs again, and only those.
-    assert_eq!(mana(0), 102.0);
-    assert_eq!(mana(6), 101.0);
-    assert_eq!(mana(18), 100.0);
+    assert_eq!(energy(0), 102.0);
+    assert_eq!(energy(6), 101.0);
+    assert_eq!(energy(18), 100.0);
 
     // A State later than its checkpoint frame is ahead of the client.
     let mut client = Side::client(&content, long());
@@ -1935,15 +1948,15 @@ fn the_state_is_installed_at_the_time_of_its_checkpoint_frame() {
     let mut message = update(1, 0, &[], &server);
     message.checkpoint = 6;
     assert_eq!(client.update(&message), Err(InvalidUpdate::CheckpointAhead));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
 }
 
 #[test]
 fn only_a_predicting_entity_has_a_window() {
     let content = content();
     let mut side = Side::new(&content);
-    assert!(!prediction::step(&mut side.world, side.hero, 1000));
-    assert!(!prediction::elapse(&mut side.world, side.hero, 1000));
+    assert!(!prediction::step(&mut side.world, side.walker, 1000));
+    assert!(!prediction::elapse(&mut side.world, side.walker, 1000));
 }
 
 /// A Heavy, then a Gamble that depends on it, then a Gamble that depends on that one.
@@ -1976,7 +1989,7 @@ fn a_group_shares_its_base_and_seed_and_each_node_draws_from_its_sub() {
     assert!(group.iter().all(|s| s.predicted == Ok(())));
     assert_eq!(client.status().journal, [1]);
     assert_eq!(
-        prediction::group(&client.world, client.hero, 1),
+        prediction::group(&client.world, client.walker, 1),
         Some(requests(&group))
     );
 
@@ -1987,8 +2000,8 @@ fn a_group_shares_its_base_and_seed_and_each_node_draws_from_its_sub() {
     // Had both Gambles drawn from one stream, they would have drained the same.
     let mut one = Side::client(&content, Limits::default());
     one.predict_group(&CHAIN[..2]).unwrap();
-    let first = 80.0 - 10.0 - one.mana();
-    let second = one.mana() - 10.0 - client.mana();
+    let first = 80.0 - 10.0 - one.energy();
+    let second = one.energy() - 10.0 - client.energy();
     assert_ne!(first, second, "Subs 1 and 2 drew the same");
 
     client.ticks(2);
@@ -2013,14 +2026,14 @@ fn a_node_that_fails_takes_its_descendants_and_leaves_its_siblings() {
     let parent = Declined::ParentIneligible;
     assert_eq!(predicted, [Ok(()), Err(active), Err(parent), Ok(())]);
     assert_eq!(client.tags("Cooldown.Heavy"), 1);
-    assert!(client.mana() < 60.0, "Bolt, Heavy and one Gamble paid");
-    assert!(client.mana() >= 50.0, "the second Gamble paid nothing");
+    assert!(client.energy() < 60.0, "Bolt, Heavy and one Gamble paid");
+    assert!(client.energy() >= 50.0, "the second Gamble paid nothing");
     assert_eq!(client.status().journal, [1, 2]);
     // The request keeps every node.
-    let sent = prediction::group(&client.world, client.hero, 2).unwrap();
+    let sent = prediction::group(&client.world, client.walker, 2).unwrap();
     assert_eq!(sent, requests(&group));
     assert_eq!(
-        prediction::request(&client.world, client.hero, 2),
+        prediction::request(&client.world, client.walker, 2),
         Some(sent[0])
     );
 
@@ -2032,7 +2045,7 @@ fn a_node_that_fails_takes_its_descendants_and_leaves_its_siblings() {
         .unwrap();
     assert_eq!(group[1].predicted, Err(parent));
     assert_eq!(fresh.status().journal, [1]);
-    assert_eq!(fresh.mana(), 90.0);
+    assert_eq!(fresh.energy(), 90.0);
 }
 
 #[test]
@@ -2051,11 +2064,11 @@ fn a_malformed_group_is_refused_and_uses_no_base() {
     let node = client.nodes(&[("Gamble", 0)])[0];
     let mut huge = vec![node; usize::from(NONE) + 1];
     huge[0].parent_sub = NONE;
-    let refused = prediction::predict_group(&mut client.world, client.hero, &huge, Some(SEED));
+    let refused = prediction::predict_group(&mut client.world, client.walker, &huge, Some(SEED));
     assert_eq!(refused, Err(Refused::InvalidSubAllocation));
     // Subs 0 to 65534: the most a group may have. The frame can't predict it all.
     huge.pop();
-    let whole = prediction::predict_group(&mut client.world, client.hero, &huge, Some(SEED));
+    let whole = prediction::predict_group(&mut client.world, client.walker, &huge, Some(SEED));
     let whole = whole.unwrap();
     assert!(
         whole
@@ -2068,7 +2081,7 @@ fn a_malformed_group_is_refused_and_uses_no_base() {
         "invalid Sub allocation"
     );
     assert_eq!(Refused::InvalidParent.to_string(), "invalid parent");
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert_eq!(client.status().pending, [1]);
     assert_eq!(client.predict("Bolt").request.key.base, 2);
 }
@@ -2089,14 +2102,14 @@ fn a_group_that_doesnt_fit_the_frame_goes_to_the_authority_whole() {
             .iter()
             .all(|s| s.predicted.is_ok())
     );
-    let mana = client.mana();
+    let energy = client.energy();
     let whole = client.predict_group(&pair).unwrap();
     assert!(
         whole
             .iter()
             .all(|s| s.predicted == Err(Declined::ActionBound))
     );
-    assert_eq!(client.mana(), mana);
+    assert_eq!(client.energy(), energy);
     // One node still fits.
     assert_eq!(client.predict("Heavy").predicted, Ok(()));
     assert_eq!(client.status().journal, [1, 3]);
@@ -2124,9 +2137,9 @@ fn a_group_goes_to_the_authority_whole_if_one_node_cant_be_predicted() {
             .iter()
             .all(|s| s.predicted == Err(Declined::Unsupported))
     );
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     let nodes = client.nodes(&CHAIN);
-    let unseeded = prediction::predict_group(&mut client.world, client.hero, &nodes, None);
+    let unseeded = prediction::predict_group(&mut client.world, client.walker, &nodes, None);
     let unseeded = unseeded.unwrap();
     assert!(
         unseeded
@@ -2155,7 +2168,7 @@ fn a_replay_drops_a_node_with_its_descendants_for_good() {
         })
     );
     assert_eq!(client.tags("Cooldown.Heavy"), 1);
-    let kept = client.mana();
+    let kept = client.energy();
     assert!((60.0..70.0).contains(&kept), "Heavy and one Gamble: {kept}");
     assert_eq!(client.status().journal, [1]);
 
@@ -2164,7 +2177,7 @@ fn a_replay_drops_a_node_with_its_descendants_for_good() {
     let result = client.update(&update(2, 0, &[], &fresh));
     assert_eq!(result, applied(&[1], &[]));
     assert_eq!(client.tags("Cooldown.Bolt"), 0);
-    assert_eq!(client.mana(), kept);
+    assert_eq!(client.energy(), kept);
 }
 
 #[test]
@@ -2213,7 +2226,7 @@ fn the_authority_rejects_the_descendants_of_a_rejected_node() {
     let nodes = [("Heavy", NONE), ("Bolt", 0), ("Gamble", 1), ("Gamble", 0)];
     let group = requests(&client.predict_group(&nodes).unwrap());
     let bolt = server.grant("Bolt");
-    kepler_ugas::activate(&mut server.world, server.hero, bolt, None).unwrap();
+    kepler_ugas::activate(&mut server.world, server.walker, bolt, None).unwrap();
     let served = server.serve_group(&group).unwrap();
     let active = Unserved::NotActivated(NotActivated::Active);
     assert_eq!(
@@ -2274,14 +2287,14 @@ fn the_authority_serves_only_a_whole_group_in_sub_order() {
             "case {n}"
         );
     }
-    assert_eq!(server.mana(), 100.0);
+    assert_eq!(server.energy(), 100.0);
     // `serve` takes a root alone.
     assert_eq!(server.serve(&group[1]), Err(Unserved::InvalidKey));
     assert_eq!(server.serve_group(&largest).map(|r| r.len()), Ok(65535));
 }
 
 fn cancel(client: &mut Side, base: u32) -> bool {
-    prediction::cancel(&mut client.world, client.hero, base)
+    prediction::cancel(&mut client.world, client.walker, base)
 }
 
 #[test]
@@ -2296,7 +2309,7 @@ fn a_cancel_ends_the_activation_and_keeps_its_cost_and_cooldown() {
 
     assert!(cancel(&mut client, 1));
     assert_eq!(client.tags("State.Channel"), 0);
-    assert_eq!((client.mana(), client.tags("Cooldown.Bolt")), (90.0, 1));
+    assert_eq!((client.energy(), client.tags("Cooldown.Bolt")), (90.0, 1));
     let status = client.status();
     // The authority still decides.
     assert_eq!((status.pending, status.journal), (vec![1], vec![1]));
@@ -2335,7 +2348,7 @@ fn a_replay_ends_a_cancelled_node_again() {
     // Nothing resolved: both are replayed on the server's state.
     let result = client.update(&update(1, 0, &[], &server));
     assert_eq!(result, applied(&[1, 2], &[]));
-    assert_eq!((client.mana(), client.tags("Cooldown.Bolt")), (85.0, 1));
+    assert_eq!((client.energy(), client.tags("Cooldown.Bolt")), (85.0, 1));
     assert_eq!(client.tags("State.Channel"), 0);
     assert_eq!(client.tags("State.Focus"), 1, "only Base 1 was cancelled");
     // And again: the record outlives each rollback.
@@ -2365,7 +2378,7 @@ fn a_cancel_ends_only_the_activation_of_its_own_node() {
     let mut client = Side::client(&content, Limits::default());
     client.predict("Focus");
     let grant = client.grant("Focus");
-    assert!(kepler_ugas::cancel(&mut client.world, client.hero, grant));
+    assert!(kepler_ugas::cancel(&mut client.world, client.walker, grant));
     client.predict("Focus");
     assert!(cancel(&mut client, 1));
     assert_eq!(client.tags("State.Focus"), 1);
@@ -2386,7 +2399,7 @@ fn a_state_shows_a_later_activation_of_a_cancelled_nodes_grant() {
 
     // Between two updates, the authority ends Base 1 and starts Base 2 of the same grant.
     let grant = server.grant("Focus");
-    assert!(kepler_ugas::cancel(&mut server.world, server.hero, grant));
+    assert!(kepler_ugas::cancel(&mut server.world, server.walker, grant));
     let second = client.predict("Focus").request;
     server.serve(&second).unwrap();
     client.update(&update(2, 2, &[(2, true)], &server)).unwrap();
@@ -2434,18 +2447,18 @@ fn a_state_that_holds_a_cancelled_node_has_it_ended_until_it_no_longer_does() {
 
     client.update(&update(1, 1, &[(1, true)], &server)).unwrap();
     assert_eq!(client.tags("State.Channel"), 0);
-    assert_eq!((client.mana(), client.tags("Cooldown.Bolt")), (90.0, 1));
+    assert_eq!((client.energy(), client.tags("Cooldown.Bolt")), (90.0, 1));
     // The watermark passed it, but the State still holds it.
     client.update(&update(2, 1, &[], &server)).unwrap();
     assert_eq!(client.tags("State.Channel"), 0);
     // A State without it retires the record.
     let grant = server.grant("Channel");
-    assert!(kepler_ugas::cancel(&mut server.world, server.hero, grant));
+    assert!(kepler_ugas::cancel(&mut server.world, server.walker, grant));
     client.update(&update(3, 1, &[], &server)).unwrap();
     // So the authority's next activation shows.
     server.ticks(120);
     client.ticks(120);
-    kepler_ugas::activate(&mut server.world, server.hero, grant, None).unwrap();
+    kepler_ugas::activate(&mut server.world, server.walker, grant, None).unwrap();
     client.update(&update(4, 1, &[], &server)).unwrap();
     assert_eq!(client.tags("State.Channel"), 1);
 }
@@ -2475,7 +2488,7 @@ fn holding_baseline(content: &Arc<Content>, limits: Limits) -> Side {
     server.serve(&request).unwrap();
     client.update(&update(1, 1, &[(1, true)], &server)).unwrap();
     client.predict("Heavy");
-    assert_eq!((client.mana(), client.tags("State.Channel")), (70.0, 0));
+    assert_eq!((client.energy(), client.tags("State.Channel")), (70.0, 0));
     client
 }
 
@@ -2488,7 +2501,7 @@ fn an_expired_window_ends_a_cancelled_node_that_the_baseline_holds() {
     };
     let mut client = holding_baseline(&content, limits);
     assert!(client.step(1));
-    assert_eq!(client.mana(), 90.0, "back to the baseline");
+    assert_eq!(client.energy(), 90.0, "back to the baseline");
     assert_eq!(client.tags("State.Channel"), 0);
 }
 
@@ -2498,7 +2511,7 @@ fn a_reconnect_starts_the_epoch_over() {
     let mut client = holding_baseline(&content, Limits::default());
     client.steps(2, 16);
     let reconnect =
-        |client: &mut Side, epoch| prediction::reconnect(&mut client.world, client.hero, epoch);
+        |client: &mut Side, epoch| prediction::reconnect(&mut client.world, client.walker, epoch);
     assert_eq!(
         reconnect(&mut client, EPOCH),
         Err(Reconnect::EpochUnchanged)
@@ -2516,7 +2529,7 @@ fn a_reconnect_starts_the_epoch_over() {
     assert!(status.pending.is_empty() && status.journal.is_empty());
     assert_eq!((status.records, status.frame), (0, 2));
     // The speculation is gone, and the baseline keeps the cancel.
-    assert_eq!((client.mana(), client.tags("State.Channel")), (90.0, 0));
+    assert_eq!((client.energy(), client.tags("State.Channel")), (90.0, 0));
     assert_eq!(reconnect(&mut client, EPOCH), Err(Reconnect::EpochRetired));
 
     // Bases restart at 1, and nothing is predicted before an update of the new epoch.
@@ -2537,7 +2550,7 @@ fn a_reconnect_starts_the_epoch_over() {
     // The cancel records went with the old epoch: a State that holds Channel shows it.
     let mut server = server;
     let grant = server.grant("Channel");
-    kepler_ugas::activate(&mut server.world, server.hero, grant, None).unwrap();
+    kepler_ugas::activate(&mut server.world, server.walker, grant, None).unwrap();
     let mut holds = update(2, 0, &[], &server);
     holds.epoch = EPOCH + 1;
     client.update(&holds).unwrap();
@@ -2548,7 +2561,7 @@ fn a_reconnect_starts_the_epoch_over() {
 fn only_a_predicting_entity_reconnects() {
     let content = content();
     let mut side = Side::new(&content);
-    let outcome = prediction::reconnect(&mut side.world, side.hero, 2);
+    let outcome = prediction::reconnect(&mut side.world, side.walker, 2);
     assert_eq!(outcome, Err(Reconnect::NotConnected));
     assert!(!cancel(&mut side, 1));
     assert_eq!(Reconnect::EpochRetired.to_string(), "epoch already retired");
@@ -2651,9 +2664,9 @@ fn a_prediction_that_runs_what_it_cant_predict_is_unwound() {
         ]
     );
     // Bolt paid, and nothing of Divine stays: no cost, no draw, no event.
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
     assert!(
-        !view(&client.world, client.hero)
+        !view(&client.world, client.walker)
             .unwrap()
             .is_active(client.grant("Divine"))
     );
@@ -2684,13 +2697,13 @@ fn a_replay_that_runs_what_it_cant_predict_unwinds_it_for_good() {
     let mut server = Side::new(&content);
     assert_eq!(client.predict("Divine").predicted, Ok(()));
     client.predict("Bolt");
-    assert_eq!(client.mana(), 80.0);
+    assert_eq!(client.energy(), 80.0);
 
     // The server's State has the sign: on it, Divine runs what the client can't predict.
     server.apply("Sign");
     let result = client.update(&update(1, 0, &[], &server));
     assert_eq!(result, applied(&[2], &[1]));
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
     assert_eq!(client.status().journal, [2]);
     assert_eq!(client.status().pending, [1, 2]);
 
@@ -2699,7 +2712,7 @@ fn a_replay_that_runs_what_it_cant_predict_unwinds_it_for_good() {
         client.update(&update(2, 0, &[], &server)),
         applied(&[2], &[])
     );
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
 }
 
 #[test]
@@ -2709,14 +2722,14 @@ fn a_prediction_that_would_run_what_it_cant_predict_after_a_wait_is_unwound() {
     let mut server = Side::new(&content);
     let ponder = client.predict("Ponder");
     assert_eq!(ponder.predicted, Err(Declined::Unpredictable));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert!(client.status().journal.is_empty());
     // Nothing runs it later either.
     client.ticks(30);
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     server.serve(&ponder.request).unwrap();
     server.ticks(30);
-    assert_eq!(server.mana(), -920.0);
+    assert_eq!(server.energy(), -920.0);
     // A calculation that the client can predict may run after the wait.
     assert_eq!(client.predict("Muse").predicted, Ok(()));
 }
@@ -2728,9 +2741,9 @@ fn a_prediction_that_starts_a_periodic_effect_it_cant_predict_is_unwound() {
     let curse = client.predict("Curse");
     assert_eq!(curse.predicted, Err(Declined::Unpredictable));
     client.ticks(30);
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     assert!(
-        view(&client.world, client.hero)
+        view(&client.world, client.walker)
             .unwrap()
             .effects()
             .next()
@@ -2744,10 +2757,10 @@ fn a_prediction_whose_periodic_effect_is_rejected_stays() {
     let mut client = Side::client(&content, Limits::default());
     // Without a sign Portent doesn't apply, so none of its executions ever runs.
     assert_eq!(client.predict("Foretell").predicted, Ok(()));
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
     assert_eq!(client.status().journal, [1]);
     client.ticks(30);
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
 }
 
 #[test]
@@ -2756,10 +2769,10 @@ fn a_prediction_still_stays_when_only_the_authority_would_run_what_it_cant_predi
     let mut client = Side::client(&content, Limits::default());
     // After a wait: the client refuses Edict, and Drain it can predict.
     assert_eq!(client.predict("Decree").predicted, Ok(()));
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
     // A periodic effect: the client refuses Plague, so none of its executions run here.
     assert_eq!(client.predict("Blight").predicted, Ok(()));
-    assert_eq!(client.mana(), 80.0);
+    assert_eq!(client.energy(), 80.0);
     assert_eq!(client.status().journal, [1, 2]);
 }
 
@@ -2770,10 +2783,10 @@ fn a_prediction_that_shows_a_periodic_effect_on_another_entity_stays() {
     let foe = client.foe();
     // Doom on the foe is only an overlay: the client never runs its executions.
     assert_eq!(client.predict_at("Jinx", foe).predicted, Ok(()));
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
     assert_eq!(client.overlays(), [overlay(1, foe, "Doom")]);
     client.ticks(30);
-    assert_eq!(client.mana_of(foe), 100.0);
+    assert_eq!(client.energy_of(foe), 100.0);
 }
 
 #[test]
@@ -2789,7 +2802,7 @@ fn a_replay_unwinds_a_prediction_that_would_run_what_it_cant_predict_later() {
         applied(&[2], &[])
     );
     client.ticks(30);
-    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.energy(), 90.0);
 }
 
 #[test]
@@ -2800,7 +2813,7 @@ fn a_predicting_client_skips_what_it_cant_predict_in_the_cost_check() {
     // The check passes on the client, and the cost then runs the calculation: it is unwound.
     let pay = client.predict("Pay");
     assert_eq!(pay.predicted, Err(Declined::Unpredictable));
-    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.energy(), 100.0);
     // The authority runs every calculation in its check.
     let cant_pay = Unserved::NotActivated(NotActivated::CantPay);
     assert_eq!(server.serve(&pay.request), Err(cant_pay));
@@ -2813,7 +2826,7 @@ fn a_state_that_ends_a_cancelled_node_again_sends_no_cue() {
     let mut server = Side::new(&content);
     let request = client.predict("Snuff").request;
     server.serve(&request).unwrap();
-    assert!(prediction::cancel(&mut client.world, client.hero, 1));
+    assert!(prediction::cancel(&mut client.world, client.walker, 1));
     assert_eq!(cues(&mut client), ["+true", "-true"]);
 
     // The State runs Snuff with its Glow: the install ends it again, and the owner shows no cue

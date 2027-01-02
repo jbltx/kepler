@@ -19,7 +19,7 @@ pub const TICKS: u16 = 120;
 /// come and go.
 pub struct Scene {
     pub world: World,
-    hero: Entity,
+    walker: Entity,
     foe: Entity,
 }
 
@@ -27,8 +27,8 @@ impl Scene {
     pub fn start() -> Self {
         let mut world = World::new();
         world.add_part(Physics::NAME, Physics::default());
-        let (hero, foe) = (world.spawn(), world.spawn());
-        let mut scene = Self { world, hero, foe };
+        let (walker, foe) = (world.spawn(), world.spawn());
+        let mut scene = Self { world, walker, foe };
         let heights = (0..256u16).map(|i| f32::from(i * 7 % 11) * 0.06).collect();
         let ground = Shape::Terrain(Heights::new(16, 1.5, heights).unwrap());
         scene.add(Body::new(ground, Motion::Static, Vec3::ZERO));
@@ -46,7 +46,7 @@ impl Scene {
         }
         scene
             .physics()
-            .add_character(hero, Vec3::new(-3.0, 3.0, 0.0));
+            .add_character(walker, Vec3::new(-3.0, 3.0, 0.0));
         scene.physics().add_character(foe, Vec3::new(3.0, 3.0, 1.0));
         scene
     }
@@ -88,7 +88,7 @@ impl Scene {
 
     /// Steps, and then sometimes adds or removes a body, which Jolt's tree sees before the next step.
     pub fn tick(&mut self, tick: u16) {
-        let walk = BTreeMap::from([(self.hero, [2.0, 0.5]), (self.foe, [-2.0, 0.0])]);
+        let walk = BTreeMap::from([(self.walker, [2.0, 0.5]), (self.foe, [-2.0, 0.0])]);
         self.physics().step(&walk);
         if tick.is_multiple_of(3) {
             let x = f32::from(tick % 13) - 6.0;
@@ -98,7 +98,7 @@ impl Scene {
             // The third entity is the ground.
             let bodies = kepler_ecs::Part::entities(&*self.physics());
             let gone = bodies[usize::from(5 + tick % 30)];
-            if gone != self.hero && gone != self.foe {
+            if gone != self.walker && gone != self.foe {
                 self.world.despawn(gone);
             }
         }

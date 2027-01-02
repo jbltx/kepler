@@ -132,24 +132,24 @@ fn a_start_inside_is_at_distance_zero_whatever_the_direction() {
 #[test]
 fn characters_are_found_where_they_are_now() {
     let (mut w, near, far) = two();
-    let hero = w.spawn();
+    let walker = w.spawn();
     let mut p = physics(&w);
-    p.add_character(hero, Vec3::ZERO);
+    p.add_character(walker, Vec3::ZERO);
     let ray = |p: &Physics| p.cast_ray(Vec3::X * -2.0, Vec3::X * 20.0).unwrap();
     let hits = ray(&p);
-    assert_eq!(entities(&hits), [hero, near, far]);
+    assert_eq!(entities(&hits), [walker, near, far]);
     assert!((hits[0].distance - 1.65).abs() < 1e-3);
     assert!(close(hits[0].normal, -Vec3::X));
-    assert_eq!(p.overlap(&ball(0.1), at(Vec3::Y * 0.8)), Ok(vec![hero]));
+    assert_eq!(p.overlap(&ball(0.1), at(Vec3::Y * 0.8)), Ok(vec![walker]));
     assert_eq!(p.overlap(&ball(0.1), at(Vec3::Y * 1.0)), Ok(vec![]));
     let down = p.cast_shape(&ball(0.1), at(Vec3::Y * 3.0), Vec3::Y * -5.0);
-    assert_eq!(entities(&down.unwrap()), [hero]);
+    assert_eq!(entities(&down.unwrap()), [walker]);
 
-    (0..30).for_each(|_| p.step(&BTreeMap::from([(hero, [0.0, 5.0])])));
-    assert!(!entities(&ray(&p)).contains(&hero), "it walked away");
-    let place = p.transform(hero).unwrap();
-    assert_eq!(p.overlap(&ball(0.1), place), Ok(vec![hero]));
-    p.remove_character(hero);
+    (0..30).for_each(|_| p.step(&BTreeMap::from([(walker, [0.0, 5.0])])));
+    assert!(!entities(&ray(&p)).contains(&walker), "it walked away");
+    let place = p.transform(walker).unwrap();
+    assert_eq!(p.overlap(&ball(0.1), place), Ok(vec![walker]));
+    p.remove_character(walker);
     assert_eq!(p.overlap(&ball(0.1), place), Ok(vec![]));
 }
 
@@ -407,8 +407,8 @@ fn answers_far_from_the_origin_are_those_near_it() {
         ground.at.rotation = turned(&mut random);
         let e = w.spawn();
         physics(&w).add_body(e, ground);
-        let hero = w.spawn();
-        physics(&w).add_character(hero, far + Vec3::X * 2.0);
+        let walker = w.spawn();
+        physics(&w).add_character(walker, far + Vec3::X * 2.0);
         let p = physics(&w);
         (0..3000u16)
             .map(|i| {
@@ -520,8 +520,8 @@ fn extreme_queries_give_finite_answers() {
         let spacing = pick.one_of(&[SMALLEST, 1.0, LARGEST / 3.5]);
         let terrain = Shape::Terrain(Heights::new(8, spacing, heights).unwrap());
         add(&mut w, terrain, Motion::Static, Vec3::ZERO);
-        let hero = w.spawn();
-        physics(&w).add_character(hero, pick.place().position);
+        let walker = w.spawn();
+        physics(&w).add_character(walker, pick.place().position);
 
         let p = physics(&w);
         for _ in 0..50 {

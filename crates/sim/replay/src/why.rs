@@ -43,7 +43,7 @@ pub trait Explain: Game {
     }
 }
 
-/// Something in a game that applies effects, such as the region `LavaPit`.
+/// Something in a game that applies effects, such as the region `AcidPit`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     pub kind: &'static str,
@@ -178,8 +178,8 @@ impl<E: fmt::Display> fmt::Display for Unexplained<E> {
 
 impl<E: fmt::Debug + fmt::Display> std::error::Error for Unexplained<E> {}
 
-/// Explains the value of `path`, such as `hero.Health`, at a tick after the inputs of that tick. For
-/// `hero.Health.base` the answer is the same, because it has the Base Value too.
+/// Explains the value of `path`, such as `walker.Health`, at a tick after the inputs of that tick. For
+/// `walker.Health.base` the answer is the same, because it has the Base Value too.
 ///
 /// It plays the whole run up to the tick, and first looks for the attribute from the nearest snapshot.
 /// Of the changes of the Base Value it gives the last `most`, and counts the others.
@@ -706,7 +706,7 @@ impl fmt::Display for Clamp {
 }
 
 impl<I> fmt::Display for Applied<I> {
-    /// Such as `GE_Damage, applied by GA_Fireball of goblin, cast at tick 12 by an input`.
+    /// Such as `GE_Damage, applied by GA_Spark of dummy, cast at tick 12 by an input`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", Name(&self.effect))?;
         if self.level > NonZeroU32::MIN {
@@ -761,22 +761,22 @@ mod tests {
     struct Solo {
         world: World,
         schedule: Schedule,
-        hero: Entity,
+        walker: Entity,
     }
 
     impl Solo {
         fn new() -> Self {
             let mut world = World::new();
             kepler_ugas::install(&mut world, content());
-            let hero = world.spawn();
+            let walker = world.spawn();
             let unit = ControllerId::of("GC_Unit");
-            kepler_ugas::add_controller(&mut world, hero, unit, 7).unwrap();
+            kepler_ugas::add_controller(&mut world, walker, unit, 7).unwrap();
             let mut schedule = Schedule::new();
             schedule.add("ugas", kepler_ugas::tick);
             Self {
                 world,
                 schedule,
-                hero,
+                walker,
             }
         }
     }
@@ -788,14 +788,14 @@ mod tests {
         type Error = String;
 
         fn input(&mut self, name: &String) -> Result<(), String> {
-            let (world, hero) = (&mut self.world, self.hero);
+            let (world, walker) = (&mut self.world, self.walker);
             let refused = if name.starts_with("GA_") {
                 let ability = AbilityId::of(name);
-                let used = kepler_ugas::activate_by_name(world, hero, ability, None);
+                let used = kepler_ugas::activate_by_name(world, walker, ability, None);
                 used.err().map(|why| format!("{why:?}"))
             } else {
                 let spec = EffectSpec::new(EffectId::of(name));
-                let applied = kepler_ugas::apply(world, hero, spec);
+                let applied = kepler_ugas::apply(world, walker, spec);
                 applied.err().map(|why| format!("{why:?}"))
             };
             refused.map_or(Ok(()), Err)
@@ -816,11 +816,11 @@ mod tests {
 
     impl Explain for Solo {
         fn entity(&self, name: &str) -> Option<Entity> {
-            (name == "hero").then_some(self.hero)
+            (name == "walker").then_some(self.walker)
         }
 
         fn name(&self, _: Entity) -> Option<String> {
-            Some("hero".into())
+            Some("walker".into())
         }
     }
 
@@ -906,7 +906,7 @@ mod tests {
         let last = replay.last();
 
         let mut game = Solo::new();
-        let mut history = History::new(game.hero, AttributeId::of("Health"), 4);
+        let mut history = History::new(game.walker, AttributeId::of("Health"), 4);
         let mut most = (0, 0, 0);
         watch(&replay, &mut game, last, |game, step| {
             history.see(game, step, &replay.inputs);
@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(most, (3, 1, 4));
         assert_eq!((history.origins.len(), history.used.len()), (0, 0));
 
-        let answer = why(&replay, Solo::new, "hero.Health", last, 4).unwrap();
+        let answer = why(&replay, Solo::new, "walker.Health", last, 4).unwrap();
         assert_eq!((answer.earlier, answer.idle), ((ROUNDS - 1) * 4, 0));
         assert_eq!(answer.base, 10_000.0 - 9.0 * ROUNDS as f64);
         let by = answer.changes.iter().map(|change| change.by.to_string());
@@ -927,7 +927,7 @@ mod tests {
             by.collect::<Vec<_>>(),
             [
                 "GE_Hit, applied at tick 1180 by an input",
-                "GE_Zap, applied by GA_Zap of hero, cast at tick 1180 by an input",
+                "GE_Zap, applied by GA_Zap of walker, cast at tick 1180 by an input",
                 "GE_Bang, applied when GE_Fuse ended, which was applied by an input of tick 1180",
                 "GE_Bang, applied when GE_Fuse ended, which was applied by an input of tick 1180",
             ]

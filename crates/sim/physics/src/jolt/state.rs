@@ -457,14 +457,14 @@ mod tests {
     /// A character that stood on a block for a second, and the bytes of its state.
     fn character() -> Vec<u8> {
         let mut entities = World::new();
-        let [block, hero] = std::array::from_fn(|_| entities.spawn());
+        let [block, walker] = std::array::from_fn(|_| entities.spawn());
         let mut p = Physics::default();
         let half = Vec3::new(1.0, 0.5, 1.0);
         p.add_body(
             block,
             Body::new(Shape::Box { half }, Motion::Static, Vec3::Y * 4.0),
         );
-        p.add_character(hero, Vec3::Y * 5.5);
+        p.add_character(walker, Vec3::Y * 5.5);
         (0..60).for_each(|_| p.step(&BTreeMap::new()));
         let mut out = Writer::new();
         p.save(&mut out).unwrap();

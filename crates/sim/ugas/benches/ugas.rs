@@ -32,7 +32,7 @@ fn attribute(name: &str, base: f64) -> AttributeDef {
     }
 }
 
-/// A hero with a few attributes, and an effect that lasts, ticks and changes two of them.
+/// A walker with a few attributes, and an effect that lasts, ticks and changes two of them.
 fn world() -> (World, Vec<Entity>) {
     let curse = EffectDef {
         name: "GE_Curse".into(),
@@ -47,13 +47,13 @@ fn world() -> (World, Vec<Entity>) {
         ],
         ..EffectDef::default()
     };
-    let hero = ControllerDef {
-        name: "GC_Hero".into(),
+    let walker = ControllerDef {
+        name: "GC_Walker".into(),
         attribute_sets: vec![AttributeSet {
             name: "Vitals".into(),
             attributes: vec![
                 attribute("Health", 100.0),
-                attribute("Mana", 50.0),
+                attribute("Energy", 50.0),
                 attribute("Armor", 20.0),
                 attribute("Speed", 5.0),
             ],
@@ -62,7 +62,7 @@ fn world() -> (World, Vec<Entity>) {
     };
     let content = Content::new(Definitions {
         effects: vec![curse],
-        controllers: vec![hero],
+        controllers: vec![walker],
         ..Definitions::default()
     })
     .expect("valid content");
@@ -71,7 +71,7 @@ fn world() -> (World, Vec<Entity>) {
     let targets = (0..TARGETS)
         .map(|seed| {
             let e = world.spawn();
-            kepler_ugas::add_controller(&mut world, e, ControllerId::of("GC_Hero"), seed)
+            kepler_ugas::add_controller(&mut world, e, ControllerId::of("GC_Walker"), seed)
                 .expect("a known controller");
             e
         })

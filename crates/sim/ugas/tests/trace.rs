@@ -86,7 +86,11 @@ fn definitions() -> Definitions {
                 Duration::Instant,
                 vec![change("Crossed", Add, 100.0)],
             ),
-            effect("Cost", Duration::Instant, vec![change("Mana", Add, -10.0)]),
+            effect(
+                "Cost",
+                Duration::Instant,
+                vec![change("Energy", Add, -10.0)],
+            ),
             EffectDef {
                 expiration_effects: vec![EffectId::of("Hit")],
                 ..effect("Fuse", second.clone(), vec![])
@@ -114,7 +118,7 @@ fn definitions() -> Definitions {
                             channel: Some("Buff".into()),
                             ..change("Health", Multiply, 2.0)
                         },
-                        change("Mana", Override, -4.0),
+                        change("Energy", Override, -4.0),
                     ],
                 )
             },
@@ -154,7 +158,7 @@ fn definitions() -> Definitions {
                         Some(Bound::Attribute(id("Most"))),
                     ),
                     attribute("Most", 100.0, None, None),
-                    attribute("Mana", 25.0, Some(Bound::Value(0.0)), None),
+                    attribute("Energy", 25.0, Some(Bound::Value(0.0)), None),
                     attribute(
                         "Crossed",
                         7.0,
@@ -442,13 +446,13 @@ fn an_ability_is_noted_before_what_it_applies() {
 #[test]
 fn a_new_controller_and_a_save_document_are_noted() {
     let (mut world, entity) = traced();
-    let document = capture(&mut world, entity, "hero").unwrap();
+    let document = capture(&mut world, entity, "walker").unwrap();
     take_notes(&mut world);
     let reset = Note {
         target: entity,
         what: Noted::Reset,
     };
-    restore(&mut world, entity, "hero", &document).unwrap();
+    restore(&mut world, entity, "walker", &document).unwrap();
     assert_eq!(take_notes(&mut world), std::slice::from_ref(&reset));
     add_controller(&mut world, entity, ControllerId::of("Unit"), 7).unwrap();
     assert_eq!(take_notes(&mut world), [reset]);
@@ -481,8 +485,8 @@ fn a_view_lists_the_modifiers_of_an_attribute() {
         assert_eq!(modifier.effect.handle, handle);
         assert_eq!(modifier.effect.level, level);
     }
-    let mana: Vec<_> = view.modifiers(id("Mana")).map(|m| m.value).collect();
-    assert_eq!(mana, [-4.0]);
+    let energy: Vec<_> = view.modifiers(id("Energy")).map(|m| m.value).collect();
+    assert_eq!(energy, [-4.0]);
     assert_eq!(view.modifiers(id("Most")).count(), 0);
     let content = content_of(&world);
     assert_eq!(content.effect(spec.effect).unwrap().name, "Boost");

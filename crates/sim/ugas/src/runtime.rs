@@ -1462,9 +1462,9 @@ mod tests {
         Period,
     };
 
-    const HERO: &str = "Hero";
+    const WALKER: &str = "Walker";
 
-    /// A hero who waits 1 s when it casts, with a burn of 3 s that ticks every second, and a buff of
+    /// A walker who waits 1 s when it casts, with a burn of 3 s that ticks every second, and a buff of
     /// 3 s.
     fn world() -> (World, Entity) {
         let lasting = |name: &str| EffectDef {
@@ -1482,7 +1482,7 @@ mod tests {
         let content = Content::new(Definitions {
             effects: vec![burn, lasting("Buff")],
             controllers: vec![ControllerDef {
-                name: HERO.into(),
+                name: WALKER.into(),
                 attribute_sets: vec![AttributeSet {
                     name: "Stats".into(),
                     attributes: vec![AttributeDef {
@@ -1504,9 +1504,9 @@ mod tests {
         });
         let mut world = World::new();
         install(&mut world, Arc::new(content.unwrap()));
-        let hero = world.spawn();
-        add_controller(&mut world, hero, ControllerId::of(HERO), 1).unwrap();
-        (world, hero)
+        let walker = world.spawn();
+        add_controller(&mut world, walker, ControllerId::of(WALKER), 1).unwrap();
+        (world, walker)
     }
 
     fn seconds(seconds: f64) -> Time {
@@ -1521,11 +1521,11 @@ mod tests {
 
     #[test]
     fn a_wait_before_the_clock_is_refused() {
-        let (mut world, hero) = world();
-        activate_by_name(&mut world, hero, AbilityId::of("Cast"), None).unwrap();
+        let (mut world, walker) = world();
+        activate_by_name(&mut world, walker, AbilityId::of("Cast"), None).unwrap();
         assert_eq!(skip_to(&world, 1.0), Ok(()));
         let overdue = Unfit::Overdue {
-            entity: hero,
+            entity: walker,
             at: seconds(1.0),
         };
         assert_eq!(skip_to(&world, 1.5), Err(overdue));
@@ -1533,11 +1533,11 @@ mod tests {
 
     #[test]
     fn an_execution_before_the_clock_is_refused() {
-        let (mut world, hero) = world();
-        apply(&mut world, hero, EffectSpec::new(EffectId::of("Burn"))).unwrap();
+        let (mut world, walker) = world();
+        apply(&mut world, walker, EffectSpec::new(EffectId::of("Burn"))).unwrap();
         assert_eq!(skip_to(&world, 1.0), Ok(()));
         let overdue = Unfit::Overdue {
-            entity: hero,
+            entity: walker,
             at: seconds(1.0),
         };
         assert_eq!(skip_to(&world, 2.5), Err(overdue));
@@ -1547,17 +1547,17 @@ mod tests {
     /// clock, which stays at the tick.
     #[test]
     fn an_age_that_puts_executions_before_the_clock_is_refused() {
-        let (mut world, hero) = world();
-        apply(&mut world, hero, EffectSpec::new(EffectId::of("Burn"))).unwrap();
+        let (mut world, walker) = world();
+        apply(&mut world, walker, EffectSpec::new(EffectId::of("Burn"))).unwrap();
         let age = |age: f64| {
             let mut controllers = world.write::<Controller>();
-            let running = &mut controllers.get_mut(hero).unwrap().running[0];
+            let running = &mut controllers.get_mut(walker).unwrap().running[0];
             running.age = seconds(age);
             running.end = None;
         };
         age(1e9);
         let overdue = Unfit::Overdue {
-            entity: hero,
+            entity: walker,
             at: Time::ZERO,
         };
         assert_eq!(skip_to(&world, 0.5), Err(overdue));
@@ -1571,18 +1571,18 @@ mod tests {
     /// UGAS §14.3.3: where the clock has stopped, it tells no executions apart.
     #[test]
     fn a_periodic_effect_at_the_end_of_the_clock_is_refused() {
-        let (mut world, hero) = world();
-        apply(&mut world, hero, EffectSpec::new(EffectId::of("Burn"))).unwrap();
-        world.write::<Controller>().get_mut(hero).unwrap().running[0].end = None;
+        let (mut world, walker) = world();
+        apply(&mut world, walker, EffectSpec::new(EffectId::of("Burn"))).unwrap();
+        world.write::<Controller>().get_mut(walker).unwrap().running[0].end = None;
         let window = Unfit::Window {
-            entity: hero,
+            entity: walker,
             effect: EffectId::of("Burn"),
         };
         world.resource_mut::<Clock>().now = Time::MAX;
         assert_eq!(check(&world, None), Err(window));
         // A waiting one would start there.
         let mut controllers = world.write::<Controller>();
-        let gc = controllers.get_mut(hero).unwrap();
+        let gc = controllers.get_mut(walker).unwrap();
         let running = gc.running.pop().unwrap();
         gc.waiting.push(Waiting {
             handle: running.handle,
@@ -1600,14 +1600,14 @@ mod tests {
     /// instant, and a tick never ended.
     #[test]
     fn an_effect_or_ability_that_is_ending_is_refused() {
-        let (mut world, hero) = world();
-        apply(&mut world, hero, EffectSpec::new(EffectId::of("Buff"))).unwrap();
-        activate_by_name(&mut world, hero, AbilityId::of("Cast"), None).unwrap();
+        let (mut world, walker) = world();
+        apply(&mut world, walker, EffectSpec::new(EffectId::of("Buff"))).unwrap();
+        activate_by_name(&mut world, walker, AbilityId::of("Cast"), None).unwrap();
         assert_eq!(check(&world, None), Ok(()));
-        let ending = Err(Unfit::Ending { entity: hero });
+        let ending = Err(Unfit::Ending { entity: walker });
         let set = |effect: bool, ability: bool| {
             let mut controllers = world.write::<Controller>();
-            let gc = controllers.get_mut(hero).unwrap();
+            let gc = controllers.get_mut(walker).unwrap();
             gc.running[0].ending = effect;
             gc.activations[0].ending = ability;
         };
@@ -1621,11 +1621,11 @@ mod tests {
 
     #[test]
     fn an_end_before_the_clock_is_refused() {
-        let (mut world, hero) = world();
-        apply(&mut world, hero, EffectSpec::new(EffectId::of("Buff"))).unwrap();
+        let (mut world, walker) = world();
+        apply(&mut world, walker, EffectSpec::new(EffectId::of("Buff"))).unwrap();
         assert_eq!(skip_to(&world, 3.0), Ok(()));
         let overdue = Unfit::Overdue {
-            entity: hero,
+            entity: walker,
             at: seconds(3.0),
         };
         assert_eq!(skip_to(&world, 3.5), Err(overdue));

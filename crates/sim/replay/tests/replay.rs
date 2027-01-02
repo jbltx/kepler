@@ -23,12 +23,12 @@ fn scene() -> Scene {
                 {"name": "GE_Reset", "modifiers": [{"attribute": "Health", "operation": "override", "value": 50.0}]},
                 {"name": "GE_Huge", "modifiers": [{"attribute": "Health", "operation": "multiply", "value": 1e300}]}
             ],
-            "controllers": [{"name": "GC_Hero", "attributes": [
+            "controllers": [{"name": "GC_Walker", "attributes": [
                 {"name": "Health", "base": 100.0, "min": 0.0},
                 {"name": "Armor", "base": 3.0, "max": 1000.0}
             ]}],
-            "entities": [{"name": "hero", "controller": "GC_Hero"},
-                         {"name": "foe", "controller": "GC_Hero"}]
+            "entities": [{"name": "walker", "controller": "GC_Walker"},
+                         {"name": "foe", "controller": "GC_Walker"}]
         }"#,
     )
     .unwrap()
@@ -54,10 +54,10 @@ fn header(scene: &Scene) -> Header {
 /// A run with inputs at several ticks, two at one of them.
 fn record(scene: &Scene) -> Replay<Input> {
     let mut recorder = Recorder::new(Ugas::new(scene, 7).unwrap(), header(scene), 30);
-    recorder.input(apply("GE_Burn", "hero")).unwrap();
+    recorder.input(apply("GE_Burn", "walker")).unwrap();
     recorder.advance(40).unwrap();
     recorder.input(apply("GE_Armor", "foe")).unwrap();
-    recorder.input(apply("GE_Heal", "hero")).unwrap();
+    recorder.input(apply("GE_Heal", "walker")).unwrap();
     recorder.advance(50).unwrap();
     assert_eq!(recorder.tick(), 90);
     assert_eq!(recorder.game().observe("foe.Armor").unwrap(), 7.0);
@@ -89,7 +89,7 @@ fn a_run_plays_again_with_equal_hashes() {
     assert_eq!(game.observe("foe.Health").unwrap(), 50.0);
     assert_eq!(game.observe("foe.Armor.base").unwrap(), 3.0);
     // Two executions of the burn, and the heal as it was applied.
-    assert_eq!(game.observe("hero.Health").unwrap(), 100.0 - 10.0 + 1.0);
+    assert_eq!(game.observe("walker.Health").unwrap(), 100.0 - 10.0 + 1.0);
 }
 
 #[test]
@@ -274,13 +274,13 @@ fn bytes_after_the_end_are_refused() {
 fn no_damage_panics() {
     let scene = scene();
     let mut recorder = Recorder::new(Ugas::new(&scene, 7).unwrap(), header(&scene), 2);
-    recorder.input(apply("GE_Burn", "hero")).unwrap();
+    recorder.input(apply("GE_Burn", "walker")).unwrap();
     recorder.advance(3).unwrap();
     let replay = recorder.finish().unwrap().0;
     // A branch has all that a plain run has, and its origin.
     let fork = Fork::new(&replay, fresh(&scene)(), 1).unwrap();
     let mut branch = fork.start(fresh(&scene)(), header(&scene), 2).unwrap();
-    branch.input(apply("GE_Armor", "hero")).unwrap();
+    branch.input(apply("GE_Armor", "walker")).unwrap();
     branch.follow(&replay).unwrap();
     let replay = branch.finish().unwrap().0;
     let bytes = replay.to_bytes().unwrap();
@@ -448,7 +448,7 @@ fn a_refused_input_is_not_recorded() {
     let scene = scene();
     let mut recorder = Recorder::new(Ugas::new(&scene, 7).unwrap(), header(&scene), 0);
     assert_eq!(
-        recorder.input(apply("GE_Nothing", "hero")).unwrap_err(),
+        recorder.input(apply("GE_Nothing", "walker")).unwrap_err(),
         Wrong::NoEffect("GE_Nothing".into())
     );
     assert_eq!(
@@ -463,9 +463,9 @@ fn a_refused_input_is_not_recorded() {
 fn what_ugas_rejects_is_recorded() {
     let scene = scene();
     let mut recorder = Recorder::new(Ugas::new(&scene, 7).unwrap(), header(&scene), 0);
-    recorder.input(apply("GE_Huge", "hero")).unwrap();
+    recorder.input(apply("GE_Huge", "walker")).unwrap();
     assert_eq!(recorder.game().rejected(), None);
-    recorder.input(apply("GE_Huge", "hero")).unwrap();
+    recorder.input(apply("GE_Huge", "walker")).unwrap();
     assert!(matches!(
         recorder.game().rejected(),
         Some(Refusal::Effect(Rejected::Overflow(_)))
@@ -473,7 +473,7 @@ fn what_ugas_rejects_is_recorded() {
     recorder
         .input(Input::Apply {
             effect: "GE_Burn".into(),
-            to: "hero".into(),
+            to: "walker".into(),
             level: Some(2.try_into().unwrap()),
         })
         .unwrap();
@@ -486,10 +486,10 @@ fn what_ugas_rejects_is_recorded() {
 #[test]
 fn a_scene_that_cannot_start() {
     let mut twice = scene();
-    twice.entities[1].name = "hero".into();
+    twice.entities[1].name = "walker".into();
     assert_eq!(
         Ugas::new(&twice, 0).err().unwrap().to_string(),
-        "two entities are named `hero`"
+        "two entities are named `walker`"
     );
 
     let mut missing = scene();
@@ -513,13 +513,13 @@ fn a_scene_that_cannot_start() {
 #[test]
 fn observing_a_value_that_is_not_there() {
     let game = Ugas::new(&scene(), 0).unwrap();
-    assert_eq!(game.observe("hero.Health").unwrap(), 100.0);
-    assert_eq!(game.observe("hero.Armor.base").unwrap(), 3.0);
+    assert_eq!(game.observe("walker.Health").unwrap(), 100.0);
+    assert_eq!(game.observe("walker.Armor.base").unwrap(), 3.0);
     assert_eq!(
         game.observe("nobody.Health").unwrap_err(),
         Wrong::NoEntity("nobody".into())
     );
-    for path in ["hero", "hero.Mana", "hero.Mana.base"] {
+    for path in ["walker", "walker.Energy", "walker.Energy.base"] {
         let error = game.observe(path).unwrap_err();
         assert_eq!(error, Wrong::NoValue(path.into()));
         assert!(
@@ -655,14 +655,14 @@ fn the_build_is_the_hash_of_the_version() {
 fn each_name_has_its_own_stream_for_every_seed() {
     let alone = |name: &str| {
         let mut scene = scene();
-        scene.entities.retain(|e| e.name == "hero");
+        scene.entities.retain(|e| e.name == "walker");
         scene.entities[0].name = name.into();
         scene
     };
-    let (hero, foe) = (alone("hero"), alone("foe"));
+    let (walker, foe) = (alone("walker"), alone("foe"));
     let hash = |scene: &Scene, seed| Ugas::new(scene, seed).unwrap().world().hash().unwrap();
     for seed in [0, 7, u64::MAX] {
-        assert_ne!(hash(&hero, seed), hash(&foe, seed), "seed {seed}");
-        assert_ne!(hash(&hero, seed), hash(&hero, seed ^ 1), "seed {seed}");
+        assert_ne!(hash(&walker, seed), hash(&foe, seed), "seed {seed}");
+        assert_ne!(hash(&walker, seed), hash(&walker, seed ^ 1), "seed {seed}");
     }
 }

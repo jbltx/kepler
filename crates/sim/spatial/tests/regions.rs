@@ -170,10 +170,10 @@ fn a_removed_region_gives_back_who_was_inside() {
 #[test]
 fn characters_are_inside_too() {
     let mut w = world();
-    let hero = w.spawn();
-    physics(&w).add_character(hero, Vec3::X * 3.0);
+    let walker = w.spawn();
+    physics(&w).add_character(walker, Vec3::X * 3.0);
     let id = regions(&w).add(zone(0.0)).unwrap();
-    let walk = BTreeMap::from([(hero, [-6.0, 0.0])]);
+    let walk = BTreeMap::from([(walker, [-6.0, 0.0])]);
     let mut seen = vec![];
     for _ in 0..90 {
         physics(&w).step(&walk);
@@ -185,7 +185,7 @@ fn characters_are_inside_too() {
                 .entered
                 .iter()
                 .chain(&found.left)
-                .all(|&x| x == (id, hero))
+                .all(|&x| x == (id, walker))
         );
     }
     assert_eq!(seen, ["in", "out"]);

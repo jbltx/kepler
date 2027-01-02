@@ -25,12 +25,12 @@ const HEADER: Header = Header {
     seed: 7,
 };
 
-const ATTRIBUTES: [&str; 4] = ["Health", "MaxHealth", "Armor", "Mana"];
+const ATTRIBUTES: [&str; 4] = ["Health", "MaxHealth", "Armor", "Energy"];
 const ABILITIES: [&str; 2] = ["GA_Bolt", "GA_Curse"];
 
 /// A game with all that UGAS offers. Unlike in a scene, a system can start abilities, as in a game
 /// where the player presses a button.
-struct Arena {
+struct Yard {
     world: World,
     schedule: Schedule,
     names: Vec<(String, Entity)>,
@@ -86,18 +86,18 @@ fn act(world: &mut World) {
     }
 }
 
-impl Arena {
+impl Yard {
     fn new(content: &Arc<Content>) -> Self {
         let mut world = World::new();
         kepler_ugas::install(&mut world, Arc::clone(content));
         world.set_resource(Pending::default());
-        let names = ["hero", "goblin", "orc"].map(|name| (name.to_owned(), world.spawn()));
+        let names = ["walker", "dummy", "orc"].map(|name| (name.to_owned(), world.spawn()));
         for (_, entity) in &names {
             let unit = ControllerId::of("GC_Unit");
             kepler_ugas::add_controller(&mut world, *entity, unit, 7).unwrap();
         }
         let mut schedule = Schedule::new();
-        schedule.add("arena", act);
+        schedule.add("yard", act);
         schedule.add("ugas", kepler_ugas::tick);
         Self {
             world,
@@ -111,8 +111,8 @@ impl Arena {
     }
 }
 
-impl Game for Arena {
-    const NAME: &'static str = "arena";
+impl Game for Yard {
+    const NAME: &'static str = "yard";
 
     type Input = Act;
     type Error = String;
@@ -175,7 +175,7 @@ impl Game for Arena {
     }
 }
 
-impl Explain for Arena {
+impl Explain for Yard {
     fn entity(&self, name: &str) -> Option<Entity> {
         let mut names = self.names.iter();
         names.find(|(n, _)| n == name).map(|(_, entity)| *entity)
@@ -210,7 +210,7 @@ impl Dice {
     }
 
     fn modifier(&mut self) -> Modifier {
-        let attribute = self.pick(&["Health", "Health", "MaxHealth", "Armor", "Mana"]);
+        let attribute = self.pick(&["Health", "Health", "MaxHealth", "Armor", "Energy"]);
         let operation = self.pick(&[
             Operation::Add,
             Operation::Add,
@@ -299,12 +299,12 @@ impl Dice {
                 Some(Bound::Value(self.pick(&[-5.0, 12.0]))),
                 Some(Bound::Value(9.0)),
             ),
-            attribute("Mana", 50.0, None, None),
+            attribute("Energy", 50.0, None, None),
         ];
         let cost = EffectDef {
             name: "GE_Cost".into(),
             modifiers: vec![Modifier {
-                attribute: AttributeId::of("Mana"),
+                attribute: AttributeId::of("Energy"),
                 operation: Operation::Add,
                 magnitude: Magnitude::Value(-1.5),
                 channel: None,
@@ -351,7 +351,7 @@ impl Dice {
     }
 
     fn act(&mut self) -> Act {
-        let mut unit = || self.pick(&["hero", "hero", "goblin", "orc"]).to_owned();
+        let mut unit = || self.pick(&["walker", "walker", "dummy", "orc"]).to_owned();
         let (by, at) = (unit(), unit());
         let ability = self.pick(&ABILITIES).to_owned();
         let effect = format!("GE_{}", self.below(8));
@@ -384,7 +384,7 @@ struct Seen {
 fn random_run(seed: u64) -> (Arc<Content>, Replay<Act>, Vec<Seen>) {
     let mut dice = Dice(Pcg32::new(seed, 0));
     let content = dice.content();
-    let mut recorder = Recorder::new(Arena::new(&content), HEADER, 40);
+    let mut recorder = Recorder::new(Yard::new(&content), HEADER, 40);
     let mut seen = vec![];
     for _ in 0..12 {
         for _ in 0..dice.below(4) {
@@ -585,7 +585,7 @@ fn the_parts_of_an_answer_add_up_to_the_value() {
     let mut covered = Covered::default();
     for seed in 0..40 {
         let (content, replay, seen) = random_run(seed);
-        let fresh = || Arena::new(&content);
+        let fresh = || Yard::new(&content);
         for Seen {
             path,
             tick,
@@ -657,41 +657,41 @@ fn the_parts_of_an_answer_add_up_to_the_value() {
     assert!(least.iter().all(|count| *count >= 10), "{covered:?}");
 }
 
-const FIREBALL: &str = r#"{
+const SPARK: &str = r#"{
     "effects": [
         {"name": "GE_Damage", "modifiers": [
             {"attribute": "Health", "operation": "add", "value": -25.0}]},
         {"name": "GE_Cost", "modifiers": [
-            {"attribute": "Mana", "operation": "add", "value": -10.0}]},
+            {"attribute": "Energy", "operation": "add", "value": -10.0}]},
         {"name": "GE_Cooldown", "duration": {"seconds": 1.0},
-         "granted_tags": ["Cooldown.Fireball"]},
+         "granted_tags": ["Cooldown.Spark"]},
         {"name": "GE_Shield", "duration": "infinite", "modifiers": [
             {"attribute": "Health", "operation": "add", "value": 20.0},
             {"attribute": "Health", "operation": "multiply", "value": 1.5, "channel": "Big Buff"},
             {"attribute": "Health", "operation": "add_post", "value": 3.0}]},
         {"name": "GE_Fixed", "duration": "infinite", "modifiers": [
-            {"attribute": "Mana", "operation": "override", "value": 5.0}]}
+            {"attribute": "Energy", "operation": "override", "value": 5.0}]}
     ],
-    "abilities": [{"name": "GA_Fireball", "cost": "GE_Cost", "cooldown": "GE_Cooldown",
+    "abilities": [{"name": "GA_Spark", "cost": "GE_Cost", "cooldown": "GE_Cooldown",
                    "tasks": [{"wait": 0.5}, {"apply_to_target": "GE_Damage"}]}],
-    "controllers": [{"name": "GC_Unit", "abilities": ["GA_Fireball"], "attributes": [
+    "controllers": [{"name": "GC_Unit", "abilities": ["GA_Spark"], "attributes": [
         {"name": "Health", "base": 100.0, "min": 0.0, "max": 120.0},
-        {"name": "Mana", "base": 25.0, "min": 0.0}]}],
-    "entities": [{"name": "hero", "controller": "GC_Unit"},
-                 {"name": "goblin", "controller": "GC_Unit"}]
+        {"name": "Energy", "base": 25.0, "min": 0.0}]}],
+    "entities": [{"name": "walker", "controller": "GC_Unit"},
+                 {"name": "dummy", "controller": "GC_Unit"}]
 }"#;
 
 fn scene() -> Scene {
-    serde_json::from_str(FIREBALL).unwrap()
+    serde_json::from_str(SPARK).unwrap()
 }
 
 fn start(scene: &Scene) -> Ugas {
     Ugas::new(scene, 7).unwrap()
 }
 
-fn fireball(by: &str, at: &str) -> Input {
+fn spark(by: &str, at: &str) -> Input {
     Input::Cast {
-        ability: "GA_Fireball".into(),
+        ability: "GA_Spark".into(),
         by: by.into(),
         at: at.into(),
     }
@@ -705,14 +705,14 @@ fn effect(name: &str, to: &str, level: u32) -> Input {
     }
 }
 
-/// The goblin casts at tick 12. The run ends at tick 100.
-fn duel() -> Replay<Input> {
+/// The dummy casts at tick 12. The run ends at tick 100.
+fn exchange() -> Replay<Input> {
     let mut recorder = Recorder::new(start(&scene()), HEADER, 30);
     recorder.advance(12).unwrap();
-    recorder.input(fireball("goblin", "hero")).unwrap();
+    recorder.input(spark("dummy", "walker")).unwrap();
     assert_eq!(recorder.game().rejected(), None);
     recorder.advance(48).unwrap();
-    recorder.input(effect("GE_Shield", "hero", 2)).unwrap();
+    recorder.input(effect("GE_Shield", "walker", 2)).unwrap();
     recorder.advance(40).unwrap();
     recorder.finish().unwrap().0
 }
@@ -722,21 +722,21 @@ fn ask(replay: &Replay<Input>, path: &str, tick: u64) -> Why<Input> {
 }
 
 #[test]
-fn a_fireball_explains_itself() {
-    let replay = duel();
-    let before = ask(&replay, "hero.Health", 42);
+fn a_spark_explains_itself() {
+    let replay = exchange();
+    let before = ask(&replay, "walker.Health", 42);
     assert_eq!(
         before.to_string(),
-        "hero.Health is 100 at tick 42\n\
+        "walker.Health is 100 at tick 42\n\
          base value 100, the same since tick 0\n\
          no active effect modifies it"
     );
-    let after = ask(&replay, "hero.Health", 43);
+    let after = ask(&replay, "walker.Health", 43);
     assert_eq!(
         after.to_string(),
-        "hero.Health is 75 at tick 43\n\
+        "walker.Health is 75 at tick 43\n\
          base value 75, from 100 at tick 0:\n  \
-         tick 43: -25 from GE_Damage, applied by GA_Fireball of goblin, cast at tick 12 by an \
+         tick 43: -25 from GE_Damage, applied by GA_Spark of dummy, cast at tick 12 by an \
          input -> 75\n\
          no active effect modifies it"
     );
@@ -746,13 +746,13 @@ fn a_fireball_explains_itself() {
         tick: Some(43),
         after: None,
         cast: Some(Cast {
-            ability: "GA_Fireball".into(),
-            owner: Some("goblin".into()),
+            ability: "GA_Spark".into(),
+            owner: Some("dummy".into()),
             tick: Some(12),
         }),
         cause: Cause::Input(Timed {
             tick: 12,
-            input: fireball("goblin", "hero"),
+            input: spark("dummy", "walker"),
         }),
         source: None,
     };
@@ -767,9 +767,9 @@ fn a_fireball_explains_itself() {
     };
     assert_eq!(after.changes, [change]);
     // The answer for the base value is the whole one.
-    assert_eq!(ask(&replay, "hero.Health.base", 43), after);
+    assert_eq!(ask(&replay, "walker.Health.base", 43), after);
 
-    let shielded = ask(&replay, "hero.Health", 60).to_string();
+    let shielded = ask(&replay, "walker.Health", 60).to_string();
     let (_, modifiers) = shielded.split_once("an input -> 75\n").unwrap();
     assert_eq!(
         modifiers,
@@ -780,9 +780,9 @@ fn a_fireball_explains_itself() {
          +3 after multiplying from GE_Shield level 2, applied at tick 60 by an input -> 145.5\n\
          held at the maximum 120"
     );
-    let cost = ask(&replay, "goblin.Mana", 12).to_string();
+    let cost = ask(&replay, "dummy.Energy", 12).to_string();
     assert!(
-        cost.contains("tick 12: -10 from GE_Cost, applied by GA_Fireball of goblin, cast at"),
+        cost.contains("tick 12: -10 from GE_Cost, applied by GA_Spark of dummy, cast at"),
         "{cost}"
     );
 }
@@ -790,11 +790,11 @@ fn a_fireball_explains_itself() {
 #[test]
 fn a_long_history_stays_short() {
     let mut recorder = Recorder::new(start(&scene()), HEADER, 0);
-    recorder.input(effect("GE_Fixed", "hero", 1)).unwrap();
-    recorder.input(effect("GE_Fixed", "goblin", 1)).unwrap();
+    recorder.input(effect("GE_Fixed", "walker", 1)).unwrap();
+    recorder.input(effect("GE_Fixed", "dummy", 1)).unwrap();
     for _ in 0..6 {
-        recorder.input(effect("GE_Damage", "hero", 1)).unwrap();
-        recorder.input(effect("GE_Cost", "hero", 1)).unwrap();
+        recorder.input(effect("GE_Damage", "walker", 1)).unwrap();
+        recorder.input(effect("GE_Cost", "walker", 1)).unwrap();
         recorder.advance(1).unwrap();
     }
     let (replay, _) = recorder.finish().unwrap();
@@ -803,8 +803,8 @@ fn a_long_history_stays_short() {
         answer.unwrap().to_string()
     };
     assert_eq!(
-        few("hero.Health", 1),
-        "hero.Health is 0 at tick 6\n\
+        few("walker.Health", 1),
+        "walker.Health is 0 at tick 6\n\
          base value 0, from 100 at tick 0:\n  \
          3 earlier changes -> 25\n  \
          tick 3: -25 from GE_Damage, applied at tick 3 by an input -> 0\n  \
@@ -812,15 +812,15 @@ fn a_long_history_stays_short() {
          no active effect modifies it"
     );
     assert_eq!(
-        few("hero.Mana", 0),
-        "hero.Mana is 5 at tick 6\n\
+        few("walker.Energy", 0),
+        "walker.Energy is 5 at tick 6\n\
          base value 0, from 25 at tick 0:\n  \
          3 earlier changes -> 0\n  \
          3 more executions left it as it was\n\
          active modifiers, in the order they count:\n  \
          set to 5 from GE_Fixed, applied at tick 0 by an input -> 5"
     );
-    let last = few("hero.Mana", 1);
+    let last = few("walker.Energy", 1);
     assert!(
         last.contains(
             "tick 2: -10 from GE_Cost, applied at tick 2 by an input -> 0, held at the minimum 0\n"
@@ -831,24 +831,24 @@ fn a_long_history_stays_short() {
 
 #[test]
 fn what_came_before_a_branch_is_unknown() {
-    let (scene, replay) = (scene(), duel());
+    let (scene, replay) = (scene(), exchange());
     let branch = |tick| {
         let fork = Fork::new(&replay, start(&scene), tick).unwrap();
         let mut recorder = fork.start(start(&scene), HEADER, 0).unwrap();
         recorder.follow(&replay).unwrap();
         recorder.finish().unwrap().0
     };
-    // The fireball is on its way.
-    let flying = ask(&branch(20), "hero.Health", 50);
+    // The spark is on its way.
+    let flying = ask(&branch(20), "walker.Health", 50);
     assert_eq!((flying.start, flying.since), (100.0, 20));
     let by = &flying.changes[0].by;
     assert_eq!(
         by.to_string(),
-        "GE_Damage, applied by GA_Fireball of goblin, cast before the replay begins"
+        "GE_Damage, applied by GA_Spark of dummy, cast before the replay begins"
     );
     assert_eq!((by.tick, by.cast.as_ref().unwrap().tick), (Some(43), None));
     // The shield is there already. The state knows that no ability applied it.
-    let shielded = ask(&branch(70), "hero.Health", 80);
+    let shielded = ask(&branch(70), "walker.Health", 80);
     assert_eq!((shielded.start, shielded.since), (75.0, 70));
     assert_eq!(shielded.modifiers.len(), 3);
     let by = &shielded.modifiers[0].by;
@@ -865,17 +865,17 @@ fn what_came_before_a_branch_is_unknown() {
 
 #[test]
 fn there_is_no_answer_without_a_value_a_tick_or_the_same_run() {
-    let replay = duel();
+    let replay = exchange();
     let fail = |replay: &Replay<Input>, path: &str, tick| {
         why(replay, || start(&scene()), path, tick, 10).unwrap_err()
     };
-    for path in ["hero", "hero.Armor", "hero.Armor.base"] {
+    for path in ["walker", "walker.Armor", "walker.Armor.base"] {
         let wrong = Wrong::NoValue(path.into());
         assert_eq!(fail(&replay, path, 50), Unexplained::Path(wrong));
     }
     let nobody = fail(&replay, "ada.Health", 50);
     assert_eq!(nobody.to_string(), "no entity is named `ada`");
-    let late = fail(&replay, "hero.Health", 101);
+    let late = fail(&replay, "walker.Health", 101);
     assert_eq!(
         late.to_string(),
         "the run has no tick 101: it goes from tick 0 to 100"
@@ -884,13 +884,13 @@ fn there_is_no_answer_without_a_value_a_tick_or_the_same_run() {
     let mut changed = replay.clone();
     changed.hashes[20] ^= 1;
     assert!(matches!(
-        fail(&changed, "hero.Health", 95),
+        fail(&changed, "walker.Health", 95),
         Unexplained::Diverged(Diverged::Hash { tick: 20, .. })
     ));
 }
 
-/// An arena with these effects and one bolt that applies `effects[0]` after 0.1 s.
-fn arena(effects: Vec<EffectDef>) -> Arc<Content> {
+/// A yard with these effects and one bolt that applies `effects[0]` after 0.1 s.
+fn yard(effects: Vec<EffectDef>) -> Arc<Content> {
     let attribute = |name: &str| AttributeDef {
         name: name.into(),
         base: 100.0,
@@ -948,20 +948,20 @@ fn fuse() -> Arc<Content> {
         expiration_effects: vec![EffectId::of("GE_Bang")],
         ..on_health("GE_Fuse", Some(0.1), 1.0)
     };
-    arena(vec![fuse, on_health("GE_Bang", None, -30.0)])
+    yard(vec![fuse, on_health("GE_Bang", None, -30.0)])
 }
 
 fn press(by: &str) -> Act {
     Act::Press {
         ability: "GA_Bolt".into(),
         by: by.into(),
-        at: "hero".into(),
+        at: "walker".into(),
     }
 }
 
 /// Plays these acts at their ticks, 30 ticks in all.
 fn play_acts(content: &Arc<Content>, acts: &[(u64, Act)]) -> Replay<Act> {
-    let mut recorder = Recorder::new(Arena::new(content), HEADER, 0);
+    let mut recorder = Recorder::new(Yard::new(content), HEADER, 0);
     for (tick, act) in acts {
         let ticks = tick - recorder.tick();
         recorder.advance(ticks).unwrap();
@@ -972,10 +972,10 @@ fn play_acts(content: &Arc<Content>, acts: &[(u64, Act)]) -> Replay<Act> {
     recorder.finish().unwrap().0
 }
 
-/// What is behind the last change of the hero's health at the end.
+/// What is behind the last change of the walker's health at the end.
 fn behind_last(content: &Arc<Content>, acts: &[(u64, Act)]) -> String {
     let replay = play_acts(content, acts);
-    let why = why(&replay, || Arena::new(content), "hero.Health", 30, 1).unwrap();
+    let why = why(&replay, || Yard::new(content), "walker.Health", 30, 1).unwrap();
     why.changes[0].by.to_string()
 }
 
@@ -983,8 +983,8 @@ fn behind_last(content: &Arc<Content>, acts: &[(u64, Act)]) -> String {
 fn the_chain_goes_through_what_an_effect_leaves_behind() {
     let content = fuse();
     assert_eq!(
-        behind_last(&content, &[(3, press("goblin"))]),
-        "GE_Bang, applied when GE_Fuse ended, which was applied by GA_Bolt of goblin, cast at tick \
+        behind_last(&content, &[(3, press("dummy"))]),
+        "GE_Bang, applied when GE_Fuse ended, which was applied by GA_Bolt of dummy, cast at tick \
          4 by an input of tick 3"
     );
     let light = |to: &str| Act::Apply {
@@ -993,12 +993,12 @@ fn the_chain_goes_through_what_an_effect_leaves_behind() {
         level: 1,
     };
     assert_eq!(
-        behind_last(&content, &[(3, light("hero")), (5, light("goblin"))]),
+        behind_last(&content, &[(3, light("walker")), (5, light("dummy"))]),
         "GE_Bang, applied when GE_Fuse ended, which was applied by an input of tick 3"
     );
     let hazard = |effect: &str| Act::Hazard {
         effect: effect.into(),
-        to: "hero".into(),
+        to: "walker".into(),
     };
     assert_eq!(
         behind_last(&content, &[(3, hazard("GE_Fuse"))]),
@@ -1012,12 +1012,12 @@ fn the_chain_goes_through_what_an_effect_leaves_behind() {
 
 #[test]
 fn a_press_is_the_last_one_before_the_cast() {
-    let content = arena(vec![on_health("GE_Hit", None, -1.0)]);
+    let content = yard(vec![on_health("GE_Hit", None, -1.0)]);
     // The bolt of the press at tick 8 is noted at tick 9, but the press there came after it. That one
     // does nothing, because the bolt still flies.
-    let acts = [(2, press("goblin")), (8, press("orc")), (9, press("orc"))];
+    let acts = [(2, press("dummy")), (8, press("orc")), (9, press("orc"))];
     let replay = play_acts(&content, &acts);
-    let why = why(&replay, || Arena::new(&content), "hero.Health", 30, 9).unwrap();
+    let why = why(&replay, || Yard::new(&content), "walker.Health", 30, 9).unwrap();
     let changes = why.changes.iter();
     let presses = changes.map(|change| match &change.by.cause {
         Cause::Input(timed) => timed.tick,
@@ -1028,11 +1028,11 @@ fn a_press_is_the_last_one_before_the_cast() {
 
 #[test]
 fn an_owner_that_is_gone_keeps_its_name() {
-    let content = arena(vec![on_health("GE_Glow", Some(9.0), 5.0)]);
+    let content = yard(vec![on_health("GE_Glow", Some(9.0), 5.0)]);
     let acts = [(0, press("orc")), (12, Act::Despawn("orc".into()))];
     let replay = play_acts(&content, &acts);
-    let fresh = || Arena::new(&content);
-    let whole = why(&replay, fresh, "hero.Health", 30, 9).unwrap();
+    let fresh = || Yard::new(&content);
+    let whole = why(&replay, fresh, "walker.Health", 30, 9).unwrap();
     assert_eq!(
         whole.modifiers[0].by.to_string(),
         "GE_Glow, applied by GA_Bolt of orc, cast at tick 1 by an input of tick 0"
@@ -1043,7 +1043,7 @@ fn an_owner_that_is_gone_keeps_its_name() {
         let mut recorder = fork.start(fresh(), HEADER, 0).unwrap();
         recorder.follow(&replay).unwrap();
         let (branch, _) = recorder.finish().unwrap();
-        let answer = why(&branch, fresh, "hero.Health", 30, 9).unwrap();
+        let answer = why(&branch, fresh, "walker.Health", 30, 9).unwrap();
         answer.modifiers[0].by.to_string()
     };
     assert_eq!(
@@ -1059,20 +1059,20 @@ fn an_owner_that_is_gone_keeps_its_name() {
 /// The other entities have the same handles, so a mix-up would show.
 #[test]
 fn a_new_controller_starts_a_new_history() {
-    let content = arena(vec![on_health("GE_Hit", None, -1.0)]);
+    let content = yard(vec![on_health("GE_Hit", None, -1.0)]);
     let hit = |to: &str| Act::Apply {
         effect: "GE_Hit".into(),
         to: to.into(),
         level: 1,
     };
     let acts = [
-        (1, hit("hero")),
-        (5, Act::Respawn("hero".into())),
-        (7, hit("hero")),
-        (9, Act::Respawn("goblin".into())),
+        (1, hit("walker")),
+        (5, Act::Respawn("walker".into())),
+        (7, hit("walker")),
+        (9, Act::Respawn("dummy".into())),
     ];
     let replay = play_acts(&content, &acts);
-    let why = why(&replay, || Arena::new(&content), "hero.Health", 30, 0).unwrap();
+    let why = why(&replay, || Yard::new(&content), "walker.Health", 30, 0).unwrap();
     assert_eq!((why.start, why.since, why.earlier), (100.0, 5, 1));
     assert_eq!((why.base, why.idle), (99.0, 0));
 }
@@ -1096,7 +1096,7 @@ fn a_bound_can_be_an_attribute_with_an_odd_name() {
 
 #[test]
 fn a_write_shows_all_of_its_steps() {
-    let text = FIREBALL
+    let text = SPARK
         .replace(
             r#""operation": "add", "value": -25.0}"#,
             r#""operation": "add", "value": -25.0},
@@ -1107,9 +1107,9 @@ fn a_write_shows_all_of_its_steps() {
         .replace(r#""base": 100.0"#, r#""base": 150.0"#);
     let scene: Scene = serde_json::from_str(&text).unwrap();
     let mut recorder = Recorder::new(start(&scene), HEADER, 0);
-    recorder.input(effect("GE_Damage", "hero", 1)).unwrap();
+    recorder.input(effect("GE_Damage", "walker", 1)).unwrap();
     let (replay, _) = recorder.finish().unwrap();
-    let why = why(&replay, || start(&scene), "hero.Health", 0, 9).unwrap();
+    let why = why(&replay, || start(&scene), "walker.Health", 0, 9).unwrap();
     let text = why.to_string();
     assert!(
         text.contains(
@@ -1122,16 +1122,16 @@ fn a_write_shows_all_of_its_steps() {
 
 #[test]
 fn an_overridden_modifier_does_not_count() {
-    let text = FIREBALL.replace(
-        r#""attribute": "Mana", "operation": "override""#,
+    let text = SPARK.replace(
+        r#""attribute": "Energy", "operation": "override""#,
         r#""attribute": "Health", "operation": "override""#,
     );
     let scene: Scene = serde_json::from_str(&text).unwrap();
     let mut recorder = Recorder::new(start(&scene), HEADER, 0);
-    recorder.input(effect("GE_Fixed", "hero", 1)).unwrap();
-    recorder.input(effect("GE_Shield", "hero", 1)).unwrap();
+    recorder.input(effect("GE_Fixed", "walker", 1)).unwrap();
+    recorder.input(effect("GE_Shield", "walker", 1)).unwrap();
     let (replay, _) = recorder.finish().unwrap();
-    let why = why(&replay, || start(&scene), "hero.Health", 0, 9).unwrap();
+    let why = why(&replay, || start(&scene), "walker.Health", 0, 9).unwrap();
     let to: Vec<_> = why.modifiers.iter().map(|m| m.to).collect();
     assert_eq!(to, [None, None, None, Some(5.0)]);
     let text = why.to_string();
@@ -1147,7 +1147,7 @@ fn a_cooldown_stops_the_next_cast() {
     let mut recorder = Recorder::new(start(&scene()), HEADER, 0);
     let mut cast = |ticks| {
         recorder.advance(ticks).unwrap();
-        recorder.input(fireball("goblin", "goblin")).unwrap();
+        recorder.input(spark("dummy", "dummy")).unwrap();
         let refusal = recorder.game().rejected();
         refusal.map(|refusal| refusal.to_string())
     };
@@ -1158,8 +1158,8 @@ fn a_cooldown_stops_the_next_cast() {
     assert_eq!(cast(21), None);
     let (replay, game) = recorder.finish().unwrap();
     // It hit itself once, and paid twice.
-    assert_eq!(game.observe("goblin.Health").unwrap(), 75.0);
-    assert_eq!(game.observe("goblin.Mana").unwrap(), 5.0);
+    assert_eq!(game.observe("dummy.Health").unwrap(), 75.0);
+    assert_eq!(game.observe("dummy.Energy").unwrap(), 5.0);
     assert_eq!(replay.inputs.len(), 4);
 }
 
@@ -1167,12 +1167,12 @@ fn a_cooldown_stops_the_next_cast() {
 fn a_cast_needs_its_names() {
     let mut game = start(&scene());
     let mut fail = |input| game.input(&input).unwrap_err().to_string();
-    assert_eq!(fail(fireball("ada", "hero")), "no entity is named `ada`");
-    assert_eq!(fail(fireball("hero", "bob")), "no entity is named `bob`");
+    assert_eq!(fail(spark("ada", "walker")), "no entity is named `ada`");
+    assert_eq!(fail(spark("walker", "bob")), "no entity is named `bob`");
     let unknown = Input::Cast {
         ability: "GA_Gone".into(),
-        by: "hero".into(),
-        at: "hero".into(),
+        by: "walker".into(),
+        at: "walker".into(),
     };
     assert_eq!(fail(unknown), "no ability is named `GA_Gone`");
 }
@@ -1180,21 +1180,21 @@ fn a_cast_needs_its_names() {
 #[test]
 fn a_scene_with_an_ability_that_cannot_work_is_refused() {
     let fail = |from: &str, to: &str| {
-        let text = FIREBALL.replacen(from, to, 1);
-        assert_ne!(text, FIREBALL);
+        let text = SPARK.replacen(from, to, 1);
+        assert_ne!(text, SPARK);
         let scene: Scene = serde_json::from_str(&text).unwrap();
         Ugas::new(&scene, 7).err().unwrap().to_string()
     };
     assert_eq!(
         fail(
-            r#""granted_tags": ["Cooldown.Fireball"]"#,
+            r#""granted_tags": ["Cooldown.Spark"]"#,
             r#""granted_tags": []"#
         ),
-        "the content is wrong: `GA_Fireball`: its cooldown grants no tag below `Cooldown`"
+        "the content is wrong: `GA_Spark`: its cooldown grants no tag below `Cooldown`"
     );
     assert_eq!(
         fail(
-            r#""abilities": ["GA_Fireball"]"#,
+            r#""abilities": ["GA_Spark"]"#,
             r#""abilities": ["GA_Gone"]"#
         ),
         "the content is wrong: `GC_Unit`: an ability that it grants doesn't exist or can't work, so \
@@ -1235,14 +1235,14 @@ fn modifiers_of_a_channel_stand_together() {
         ],
         ..on_health("GE_Mixed", Some(9.0), 0.0)
     };
-    let content = arena(vec![mixed]);
+    let content = yard(vec![mixed]);
     let act = Act::Apply {
         effect: "GE_Mixed".into(),
-        to: "hero".into(),
+        to: "walker".into(),
         level: 1,
     };
     let replay = play_acts(&content, &[(0, act)]);
-    let why = why(&replay, || Arena::new(&content), "hero.Health", 30, 9).unwrap();
+    let why = why(&replay, || Yard::new(&content), "walker.Health", 30, 9).unwrap();
     let steps: Vec<_> = why.modifiers.iter().map(|m| (m.value, m.to)).collect();
     assert_eq!(
         steps,
@@ -1256,11 +1256,11 @@ fn modifiers_of_a_channel_stand_together() {
     assert_eq!(why.value, 364.0);
 }
 
-/// Implements a game that behaves as the arena in it.
+/// Implements a game that behaves as the yard in it.
 macro_rules! same_game {
     ($name:ident) => {
         impl Game for $name {
-            const NAME: &'static str = "arena";
+            const NAME: &'static str = "yard";
 
             type Input = Act;
             type Error = String;
@@ -1284,8 +1284,8 @@ macro_rules! same_game {
     };
 }
 
-/// An arena that doesn't say which input is behind an ability.
-struct Silent(Arena);
+/// A yard that doesn't say which input is behind an ability.
+struct Silent(Yard);
 
 same_game!(Silent);
 
@@ -1302,22 +1302,22 @@ impl Explain for Silent {
 #[test]
 fn a_cast_without_a_known_input_is_by_the_game() {
     let content = fuse();
-    let replay = play_acts(&content, &[(1, press("orc")), (3, press("goblin"))]);
-    let fresh = || Silent(Arena::new(&content));
-    let why = why(&replay, fresh, "hero.Health", 30, 9).unwrap();
+    let replay = play_acts(&content, &[(1, press("orc")), (3, press("dummy"))]);
+    let fresh = || Silent(Yard::new(&content));
+    let why = why(&replay, fresh, "walker.Health", 30, 9).unwrap();
     let last = why.changes.last().unwrap();
     assert_eq!(
         last.by.to_string(),
-        "GE_Bang, applied when GE_Fuse ended, which was applied by GA_Bolt of goblin, cast at tick \
+        "GE_Bang, applied when GE_Fuse ended, which was applied by GA_Bolt of dummy, cast at tick \
          4 by the game"
     );
     // That of the bang itself, not that of the fuse.
     assert_eq!(last.by.tick, Some(last.tick));
 }
 
-/// An arena that says of every active effect, whoever applied it, that it is from a trap with the name
+/// A yard that says of every active effect, whoever applied it, that it is from a trap with the name
 /// of the effect.
-struct Trapped(Arena);
+struct Trapped(Yard);
 
 same_game!(Trapped);
 
@@ -1343,7 +1343,7 @@ impl Explain for Trapped {
 
 #[test]
 fn a_game_names_what_applied_an_effect() {
-    let content = arena(vec![
+    let content = yard(vec![
         on_health("GE_Oil", Some(9.0), 1.0),
         on_health("GE_Hot tar", Some(9.0), 2.0),
         EffectDef {
@@ -1354,23 +1354,23 @@ fn a_game_names_what_applied_an_effect() {
     ]);
     let hazard = |effect: &str| Act::Hazard {
         effect: effect.into(),
-        to: "hero".into(),
+        to: "walker".into(),
     };
     let by_input = Act::Apply {
         effect: "GE_Oil".into(),
-        to: "hero".into(),
+        to: "walker".into(),
         level: 1,
     };
     let acts = [
         (0, by_input),
-        (1, press("goblin")),
+        (1, press("dummy")),
         (2, hazard("GE_Hot tar")),
         (3, hazard("GE_Fuse")),
     ];
     let replay = play_acts(&content, &acts);
-    let fresh = || Trapped(Arena::new(&content));
+    let fresh = || Trapped(Yard::new(&content));
     let ask = |replay: &Replay<Act>| {
-        let why = why(replay, fresh, "hero.Health", 30, 9).unwrap();
+        let why = why(replay, fresh, "walker.Health", 30, 9).unwrap();
         let modifiers = why.modifiers.iter().map(|m| m.by.to_string());
         let changes = why.changes.iter().map(|c| c.by.to_string());
         changes.chain(modifiers).collect::<Vec<_>>()
@@ -1381,7 +1381,7 @@ fn a_game_names_what_applied_an_effect() {
             "GE_Bang, applied when GE_Fuse ended, which was applied by trap GE_Fuse",
             "GE_Oil, applied at tick 0 by an input",
             "\"GE_Hot tar\", applied at tick 3 by trap \"GE_Hot tar\"",
-            "GE_Oil, applied by GA_Bolt of goblin, cast at tick 2 by the game",
+            "GE_Oil, applied by GA_Bolt of dummy, cast at tick 2 by the game",
         ]
     );
     let fork = Fork::new(&replay, fresh(), 20).unwrap();
@@ -1393,7 +1393,7 @@ fn a_game_names_what_applied_an_effect() {
             // The state only knows that no ability applied it.
             "GE_Oil, applied by trap GE_Oil before the replay begins",
             "\"GE_Hot tar\", applied by trap \"GE_Hot tar\" before the replay begins",
-            "GE_Oil, applied by GA_Bolt of goblin, cast before the replay begins",
+            "GE_Oil, applied by GA_Bolt of dummy, cast before the replay begins",
         ]
     );
 }

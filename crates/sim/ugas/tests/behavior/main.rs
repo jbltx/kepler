@@ -207,8 +207,8 @@ fn only_the_elapsed_time_of_the_period_has_a_tolerance() {
         &json!({"elapsed": 5}),
         &json!({"elapsed": 5.000_000_000_000_001})
     ));
-    let mana = |mana: f64| json!({"state": {"mana": mana}});
-    assert!(problem(&mana(5.0), &mana(5.000_000_000_000_001)).is_some());
+    let energy = |energy: f64| json!({"state": {"energy": energy}});
+    assert!(problem(&energy(5.0), &energy(5.000_000_000_000_001)).is_some());
 }
 
 #[test]

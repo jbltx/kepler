@@ -220,43 +220,43 @@ fn a_character_walks_climbs_a_step_and_stops_at_a_wall() {
     };
     g.add(block(0.15, 4.0));
     g.add(block(2.0, 6.0));
-    let hero = g.0.spawn();
-    g.physics().add_character(hero, Vec3::Y * 1.0);
-    assert_eq!(g.physics().ground(hero), Some(Ground::Air));
-    let walk = BTreeMap::from([(hero, [3.0, 0.0])]);
+    let walker = g.0.spawn();
+    g.physics().add_character(walker, Vec3::Y * 1.0);
+    assert_eq!(g.physics().ground(walker), Some(Ground::Air));
+    let walk = BTreeMap::from([(walker, [3.0, 0.0])]);
     for _ in 0..240 {
         g.physics().step(&walk);
     }
-    let at = g.physics().transform(hero).unwrap().position;
+    let at = g.physics().transform(walker).unwrap().position;
     assert!((at.x - 4.65).abs() < 0.1, "stands at the wall, got {at:?}");
     assert!((at.y - 1.15).abs() < 0.1, "stands on the step, got {at:?}");
-    assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
+    assert_eq!(g.physics().ground(walker), Some(Ground::Firm));
 }
 
 /// A character on one block, after a second of rest.
-fn hero_on_a_block() -> (Game, Entity, Entity, Body) {
+fn walker_on_a_block() -> (Game, Entity, Entity, Body) {
     let mut g = Game::new();
     let half = Vec3::new(1.0, 0.5, 1.0);
     let block = Body::new(Shape::Box { half }, Motion::Static, Vec3::Y * 4.0);
     let support = g.add(block.clone());
-    let hero = g.0.spawn();
-    g.physics().add_character(hero, Vec3::Y * 5.5);
+    let walker = g.0.spawn();
+    g.physics().add_character(walker, Vec3::Y * 5.5);
     g.run(60);
-    assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
-    (g, hero, support, block)
+    assert_eq!(g.physics().ground(walker), Some(Ground::Firm));
+    (g, walker, support, block)
 }
 
 #[test]
 fn a_character_falls_in_the_tick_its_support_goes() {
-    let (mut g, hero, support, _) = hero_on_a_block();
-    let before = g.height(hero);
+    let (mut g, walker, support, _) = walker_on_a_block();
+    let before = g.height(walker);
     g.0.despawn(support);
     let snapshot = g.0.save().unwrap();
     g.run(1);
-    let speed = g.physics().velocity(hero).unwrap().y;
+    let speed = g.physics().velocity(walker).unwrap().y;
     assert!((speed + 9.81 / 60.0).abs() < 1e-4, "got {speed}");
-    assert!(g.height(hero) < before - 0.002);
-    assert_eq!(g.physics().ground(hero), Some(Ground::Air));
+    assert!(g.height(walker) < before - 0.002);
+    assert_eq!(g.physics().ground(walker), Some(Ground::Air));
 
     // A restore between the removal and the step doesn't lose it.
     g.0.load(&snapshot).unwrap();
@@ -271,14 +271,14 @@ fn a_character_falls_in_the_tick_its_support_goes() {
 
 #[test]
 fn a_character_stays_when_its_support_is_replaced() {
-    let (mut g, hero, support, block) = hero_on_a_block();
-    let before = g.height(hero);
+    let (mut g, walker, support, block) = walker_on_a_block();
+    let before = g.height(walker);
     g.0.despawn(support);
     g.add(block);
     g.run(1);
-    assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
-    assert_eq!(g.physics().velocity(hero).unwrap().y, 0.0);
-    assert!((g.height(hero) - before).abs() < 1e-4);
+    assert_eq!(g.physics().ground(walker), Some(Ground::Firm));
+    assert_eq!(g.physics().velocity(walker).unwrap().y, 0.0);
+    assert!((g.height(walker) - before).abs() < 1e-4);
 }
 
 /// Replaces `old` with `last` after 255 others in the same slot, enough for the 8 bits in Jolt's ids
@@ -304,10 +304,10 @@ fn replace_often(g: &mut Game, old: Entity, last: Body) {
 
 #[test]
 fn a_character_falls_when_its_support_was_replaced_often() {
-    let (mut g, hero, support, mut block) = hero_on_a_block();
+    let (mut g, walker, support, mut block) = walker_on_a_block();
     block.at.position.x = 15.0;
     replace_often(&mut g, support, block);
-    let speed = g.physics().velocity(hero).unwrap().y;
+    let speed = g.physics().velocity(walker).unwrap().y;
     assert!((speed + 9.81 / 60.0).abs() < 1e-4, "got {speed}");
 }
 
@@ -339,14 +339,14 @@ fn a_removed_slope_no_longer_blocks_a_character() {
         Motion::Static,
         Vec3::ZERO,
     ));
-    let hero = g.0.spawn();
-    g.physics().add_character(hero, Vec3::new(0.0, 9.0, 0.0));
-    let walk = BTreeMap::from([(hero, [3.0, 0.0])]);
-    while g.physics().ground(hero) != Some(Ground::TooSteep) {
+    let walker = g.0.spawn();
+    g.physics().add_character(walker, Vec3::new(0.0, 9.0, 0.0));
+    let walk = BTreeMap::from([(walker, [3.0, 0.0])]);
+    while g.physics().ground(walker) != Some(Ground::TooSteep) {
         g.physics().step(&walk);
-        assert!(g.height(hero) > 0.0, "missed the slope");
+        assert!(g.height(walker) > 0.0, "missed the slope");
     }
-    let x = |g: &Game| g.physics().transform(hero).unwrap().position.x;
+    let x = |g: &Game| g.physics().transform(walker).unwrap().position.x;
     let before = x(&g);
     g.0.despawn(slope);
     g.physics().step(&walk);
@@ -608,8 +608,8 @@ mod threads {
         let play = || {
             let mut g = Game::new();
             g.ball(0.0, 2.0);
-            let hero = g.0.spawn();
-            g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
+            let walker = g.0.spawn();
+            g.physics().add_character(walker, Vec3::new(3.0, 1.0, 0.0));
             g.run(60)
         };
         let expected = play();
@@ -629,8 +629,8 @@ mod threads {
         let start = || {
             let mut g = Game::new();
             g.ball(0.0, 2.0);
-            let hero = g.0.spawn();
-            g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
+            let walker = g.0.spawn();
+            g.physics().add_character(walker, Vec3::new(3.0, 1.0, 0.0));
             g.run(20);
             g
         };

@@ -10,24 +10,24 @@
 //!     "effects": [{"name": "GE_Burn", "duration": {"seconds": 3.0},
 //!                  "period": {"seconds": 0.5},
 //!                  "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0}]}],
-//!     "controllers": [{"name": "GC_Hero", "attributes": [{"name": "Health", "base": 100.0}]}],
-//!     "entities": [{"name": "hero", "controller": "GC_Hero"}]
+//!     "controllers": [{"name": "GC_Walker", "attributes": [{"name": "Health", "base": 100.0}]}],
+//!     "entities": [{"name": "walker", "controller": "GC_Walker"}]
 //! }"#)?;
 //! let seed = 7;
 //! let header = Header { build: 1, content: scene.hash()?, scripts: 0, seed };
 //!
 //! let mut recorder = Recorder::new(Ugas::new(&scene, seed)?, header, 60);
-//! recorder.input(Input::Apply { effect: "GE_Burn".into(), to: "hero".into(), level: None })?;
+//! recorder.input(Input::Apply { effect: "GE_Burn".into(), to: "walker".into(), level: None })?;
 //! recorder.advance(70)?;
 //! let (replay, game) = recorder.finish()?;
-//! assert_eq!(game.observe("hero.Health")?, 90.0);
+//! assert_eq!(game.observe("walker.Health")?, 90.0);
 //!
 //! let bytes = replay.to_bytes()?;
 //! let replay = Replay::<Input>::from_bytes(&bytes)?;
 //! replay.fits(&header)?;
 //! let fresh = || Ugas::new(&scene, replay.header.seed).unwrap();
 //! let again = play(&replay, fresh(), fresh)?;
-//! assert_eq!(again.observe("hero.Health")?, 90.0);
+//! assert_eq!(again.observe("walker.Health")?, 90.0);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 

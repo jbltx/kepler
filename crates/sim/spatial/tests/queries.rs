@@ -20,7 +20,7 @@ fn controller(name: &str, team: Option<&str>, tags: &[&str]) -> ControllerDef {
 
 fn world() -> World {
     let controllers = vec![
-        controller("Red", Some("Red"), &["Creature.Goblin"]),
+        controller("Red", Some("Red"), &["Creature.Dummy"]),
         controller("Skeleton", Some("Red"), &["Creature.Undead.Skeleton"]),
         controller("Blue", Some("Blue"), &["Creature.Human", "State.Alive"]),
         controller("Loner", None, &[]),
@@ -143,7 +143,7 @@ fn tags_are_tested_with_those_below_them() {
     );
     assert_eq!(tags(&[], &["Creature.Undead"]), [me, human]);
     assert_eq!(
-        tags(&[], &["State.Dead", "Creature.Goblin"]),
+        tags(&[], &["State.Dead", "Creature.Dummy"]),
         [skeleton, human]
     );
     assert_eq!(

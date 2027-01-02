@@ -51,17 +51,17 @@ fn game(seed: u8, ticks: usize) -> (Physics, Vec<Entity>) {
             twist: [-0.1, 0.1],
         });
     }
-    let heroes = vec![entities.spawn(), entities.spawn()];
-    p.add_character(heroes[0], Vec3::new(-2.0, 0.9, 0.0));
-    p.add_character(heroes[1], Vec3::new(0.0, 3.0 + shift, 3.0));
-    let walk = walk(&heroes);
+    let walkers = vec![entities.spawn(), entities.spawn()];
+    p.add_character(walkers[0], Vec3::new(-2.0, 0.9, 0.0));
+    p.add_character(walkers[1], Vec3::new(0.0, 3.0 + shift, 3.0));
+    let walk = walk(&walkers);
     (0..ticks).for_each(|_| p.step(&walk));
     p.remove_body(gone);
-    (p, heroes)
+    (p, walkers)
 }
 
-fn walk(heroes: &[Entity]) -> BTreeMap<Entity, [f32; 2]> {
-    heroes.iter().map(|&e| (e, [1.0, 0.0])).collect()
+fn walk(walkers: &[Entity]) -> BTreeMap<Entity, [f32; 2]> {
+    walkers.iter().map(|&e| (e, [1.0, 0.0])).collect()
 }
 
 fn save(p: &Physics) -> Vec<u8> {
@@ -81,11 +81,11 @@ struct Victim {
 
 impl Victim {
     fn new() -> Self {
-        let (physics, heroes) = game(9, 7);
+        let (physics, walkers) = game(9, 7);
         Self {
             home: save(&physics),
             physics,
-            walk: walk(&heroes),
+            walk: walk(&walkers),
             loaded: 0,
             refused: 0,
         }

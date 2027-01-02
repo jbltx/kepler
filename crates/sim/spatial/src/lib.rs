@@ -1,4 +1,4 @@
-//! Regions of the world, such as a lava block, and who enters, stays and leaves. And who is near, in
+//! Regions of the world, such as an acid block, and who enters, stays and leaves. And who is near, in
 //! a cone or in sight: [`overlap_sphere`], [`overlap_cone`] and [`line_of_sight`] (UGAS §17.2).
 //!
 //! [`Regions`] is a [`Part`] of the world. It has to be: who was inside decides who enters next, and
@@ -20,10 +20,10 @@
 //! let mut regions = world.part_mut::<Regions>(Regions::NAME);
 //! physics.add_body(ball, Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, Vec3::ZERO));
 //! let half = Vec3::new(2.0, 1.0, 2.0);
-//! let lava = regions.add(Region { shape: Shape::Box { half }, at: Transform::default() })?;
+//! let acid = regions.add(Region { shape: Shape::Box { half }, at: Transform::default() })?;
 //!
-//! assert_eq!(regions.update(&physics)?.entered, [(lava, ball)]);
-//! assert_eq!(regions.update(&physics)?.stayed, [(lava, ball)]);
+//! assert_eq!(regions.update(&physics)?.entered, [(acid, ball)]);
+//! assert_eq!(regions.update(&physics)?.stayed, [(acid, ball)]);
 //! # Ok::<(), kepler_physics::QueryError>(())
 //! ```
 //!

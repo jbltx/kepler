@@ -169,10 +169,10 @@ fn values_at_the_limits_stay_finite() {
             };
             w.part_mut::<Physics>(Physics::NAME).add_joint(joint);
         }
-        let hero = w.spawn();
+        let walker = w.spawn();
         w.part_mut::<Physics>(Physics::NAME)
-            .add_character(hero, near);
-        let walk = BTreeMap::from([(hero, [pick.signed(FASTEST), pick.signed(FASTEST)])]);
+            .add_character(walker, near);
+        let walk = BTreeMap::from([(walker, [pick.signed(FASTEST), pick.signed(FASTEST)])]);
         for tick in 0..40 {
             w.part_mut::<Physics>(Physics::NAME).step(&walk);
             // Loads agree with the calls about what is fine.
@@ -300,11 +300,11 @@ fn calls_refuse_what_is_past_a_limit() {
 #[test]
 fn a_character_falls_no_faster_than_the_limit() {
     let mut w = world(-STRONGEST_GRAVITY);
-    let hero = w.spawn();
+    let walker = w.spawn();
     let mut p = w.part_mut::<Physics>(Physics::NAME);
-    p.add_character(hero, Vec3::ZERO);
+    p.add_character(walker, Vec3::ZERO);
     (0..1000).for_each(|_| p.step(&BTreeMap::new()));
-    assert_eq!(p.velocity(hero).unwrap().y, -FASTEST);
+    assert_eq!(p.velocity(walker).unwrap().y, -FASTEST);
 }
 
 /// A joint holds each shape up to its leverage, along each axis and across them, and a large body
