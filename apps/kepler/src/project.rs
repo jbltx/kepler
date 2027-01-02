@@ -84,8 +84,30 @@ pub(crate) fn cooked(manifest: &Path, folder: &Path, block: &str) -> Result<Vec<
 /// A project folder with the compiled code of its blocks, ready to start many times.
 pub struct Folder {
     project: Project,
-    /// By block: its wasm module and that module's hash, for the replay's header.
-    code: BTreeMap<String, (Vec<u8>, u64)>,
+    /// By block: its code and the hash of its wasm module, for the replay's header.
+    code: BTreeMap<String, (Code, u64)>,
+}
+
+/// The systems of a project's blocks as native code, by block, with the hash of each block's
+/// module as `kepler play` cooks it: what `kepler build` links into a server. The same as
+/// `kepler_player::Natives`, so that one list serves both programs.
+pub type Natives = &'static [(&'static str, kepler_sdk::Script, u64)];
+
+/// The code of a block's systems.
+#[derive(Clone)]
+enum Code {
+    /// A wasm module, which runs in the sandbox.
+    Wasm(Vec<u8>),
+    /// Native code, linked into this program.
+    Native(kepler_sdk::Script),
+}
+
+/// The project in `path`.
+fn loaded(path: &Path) -> Result<Project, Failure> {
+    kepler_project::load(path).map_err(|problems| {
+        let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        wrong(format!("{}: {}", path.display(), lines.join("\n")))
+    })
 }
 
 /// Whether `path` is a project folder: it holds a `project.toml`.
@@ -162,10 +184,7 @@ impl Start for Folder {
     const OPTION: &'static str = "--project";
 
     fn read(path: &Path) -> Result<Self, Failure> {
-        let project = kepler_project::load(path).map_err(|problems| {
-            let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
-            wrong(format!("{}: {}", path.display(), lines.join("\n")))
-        })?;
+        let project = loaded(path)?;
         let mut code = BTreeMap::new();
         for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
             let file: PathBuf = match &block.code {
@@ -181,7 +200,7 @@ impl Start for Folder {
                 fs::read(&file).map_err(|e| wrong(format!("{}: {e}", file.display())))?
             };
             let hash = xxh3_64(&bytes);
-            code.insert(block.name.clone(), (bytes, hash));
+            code.insert(block.name.clone(), (Code::Wasm(bytes), hash));
         }
         Ok(Self { project, code })
     }
@@ -199,9 +218,13 @@ impl Start for Folder {
     fn start(&self, seed: u64) -> Result<Run, Failure> {
         let engine = Engine::new();
         let mut scripts = BTreeMap::new();
-        for (block, (bytes, hash)) in &self.code {
-            let script = Script::wasm(&engine, bytes)
-                .map_err(|e| wrong(format!("the code of the block `{block}`: {e}")))?;
+        for (block, (code, hash)) in &self.code {
+            let script = match code {
+                Code::Wasm(bytes) => Script::wasm(&engine, bytes),
+                Code::Native(script) => Script::native(*script),
+            };
+            let script =
+                script.map_err(|e| wrong(format!("the code of the block `{block}`: {e}")))?;
             scripts.insert(block.clone(), (script, *hash));
         }
         let runtime = Runtime::new(&self.project, scripts, seed)
@@ -236,6 +259,29 @@ impl Folder {
         &self.project
     }
 
+    /// The project in `path`, with the systems of its blocks from `natives`, linked into this
+    /// program, instead of their code. It runs as [`Start::read`] gives it: the runtime can't tell
+    /// them apart.
+    ///
+    /// # Errors
+    /// What is wrong with the project, or a block with systems that `natives` lacks.
+    pub fn read_native(path: &Path, natives: Natives) -> Result<Self, Failure> {
+        let project = loaded(path)?;
+        let mut code = BTreeMap::new();
+        for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
+            let Some((_, script, hash)) = natives.iter().find(|(name, ..)| *name == block.name)
+            else {
+                return Err(wrong(format!(
+                    "the block `{}` has systems, but its code isn't linked into this program: run \
+                     `kepler build` again",
+                    block.name
+                )));
+            };
+            code.insert(block.name.clone(), (Code::Native(*script), *hash));
+        }
+        Ok(Self { project, code })
+    }
+
     /// Plays the playtest in `script`, which a failure names as `file`, from tick 0: each player in
     /// a seat as [`Seating`] gives them.
     fn playtest(&self, script: &Path, file: &str) -> Result<Played<Input>, Failure> {
@@ -250,7 +296,10 @@ impl Folder {
 
     /// The wasm module of the systems of `block`, if it has any.
     pub fn module(&self, block: &str) -> Option<&[u8]> {
-        self.code.get(block).map(|(bytes, _)| bytes.as_slice())
+        match self.code.get(block) {
+            Some((Code::Wasm(bytes), _)) => Some(bytes.as_slice()),
+            Some((Code::Native(_), _)) | None => None,
+        }
     }
 
     /// The same code with the project as it is with other documents, such as those that a hub has

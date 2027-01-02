@@ -21,8 +21,10 @@ pub struct Native {
     /// The system it is built on, as `std::env::consts::OS` names it: it is always the system it
     /// runs on, as no cross toolchain is needed.
     pub os: &'static str,
-    /// The program, with `/` in between.
+    /// The player, with `/` in between.
     pub program: &'static str,
+    /// The server of the project, with `/` in between.
+    pub server: &'static str,
     /// The folder of the project's data, with `/` in between.
     pub data: &'static str,
     /// Other files of the platform, such as a bundle's description: each path, and its text.
@@ -73,6 +75,7 @@ pub const FORMATS: &[Format] = &[
         kind: Kind::Native(Native {
             os: "linux",
             program: "{name}",
+            server: "{name}-server",
             data: "project",
             files: &[],
         }),
@@ -82,6 +85,7 @@ pub const FORMATS: &[Format] = &[
         kind: Kind::Native(Native {
             os: "windows",
             program: "{name}.exe",
+            server: "{name}-server.exe",
             data: "project",
             files: &[],
         }),
@@ -91,6 +95,7 @@ pub const FORMATS: &[Format] = &[
         kind: Kind::Native(Native {
             os: "macos",
             program: "{name}.app/Contents/MacOS/{name}",
+            server: "{name}.app/Contents/MacOS/{name}-server",
             data: "{name}.app/Contents/Resources/project",
             files: &[("{name}.app/Contents/Info.plist", INFO_PLIST)],
         }),

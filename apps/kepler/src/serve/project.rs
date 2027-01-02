@@ -15,7 +15,6 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     rc::Rc,
     sync::{
         Arc,
@@ -32,7 +31,7 @@ use super::{Options, Pace, SEED, Seat, linger, listen, micros, next_out, pump, s
 use crate::{
     games::Start,
     lag::Lagged,
-    play::{DONE, FAILED, Failure, may_replace, write, wrong},
+    play::{DONE, FAILED, Failure, write, wrong},
     project::{Folder, Run},
 };
 
@@ -167,12 +166,9 @@ fn hold(host: &mut Host<Run, Seating>, seating: &Seating) -> Result<(), Failure>
     Ok(())
 }
 
-pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
+/// Serves `project`, which a player joins with the program `join`.
+pub(super) fn serve(options: &Options, project: Folder, join: &str) -> Result<u8, Failure> {
     let failed = |why: String| Failure(FAILED, why);
-    if let Some(out) = &options.out {
-        may_replace(out)?;
-    }
-    let project = Folder::read(folder)?;
     let seating = Seating::new(Seats::new(project.project()));
     let config = Config {
         tick_micros: 1_000_000 / options.tick_rate,
@@ -187,7 +183,7 @@ pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
         seating.clone(),
     )
     .map_err(|e| failed(e.to_string()))?;
-    let mut listener = listen(options, &project.project().name, folder)?;
+    let mut listener = listen(options, &project.project().name, join)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
@@ -369,6 +365,97 @@ fn receive(
 mod tests {
     use super::*;
     use kepler_runtime::Actions;
+    use std::path::Path;
+
+    /// A server of native code gives the hashes of the wasm sandbox at each tick, with a seat
+    /// and a player's presses, and the same replay header: the runtime can't tell them apart.
+    #[test]
+    fn native_code_serves_the_bits_of_the_sandbox() {
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let runtime = engine.join("crates/sim/runtime/tests/project");
+        let project =
+            std::env::temp_dir().join(format!("kepler-serve-native-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&project);
+        copy_tree(&runtime, &project);
+        let cooked = crate::project::cooked(
+            &runtime.join("blocks/drift/systems/drift/Cargo.toml"),
+            &std::env::temp_dir().join("kepler-serve-native-cook"),
+            "drift",
+        )
+        .unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        std::fs::write(project.join("blocks/drift/drift.wasm"), &cooked).unwrap();
+        let hash = xxhash_rust::xxh3::xxh3_64(&cooked);
+        let natives: crate::project::Natives = Box::leak(Box::new([(
+            "drift",
+            kepler_runtime_test_drift::SCRIPT,
+            hash,
+        )]));
+        let sandbox = Folder::read(&project).unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        let native = Folder::read_native(&project, natives)
+            .unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        assert_eq!(native.module("drift"), None);
+        let served = |folder: &Folder| {
+            let seating = Seating::new(Seats::new(folder.project()));
+            let header = folder
+                .header(SEED)
+                .unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+            let run = folder
+                .start(SEED)
+                .unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+            let mut host = Host::with_rules(run, header, CONFIG, seating.clone()).unwrap();
+            let (_, given) = seating.take(Player(1), b"take person");
+            host.input(given.expect("a seat")).unwrap();
+            let mut hashes = vec![];
+            for tick in 0..3000_u32 {
+                if tick % 7 == 0 {
+                    host.input(Input::Actions(Actions {
+                        player: 0,
+                        values: BTreeMap::from([("Push".to_owned(), f64::from(tick % 5))]),
+                    }))
+                    .unwrap();
+                }
+                hold(&mut host, &seating).unwrap();
+                host.tick(u64::from(tick + 1) * 16_667).unwrap();
+                hashes.push(host.game().world().hash().unwrap());
+            }
+            assert!(
+                host.game().failures().is_empty(),
+                "{:?}",
+                host.game().failures()
+            );
+            (header, hashes)
+        };
+        let (sandbox_header, sandbox_hashes) = served(&sandbox);
+        let (native_header, native_hashes) = served(&native);
+        assert_eq!(native_header, sandbox_header);
+        assert_eq!(native_hashes, sandbox_hashes);
+        std::fs::remove_dir_all(&project).unwrap();
+    }
+
+    /// A block with systems that the server didn't link can't be served.
+    #[test]
+    fn a_native_server_names_the_block_it_lacks() {
+        let folder =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project");
+        let Err(Failure(_, said)) = Folder::read_native(&folder, &[]) else {
+            panic!("a project read without its block's code");
+        };
+        assert!(said.starts_with("the block `drift` has systems"), "{said}");
+        assert!(Folder::read_native(Path::new("/nowhere"), &[]).is_err());
+    }
+
+    /// Copies the folder `from` to `to`, all of it.
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                copy_tree(&path, &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
 
     fn still() -> Seating {
         Seating::new(Seats::new(&still_project()))

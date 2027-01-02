@@ -7,7 +7,7 @@ pub mod project;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
@@ -18,22 +18,16 @@ use kepler_wire::socket::{Connection, Listener};
 use lexopt::{Arg, Parser, ValueExt};
 
 use crate::{
+    games::Start as _,
     lag::{Lag, Lagged},
-    play::{DONE, Failure, exit, wrong},
+    play::{DONE, Failure, exit, may_replace, wrong},
+    project::{Folder, Natives},
 };
 
-const USAGE: &str = "usage: kepler serve-game <project> [--port <port>] [--lan] [--tick-rate <n>]
-                         [--players <n>] [--ticks <n>] [--out <file>] [--keep <n>]
-                         [--lag <ms>] [--loss <percent>]
-
-Runs a project for players on other programs and devices, over WebTransport.
-
-  <project>        a project folder, with its project.toml: the runtime runs it, and its roles say
-                   who sends which actions. A player asks for a seat, reliably, with `take person`
-                   or `take agent`, and the server answers `seat <n> <role>`, or `watch` if no role
-                   takes it. An agent plays it with `kepler play <project> --join <url> --cert-hash
-                   <hash>`
-  --port <port>    the UDP port: 4433 if you don't say, 0 for any free one
+/// The options of both servers, after what each says of its project.
+macro_rules! options {
+    () => {
+        "  --port <port>    the UDP port: 4433 if you don't say, 0 for any free one
   --lan            listens on the local network too, so that another device can join. Without it,
                    only this machine can
   --tick-rate <n>  ticks a second, 60 if you don't say
@@ -50,7 +44,40 @@ Runs a project for players on other programs and devices, over WebTransport.
 
 At the start it makes a new self-signed certificate and prints its SHA-256. A client needs it to
 join. Ctrl+C stops the server. With --lag or --loss, it then lets what is on its way arrive, and
-waits a little for each player to keep the last tick.";
+waits a little for each player to keep the last tick."
+    };
+}
+
+const USAGE: &str = concat!(
+    "usage: kepler serve-game <project> [--port <port>] [--lan] [--tick-rate <n>]
+                         [--players <n>] [--ticks <n>] [--out <file>] [--keep <n>]
+                         [--lag <ms>] [--loss <percent>]
+
+Runs a project for players on other programs and devices, over WebTransport.
+
+  <project>        a project folder, with its project.toml: the runtime runs it, and its roles say
+                   who sends which actions. A player asks for a seat, reliably, with `take person`
+                   or `take agent`, and the server answers `seat <n> <role>`, or `watch` if no role
+                   takes it. An agent plays it with `kepler play <project> --join <url> --cert-hash
+                   <hash>`
+",
+    options!()
+);
+
+/// The usage of the server that `kepler build` makes.
+const SHIPPED_USAGE: &str = concat!(
+    "usage: <server> [--port <port>] [--lan] [--tick-rate <n>] [--players <n>] [--ticks <n>]
+                [--out <file>] [--keep <n>] [--lag <ms>] [--loss <percent>]
+
+Runs the project it was built with for players on other programs and devices, over WebTransport,
+with the systems of its blocks as native code. The player of the same build joins it with --join
+and --cert-hash, and `kepler serve-game` of the project gives the same state hashes. A player asks
+for a seat, reliably, with `take person` or `take agent`, and the server answers
+`seat <n> <role>`, or `watch` if no role takes it.
+
+",
+    options!()
+);
 
 /// The seed of each run, so that the same documents give the same first state. A joining player
 /// starts from it too.
@@ -95,8 +122,8 @@ impl Default for Options {
 }
 
 pub fn run(mut args: Parser) -> ExitCode {
-    let served = parse(&mut args).and_then(|options| match options {
-        Some(options) => serve(&options),
+    let served = parse(&mut args, None).and_then(|options| match options {
+        Some(options) => serve(&options, None),
         None => {
             println!("{USAGE}");
             Ok(DONE)
@@ -105,13 +132,66 @@ pub fn run(mut args: Parser) -> ExitCode {
     exit(served, "serve-game")
 }
 
-/// `None` for `--help`.
-fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
+/// What `kepler build` put beside its server.
+struct Shipped {
+    /// The systems of the project's blocks, linked into the server.
+    natives: Natives,
+    /// The player of the same build, which joins.
+    player: PathBuf,
+}
+
+/// Runs the server that `kepler build` makes, with the arguments of the command line. It serves
+/// the project in the folder `data`, relative to its own folder, with the systems of its blocks
+/// from `natives` as native code, and says to join with the program `player`, in the same folder.
+/// It takes the options of `kepler serve-game`, and checks the wire as it does.
+pub fn serve_native(natives: Natives, data: &str, player: &str) -> ExitCode {
+    ExitCode::from(serve_shipped(Parser::from_env(), natives, data, player))
+}
+
+/// [`serve_native`] with `args`: the exit code.
+fn serve_shipped(mut args: Parser, natives: Natives, data: &str, player: &str) -> u8 {
+    let shipped = Shipped {
+        natives,
+        player: beside(player),
+    };
+    let served = parse(&mut args, Some(beside(data))).and_then(|options| match options {
+        Some(options) => serve(&options, Some(&shipped)),
+        None => {
+            println!("{SHIPPED_USAGE}");
+            Ok(DONE)
+        }
+    });
+    served.unwrap_or_else(|Failure(code, why)| {
+        eprintln!("{why}");
+        if code == crate::play::USED_WRONG {
+            eprintln!("Run it with --help for how to use it.");
+        }
+        code
+    })
+}
+
+/// `path`, relative to the folder of this program, or to the current folder if the program can't
+/// say where it is.
+fn beside(path: &str) -> PathBuf {
+    let folder = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+    folder.unwrap_or_default().join(path)
+}
+
+/// `None` for `--help`. With `shipped`, the project is that folder, and none may be named.
+fn parse(args: &mut Parser, shipped: Option<PathBuf>) -> Result<Option<Options>, Failure> {
     let mut options = Options::default();
-    let mut folder = None;
+    let fixed = shipped.is_some();
+    let mut folder = shipped;
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
+            Arg::Value(_) if fixed => {
+                return Err(wrong(
+                    "this server serves the project that it was built with, and takes no folder",
+                ));
+            }
             Arg::Value(named) if folder.is_none() => folder = Some(PathBuf::from(named)),
             Arg::Long("port") => options.port = args.value()?.parse()?,
             Arg::Long("lan") => options.lan = true,
@@ -181,7 +261,8 @@ impl Pace {
     }
 }
 
-fn serve(options: &Options) -> Result<u8, Failure> {
+/// Serves the project of `options`: cooked to wasm, or with the systems of `shipped`.
+fn serve(options: &Options, shipped: Option<&Shipped>) -> Result<u8, Failure> {
     let folder = options.folder.as_path();
     if !crate::project::is_project(folder) {
         return Err(wrong(format!(
@@ -189,12 +270,25 @@ fn serve(options: &Options) -> Result<u8, Failure> {
             folder.display()
         )));
     }
-    project::serve(options, folder)
+    if let Some(out) = &options.out {
+        may_replace(out)?;
+    }
+    let (project, join) = match shipped {
+        Some(shipped) => (
+            Folder::read_native(folder, shipped.natives)?,
+            shipped.player.display().to_string(),
+        ),
+        None => (
+            Folder::read(folder)?,
+            format!("kepler play {}", folder.display()),
+        ),
+    };
+    project::serve(options, project, &join)
 }
 
-/// Binds the server's socket and prints how to join `what`: with the `kepler play` of its
-/// `folder`, since only that reads the project's snapshots.
-fn listen(options: &Options, what: &str, folder: &Path) -> Result<Listener, Failure> {
+/// Binds the server's socket and prints how to join `what`: with the program `join`, since only
+/// a player of the project reads its snapshots.
+fn listen(options: &Options, what: &str, join: &str) -> Result<Listener, Failure> {
     let failed = |why: String| Failure(crate::play::FAILED, why);
     let ip: IpAddr = if options.lan {
         Ipv4Addr::UNSPECIFIED.into()
@@ -225,10 +319,7 @@ fn listen(options: &Options, what: &str, folder: &Path) -> Result<Listener, Fail
         }
     }
     println!("the certificate's SHA-256 is {hash}");
-    println!(
-        "join with: kepler play {} --join https://127.0.0.1:{port} --cert-hash {hash}",
-        folder.display()
-    );
+    println!("join with: {join} --join https://127.0.0.1:{port} --cert-hash {hash}");
     Ok(listener)
 }
 
@@ -286,7 +377,7 @@ mod tests {
 
     fn parsed(args: &[&str]) -> Result<Option<Options>, String> {
         let mut parser = Parser::from_args(args.iter().copied());
-        parse(&mut parser).map_err(|Failure(_, why)| why)
+        parse(&mut parser, None).map_err(|Failure(_, why)| why)
     }
 
     #[test]
@@ -360,13 +451,52 @@ mod tests {
         assert!(parsed(&["p", "--port", "x"]).is_err());
     }
 
+    /// The server of a build serves its own project with serve-game's options, and no other.
+    #[test]
+    fn a_built_server_serves_its_own_project() {
+        let shipped = |args: &[&str]| {
+            let mut parser =
+                Parser::from_iter(std::iter::once("server").chain(args.iter().copied()));
+            parse(&mut parser, Some("data".into())).map_err(|Failure(code, why)| (code, why))
+        };
+        let options = shipped(&["--port", "0", "--ticks", "5"]).unwrap().unwrap();
+        assert_eq!(options.folder, PathBuf::from("data"));
+        assert_eq!((options.port, options.ticks), (0, Some(5)));
+        let (code, said) = shipped(&["other"]).unwrap_err();
+        assert_eq!(code, crate::play::USED_WRONG);
+        assert!(said.contains("takes no folder"), "{said}");
+        assert!(shipped(&["--help"]).unwrap().is_none());
+        assert!(SHIPPED_USAGE.contains("--lag <ms>") && USAGE.contains("--lag <ms>"));
+        assert!(beside("x").ends_with("x"));
+    }
+
+    /// The server of a build runs its project with the systems linked into it, a few ticks, and
+    /// says so; it refuses a folder, and a project whose block it lacks.
+    #[test]
+    fn a_built_server_runs_its_project_natively() {
+        // An absolute folder stays as it is beside the program.
+        let project = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/sim/runtime/tests/project"
+        );
+        let served = |natives: Natives, args: &[&str]| {
+            let args = Parser::from_iter(std::iter::once("server").chain(args.iter().copied()));
+            serve_shipped(args, natives, project, "player")
+        };
+        const DRIFT: Natives = &[("drift", kepler_runtime_test_drift::SCRIPT, 1)];
+        assert_eq!(served(DRIFT, &["--port", "0", "--ticks", "2"]), DONE);
+        assert_eq!(served(DRIFT, &["--help"]), DONE);
+        assert_eq!(served(DRIFT, &["other"]), crate::play::USED_WRONG);
+        assert_eq!(served(&[], &["--port", "0"]), crate::play::USED_WRONG);
+    }
+
     #[test]
     fn only_a_project_is_served() {
         let options = Options {
             folder: "/nowhere/at/all".into(),
             ..Options::default()
         };
-        let Err(Failure(code, why)) = serve(&options) else {
+        let Err(Failure(code, why)) = serve(&options, None) else {
             panic!("a folder without a project.toml was served");
         };
         assert_eq!(code, crate::play::USED_WRONG);

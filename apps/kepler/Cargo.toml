@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# A library too: the server that `kepler build` makes links what serves a project.
+[lib]
+doctest = false
+
 [lints]
 workspace = true
 
@@ -32,6 +36,8 @@ kepler-runtime = { path = "../../crates/sim/runtime" }
 # With `wasm`: a project's blocks bring their systems as wasm modules.
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-server = { workspace = true }
+# The systems of blocks as native code, in the server that `kepler build` makes.
+kepler-sdk = { workspace = true }
 kepler-ugas = { workspace = true }
 kepler-wire = { workspace = true }
 lexopt = { workspace = true }
@@ -48,5 +54,7 @@ tungstenite = { workspace = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
+# Native systems for the test that a server of native code gives the sandbox's hashes.
+kepler-runtime-test-drift = { path = "../../crates/sim/runtime/tests/project/blocks/drift/systems/drift" }
 kepler-ui = { workspace = true }
 rcgen = { workspace = true }

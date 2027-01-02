@@ -92,19 +92,25 @@ Each block has a unique `name`, a folder with a `block.toml`, and the systems th
 A block's code runs in one of two ways, with the same state hashes for the same inputs:
 
 - **In the wasm sandbox**, while you edit: `kepler play`, `kepler serve-game` and `kepler-player <project folder>` cook each script crate to wasm, as above. A change to a crate shows at the next run, and a block's code can't reach the machine.
-- **Natively**, to ship: `kepler build <project folder> [--target <target>] [--out <folder>]` makes the package of the project for a platform. It writes a crate that links the engine's player and each block's script crate through `kepler-sdk`, and compiles it for release. The crate only lists the project's blocks, so the engine still holds no game. The package holds the program and the files of the project that the player reads, the same that a web build takes: not the sources of the blocks' code, hidden files or files that the project doesn't name. It runs on a machine without Rust or the project's folder, and cooks nothing. Its program plays its data, or another project folder given on its command line.
+- **Natively**, to ship: `kepler build <project folder> [--target <target>] [--out <folder>]` makes the package of the project for a platform. It writes a crate that links the engine's player and each block's script crate through `kepler-sdk`, and compiles it for release. The crate only lists the project's blocks, so the engine still holds no game. The package holds the program and the files of the project that the player reads, the same that a web build takes: not the sources of the blocks' code, hidden files or files that the project doesn't name. It runs on a machine without Rust or the project's folder, and cooks nothing. Its player plays its data, or another project folder given on its command line. Its server, `<name>-server`, serves its data to players on other machines, as `kepler serve-game` does, with the same options but no project folder, and with the same checks of what players send. Both run the blocks' systems as native code, and give the sandbox's state hashes.
+
+```sh
+kepler build games/playground                  # build/playground/linux/ on Linux
+build/playground/linux/playground-server --lan # prints its address and certificate hash
+build/playground/linux/playground --join https://<address>:4433 --cert-hash <hash>
+```
 
 `--target` picks a row of one table, by default the system that runs `kepler build`. A native target builds only on its own system, as no toolchain is downloaded.
 
 | Target | Package, in `<out>/<target>/` |
 |---|---|
-| `linux` | the program and its data in `project/`, for a tarball |
-| `windows` | the `.exe` and its data in `project/`, for a zip |
-| `macos` | `<name>.app`, with its `Info.plist`, the program in `Contents/MacOS` and the data in `Contents/Resources/project` |
+| `linux` | the player, the server and their data in `project/`, for a tarball |
+| `windows` | the player's and the server's `.exe` and their data in `project/`, for a zip |
+| `macos` | `<name>.app`, with its `Info.plist`, both programs in `Contents/MacOS` and the data in `Contents/Resources/project` |
 | `web` | what the [web page](../index.md) reads, in `<out>` itself; `--web` says the same |
 | `ios`, `android` | not yet: an Xcode project or `.ipa`, and an `.apk` or `.aab` with its Gradle project. They need their own toolchains |
 
-A new platform adds a row to `apps/kepler/src/package.rs`: where its program, its data and its own files go. `--no-compile` writes the crate and the package's data, and leaves cargo to you. `--out` is `build/<project name>` by default, or `build/<project name>-web` for the web. It must be a new or empty folder, or one that holds only an earlier build: `kepler build` lists the files it made in `kepler-build.txt`, with their hashes. A rebuild removes those files, and only while they are as it made them. Any other file, or a listed one that changed, stops the build with its path, and nothing is touched. Cargo's `target/` stays. Not done yet: icons, signing and store packages.
+A new platform adds a row to `apps/kepler/src/package.rs`: where its player, its server, its data and its own files go. `--no-compile` writes the crate and the package's data, and leaves cargo to you. `--out` is `build/<project name>` by default, or `build/<project name>-web` for the web. It must be a new or empty folder, or one that holds only an earlier build: `kepler build` lists the files it made in `kepler-build.txt`, with their hashes. A rebuild removes those files, and only while they are as it made them. Any other file, or a listed one that changed, stops the build with its path, and nothing is touched. Cargo's `target/` stays. Not done yet: icons, signing and store packages.
 
 A native build needs each block's `code` to be its `Cargo.toml`: a wasm file has no Rust to link. Build again after a change to a crate or to the data.
 

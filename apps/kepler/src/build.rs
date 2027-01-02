@@ -152,6 +152,7 @@ fn build(options: Options) -> Result<u8, Failure> {
         Kind::Later(what) => return Err(failed(format!("--target {target}: would be {what}"))),
     };
     let program = package::filled(native.program, &name, &project.name, false);
+    let server = package::filled(native.server, &name, &project.name, false);
     let data = package::filled(native.data, &name, &project.name, false);
     let out = options
         .out
@@ -168,19 +169,16 @@ fn build(options: Options) -> Result<u8, Failure> {
     // The earlier player went too: it was linked for other data.
     let mut made = vec![];
     let shipped = target;
-    let beside = package::data_from_program(&program, &data);
+    let beside = Beside {
+        data: package::data_from_program(&program, &data),
+        server_data: package::data_from_program(&server, &data),
+        player: package::data_from_program(&server, &program),
+    };
     let written = write_crate(&out, &name, &blocks, &beside, &mut made)
         .and_then(|()| write_data(&folder, &out, &format!("{shipped}/{data}"), &mut made))
         .and_then(|()| {
             let files = package::files(native, &name, &project.name);
-            files.iter().try_for_each(|(path, text)| {
-                write_file(
-                    &out,
-                    &format!("{shipped}/{path}"),
-                    text.as_bytes(),
-                    &mut made,
-                )
-            })
+            write_files(&out, shipped, &files, &mut made)
         });
     // Also after a failed step, so that a rebuild removes what this one made.
     list(&out, &made).map_err(failed)?;
@@ -195,8 +193,11 @@ fn build(options: Options) -> Result<u8, Failure> {
             .into()
     });
     let file = format!("{shipped}/{program}");
-    let copied =
-        compile(&cargo, &out, &name).and_then(|built| copy_file(&built, &out, &file, &mut made));
+    let server_name = format!("{name}-server");
+    let copied = compile(&cargo, &out, &[&name, &server_name]).and_then(|built| {
+        copy_file(&built[0], &out, &file, &mut made)?;
+        copy_file(&built[1], &out, &format!("{shipped}/{server}"), &mut made)
+    });
     // Again, since cargo may have changed the lock file, also when it then failed.
     list(&out, &made).map_err(failed)?;
     copied.map_err(failed)?;
@@ -347,7 +348,16 @@ fn crate_name(project: &str) -> String {
     // The player goes beside its data folder, `project`, and a crate's folders keep their names.
     if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
         format!("project-{name}")
-    } else if ["project", "src", "target", "test"].contains(&name) {
+    } else if [
+        "project",
+        "src",
+        "target",
+        "test",
+        "kepler",
+        "kepler-player",
+    ]
+    .contains(&name)
+    {
         format!("{name}-player")
     } else {
         name.to_owned()
@@ -586,7 +596,10 @@ fn manifest(name: &str, engine: &Path, blocks: &[Linked]) -> String {
     let mut text = format!(
         "{MADE} It links the engine's player and the systems of the project's blocks:\n# run `kepler build` again rather than change it.\n\n\
          [package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
-         [dependencies]\nkepler-player = {{ path = {} }}\n",
+         [[bin]]\nname = \"{name}\"\npath = \"src/main.rs\"\n\n\
+         [[bin]]\nname = \"{name}-server\"\npath = \"src/server.rs\"\n\n\
+         [dependencies]\nkepler = {{ path = {} }}\nkepler-player = {{ path = {} }}\n",
+        quoted(&engine.join("apps/kepler")),
         quoted(&engine.join("apps/player"))
     );
     let mut listed: Vec<&str> = vec![];
@@ -608,11 +621,21 @@ fn manifest(name: &str, engine: &Path, blocks: &[Linked]) -> String {
     text
 }
 
-/// The main.rs of the generated crate: it hands each block's systems to the player, by name, with
-/// the folder of the project's data, `data`, relative to the program's folder.
-fn main_rs(blocks: &[Linked], data: &str) -> String {
-    let mut text = String::from(
-        "//! Made by `kepler build`: the player of a project, with its blocks' systems linked in.\n\
+/// Where the programs of a package find what is beside them, from their own folder.
+struct Beside {
+    /// The project's data, from the player.
+    data: String,
+    /// The project's data, from the server.
+    server_data: String,
+    /// The player, from the server.
+    player: String,
+}
+
+/// The source of a program of the generated crate, `what`, which runs `main` with `NATIVES`: each
+/// block's systems, by name.
+fn program_rs(blocks: &[Linked], what: &str, main: &str) -> String {
+    let mut text = format!(
+        "//! Made by `kepler build`: the {what} of a project, with its blocks' systems linked in.\n\
          //! Changed a block's code? Run it again: each number names the code in replays.\n\n\
          const NATIVES: kepler_player::Natives = &[\n",
     );
@@ -625,24 +648,46 @@ fn main_rs(blocks: &[Linked], data: &str) -> String {
     }
     let _ = write!(
         text,
-        "];\n\n/// The project's data, from the program's folder.\nconst DATA: &str = {data:?};\n\n\
-         fn main() -> std::process::ExitCode {{\n    kepler_player::run_native(NATIVES, DATA)\n}}\n",
+        "];\n\nfn main() -> std::process::ExitCode {{\n    {main}\n}}\n"
     );
     text
 }
 
-/// Writes the crate in `out`: see [`manifest`] and [`main_rs`].
+/// The main.rs of the generated crate: it hands each block's systems to the player, with the
+/// folder of the project's data, `data`, relative to the program's folder.
+fn main_rs(blocks: &[Linked], data: &str) -> String {
+    program_rs(
+        blocks,
+        "player",
+        &format!("kepler_player::run_native(NATIVES, {data:?})"),
+    )
+}
+
+/// The server.rs of the generated crate: the server of the project in the folder `data`, which
+/// the program `player` joins, both relative to the server's folder.
+fn server_rs(blocks: &[Linked], data: &str, player: &str) -> String {
+    program_rs(
+        blocks,
+        "server",
+        &format!("kepler::serve_native(NATIVES, {data:?}, {player:?})"),
+    )
+}
+
+/// Writes the crate in `out`: see [`manifest`], [`main_rs`] and [`server_rs`].
 fn write_crate(
     out: &Path,
     name: &str,
     blocks: &[Linked],
-    data: &str,
+    beside: &Beside,
     made: &mut Vec<String>,
 ) -> Result<(), String> {
     let engine = engine()?;
     let manifest = manifest(name, &engine, blocks);
     write_file(out, "Cargo.toml", manifest.as_bytes(), made)?;
-    write_file(out, "src/main.rs", main_rs(blocks, data).as_bytes(), made)?;
+    let main = main_rs(blocks, &beside.data);
+    write_file(out, "src/main.rs", main.as_bytes(), made)?;
+    let server = server_rs(blocks, &beside.server_data, &beside.player);
+    write_file(out, "src/server.rs", server.as_bytes(), made)?;
     // The engine's versions of its dependencies, which its gates checked.
     copy_file(&engine.join("Cargo.lock"), out, "Cargo.lock", made)
 }
@@ -701,6 +746,18 @@ fn copy_file(
     std::fs::set_permissions(&to, permissions).map_err(|e| failed(&to, e))
 }
 
+/// Writes `files`, each a path and its text, to the folder `to` in `out`.
+fn write_files(
+    out: &Path,
+    to: &str,
+    files: &[(String, String)],
+    made: &mut Vec<String>,
+) -> Result<(), String> {
+    (files.iter()).try_for_each(|(path, text)| {
+        write_file(out, &format!("{to}/{path}"), text.as_bytes(), made)
+    })
+}
+
 /// Writes the files of the project in `from` that the player reads to the folder `to` in `out`,
 /// as the web build takes them: not the rest of the folder, such as its sources, hidden files or
 /// build folders.
@@ -711,8 +768,8 @@ fn write_data(from: &Path, out: &Path, to: &str, made: &mut Vec<String>) -> Resu
         .try_for_each(|(name, bytes)| write_file(out, &format!("{to}/{name}"), bytes, made))
 }
 
-/// Compiles the crate in `out` for release: where cargo put the player.
-fn compile(cargo: &Path, out: &Path, name: &str) -> Result<PathBuf, String> {
+/// Compiles the crate in `out` for release: where cargo put each program of `names`.
+fn compile(cargo: &Path, out: &Path, names: &[&str]) -> Result<Vec<PathBuf>, String> {
     let run = Command::new(cargo)
         .args([
             "build",
@@ -727,12 +784,17 @@ fn compile(cargo: &Path, out: &Path, name: &str) -> Result<PathBuf, String> {
     if !run.status.success() {
         return Err(format!("cargo couldn't build {}", out.display()));
     }
-    executable(&String::from_utf8_lossy(&run.stdout), name).ok_or_else(|| {
-        format!(
-            "cargo built {} but named no program `{name}`",
-            out.display()
-        )
-    })
+    let messages = String::from_utf8_lossy(&run.stdout);
+    (names.iter())
+        .map(|name| {
+            executable(&messages, name).ok_or_else(|| {
+                format!(
+                    "cargo built {} but named no program `{name}`",
+                    out.display()
+                )
+            })
+        })
+        .collect()
 }
 
 /// The program `name` in cargo's JSON messages: where it is, whatever target folder and target
@@ -780,6 +842,15 @@ mod tests {
         format!(
             "{target}/{}",
             package::filled(native.program, name, name, false)
+        )
+    }
+
+    /// The server of the package in `out`, of the project `name`, relative to `out`.
+    fn server(name: &str) -> String {
+        let (target, native) = native_here();
+        format!(
+            "{target}/{}",
+            package::filled(native.server, name, name, false)
         )
     }
 
@@ -888,15 +959,30 @@ mod tests {
         );
         assert!(main.contains(&line), "{main}");
         assert!(
-            main.contains("kepler_player::run_native(NATIVES, DATA)")
-                && main.contains("const DATA: &str = \"project\";"),
+            main.contains("kepler_player::run_native(NATIVES, \"project\")"),
             "{main}"
         );
         let manifest = manifest("drift-field", &engine().unwrap(), &blocks);
         let table: toml::Table = toml::from_str(&manifest).unwrap();
         let dependencies = table["dependencies"].as_table().unwrap();
         let keys: Vec<&str> = dependencies.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["kepler-player", "block_kepler_runtime_test_drift"]);
+        assert_eq!(
+            keys,
+            ["kepler", "kepler-player", "block_kepler_runtime_test_drift"]
+        );
+        let bins: Vec<&str> = table["bin"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bin| bin["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(bins, ["drift-field", "drift-field-server"]);
+        let server = server_rs(&blocks, "project", "drift-field");
+        assert!(server.contains(&line), "{server}");
+        assert!(
+            server.contains("kepler::serve_native(NATIVES, \"project\", \"drift-field\")"),
+            "{server}"
+        );
         assert!(table.contains_key("workspace"), "{manifest}");
     }
 
@@ -991,6 +1077,9 @@ mod tests {
         assert_eq!(crate_name("Project"), "project-player");
         assert_eq!(crate_name("src"), "src-player");
         assert_eq!(crate_name("target"), "target-player");
+        // The generated crate depends on the engine's crates of those names.
+        assert_eq!(crate_name("Kepler"), "kepler-player");
+        assert_eq!(crate_name("kepler-player"), "kepler-player-player");
     }
 
     /// Two blocks may share a script crate, and two crates may differ only by `-` and `_`. Each
@@ -1018,6 +1107,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "kepler",
                 "kepler-player",
                 "block_moves",
                 "block_more_moves",
@@ -1027,7 +1117,7 @@ mod tests {
                 "block_block_moves",
             ]
         );
-        for (key, dependency) in dependencies.iter().skip(1) {
+        for (key, dependency) in dependencies.iter().skip(2) {
             let package = dependency["package"].as_str().unwrap();
             assert_ne!(key, package, "{manifest}");
         }
@@ -1114,15 +1204,19 @@ mod tests {
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
-    /// A fake cargo in `scratch` that says it built the program `name` from `built`.
+    /// A fake cargo in `scratch` that says it built the player `name` from `built`, and its
+    /// server `<name>-server` from the same file.
     #[cfg(unix)]
     fn cargo_for(scratch: &Path, name: &str, built: &Path) -> PathBuf {
-        fake_cargo(
-            scratch,
-            &format!(
+        let said = |name: &str| {
+            format!(
                 r#"echo '{{"reason":"compiler-artifact","target":{{"name":"{name}"}},"executable":"{}"}}'"#,
                 built.display()
-            ),
+            )
+        };
+        fake_cargo(
+            scratch,
+            &format!("{}\n{}", said(name), said(&format!("{name}-server"))),
         )
     }
 
@@ -1154,14 +1248,19 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let built = scratch.join("elsewhere/game");
         assert_eq!(
-            compile(&cargo_for(&scratch, "game", &built), &out, "game").unwrap(),
-            built
+            compile(
+                &cargo_for(&scratch, "game", &built),
+                &out,
+                &["game", "game-server"]
+            )
+            .unwrap(),
+            [built.clone(), built]
         );
-        let said = compile(&fake_cargo(&scratch, "true"), &out, "game").unwrap_err();
+        let said = compile(&fake_cargo(&scratch, "true"), &out, &["game"]).unwrap_err();
         assert!(said.contains("named no program `game`"), "{said}");
-        let said = compile(&fake_cargo(&scratch, "exit 101"), &out, "game").unwrap_err();
+        let said = compile(&fake_cargo(&scratch, "exit 101"), &out, &["game"]).unwrap_err();
         assert!(said.starts_with("cargo couldn't build"), "{said}");
-        let said = compile(&scratch.join("no-cargo"), &out, "game").unwrap_err();
+        let said = compile(&scratch.join("no-cargo"), &out, &["game"]).unwrap_err();
         assert!(said.starts_with("can't run cargo"), "{said}");
         std::fs::remove_dir_all(&scratch).unwrap();
     }
@@ -1184,6 +1283,12 @@ mod tests {
         assert_eq!(compiled(&project, &out, cargo).ok(), Some(DONE));
         let player = out.join(program(&name));
         assert_eq!(std::fs::read_to_string(&player).unwrap(), "the player");
+        let served = out.join(server(&name));
+        assert_eq!(std::fs::read_to_string(&served).unwrap(), "the player");
+        assert_eq!(
+            served.metadata().unwrap().permissions().mode() & 0o111,
+            0o111
+        );
         assert_eq!(
             player.metadata().unwrap().permissions().mode() & 0o111,
             0o111
@@ -1192,6 +1297,8 @@ mod tests {
         let shipped = data(Path::new(""), &name).join("project.toml");
         for file in [
             &program(&name),
+            &server(&name),
+            "src/server.rs",
             "Cargo.toml",
             "Cargo.lock",
             "src/main.rs",
@@ -1662,13 +1769,40 @@ mod tests {
             assert_eq!(made, text, "{path}");
         }
         let main = std::fs::read_to_string(out.join("src/main.rs")).unwrap();
-        let data = package::data_from_program(native.program, native.data);
-        let data = package::filled(&data, NAME, NAME, false);
+        let from = |program: &str, to: &str| {
+            let path = package::data_from_program(program, to);
+            package::filled(&path, NAME, NAME, false)
+        };
+        let data = from(native.program, native.data);
         assert!(
-            main.contains(&format!("const DATA: &str = {data:?};")),
+            main.contains(&format!("run_native(NATIVES, {data:?})")),
             "{main}"
         );
+        let server = std::fs::read_to_string(out.join("src/server.rs")).unwrap();
+        let data = from(native.server, native.data);
+        let player = from(native.server, native.program);
+        assert!(
+            server.contains(&format!("serve_native(NATIVES, {data:?}, {player:?})")),
+            "{server}"
+        );
         std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// The files of a macOS bundle are written on any system, where the row says.
+    #[test]
+    fn a_bundles_files_go_in_the_bundle() {
+        let Kind::Native(macos) = &package::format("macos").unwrap().kind else {
+            panic!("macos isn't native");
+        };
+        let out = std::env::temp_dir().join(format!("kepler-build-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut made = vec![];
+        let files = package::files(macos, "my_game", "My Game");
+        write_files(&out, "macos", &files, &mut made).unwrap();
+        assert_eq!(made, ["macos/my_game.app/Contents/Info.plist"]);
+        let text = std::fs::read_to_string(out.join(&made[0])).unwrap();
+        assert!(text.contains("kepler.game.my-game"), "{text}");
+        std::fs::remove_dir_all(&out).unwrap();
     }
 
     #[test]
