@@ -94,7 +94,7 @@ pub use access::{Access, Remote, There};
 pub use client::{Answer, Client, Trouble};
 pub use disk::{Disk, Folder, Kind};
 use files::{New, OUTSIDE};
-pub use game::{Game, Instances, Load, World, serve_playtests, unmet};
+pub use game::{Clock, Game, Instances, Load, World, serve_playtests, unmet};
 pub use machine::CONFIG;
 pub use past::{Past, WorkspaceChange, WorkspaceStep};
 use paths::Paths;

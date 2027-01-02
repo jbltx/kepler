@@ -28,7 +28,7 @@ use crate::{
     Hub, Playtests, data,
     edits::documents as names_of,
     files::New,
-    game::{Order, Played, Seen, ticks},
+    game::{Clock, Order, Played, Seen},
     refuse,
     refused::About,
 };
@@ -140,10 +140,11 @@ fn is_scene(name: &str) -> bool {
 }
 
 pub(crate) fn check_script(script: &Script) -> Result<ContentHash, Refusal> {
-    let mut total = 0u64;
+    let mut clock = Clock::default();
+    let mut total = 0;
     for (i, step) in script.steps().iter().enumerate() {
         match step {
-            Step::Advance(advance) => total = total.saturating_add(ticks(advance.advance)),
+            Step::Advance(advance) => total = clock.advance(advance.advance).unwrap_or(u64::MAX),
             Step::Set(_) | Step::Observe(_) | Step::Expect(_) => {}
             Step::Save(_) | Step::Load(_) | Step::Destroy(_) | Step::Unload(_) => {
                 return refuse(

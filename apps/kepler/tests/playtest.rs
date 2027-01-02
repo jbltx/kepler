@@ -327,6 +327,24 @@ fn a_hub_playtest_ends_as_kepler_play_does() {
     assert_eq!(report["ticks"], 90);
 }
 
+/// Lengths that aren't whole ticks add up the same way on both sides: to 1.2, 2.4, 2.9 and
+/// 62.1 ticks.
+#[test]
+fn lengths_between_two_ticks_add_up_alike() {
+    let (project, _hub) = project();
+    let steps = json!([
+        { "set": { "Push": 1 } },
+        { "advance": 0.02 },
+        { "set": { "Push": 0.5 } },
+        { "advance": 0.02 },
+        { "advance": 0.00833 },
+        { "advance": 0.98667 },
+    ]);
+    let (played, hub, report) = both_hashes(&project, &steps);
+    assert_eq!(played, hub, "{report}");
+    assert_eq!(report["ticks"], 62);
+}
+
 /// A `set` with no actions seats nobody and holds nothing, on the hub as with `kepler play`: player
 /// 1 would sit as a watcher, which the state holds.
 #[test]

@@ -213,14 +213,30 @@ impl<'a, L: Load> Worlds<'a, L> {
     }
 }
 
-/// How many ticks an `advance` runs.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "`Seconds` is never negative and has at most 2^53 ticks"
-)]
-pub(crate) fn ticks(seconds: kepler_protocol::Seconds) -> u64 {
-    (seconds.get() * 60.0).round() as u64
+/// How far the `advance` steps of a script have come. Each step adds its exact length, and the run
+/// has the ticks nearest to the sum: two steps of 0.01 s are one tick, not two. Everything that plays
+/// a script counts with this, so that it ends with the same state everywhere.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clock(u64);
+
+impl Clock {
+    /// In a second. A tick and a hundredth of a second are both a whole number of them.
+    const SECOND: f64 = 6e9;
+    const TICK: u64 = 100_000_000;
+
+    /// The ticks since the start after this step. Half a tick counts as one. `None` once the clock
+    /// is at its end.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "`Seconds` is never negative, and too many end the clock below"
+    )]
+    pub fn advance(&mut self, length: kepler_protocol::Seconds) -> Option<u64> {
+        let length = (length.get() * Self::SECOND).round() as u64;
+        self.0 = self.0.saturating_add(length);
+        let end = self.0.checked_add(2 * Self::TICK)?;
+        Some((end - 2 * Self::TICK + Self::TICK / 2) / Self::TICK)
+    }
 }
 
 fn play(mut game: impl Game, order: &Order) -> Result<Seen, String> {
@@ -233,6 +249,7 @@ fn play(mut game: impl Game, order: &Order) -> Result<Seen, String> {
         replay: None,
     };
     let mut misses = Vec::new();
+    let mut clock = Clock::default();
     let mut room = data::MAX_BYTES;
     for (i, step) in (0..).zip(order.script.steps()) {
         let at = |why: String| format!("steps[{i}]: {why}");
@@ -243,7 +260,9 @@ fn play(mut game: impl Game, order: &Order) -> Result<Seen, String> {
                 }
             }
             Step::Advance(advance) => {
-                for _ in 0..ticks(advance.advance) {
+                let end = clock.advance(advance.advance);
+                let end = end.ok_or_else(|| at("the run would outlast the clock".into()))?;
+                while report.ticks < end {
                     let tick = report.ticks;
                     game.tick()
                         .map_err(|why| at(format!("the game stopped after tick {tick}: {why}")))?;
@@ -350,6 +369,19 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    /// The steps add up before they round, half a tick counts as one, and the end is an error.
+    #[test]
+    fn the_steps_of_a_script_add_up_to_ticks() {
+        let length = |s: f64| kepler_protocol::Seconds::new(s).unwrap();
+        let mut clock = Clock::default();
+        let ends = [0.01, 0.01, 0.005, 0.0, 1.0].map(|s| clock.advance(length(s)));
+        assert_eq!(ends, [1, 1, 2, 2, 62].map(Some));
+        let mut clock = Clock::default();
+        assert_eq!(clock.advance(length(1e9)), Some(60_000_000_000));
+        assert_eq!(clock.advance(length(1e14)), None);
+        assert_eq!(clock.advance(length(0.0)), None);
+    }
 
     /// Counts up to a number that its document has, once per tick.
     struct Counter {

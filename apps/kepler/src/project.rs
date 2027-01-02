@@ -15,7 +15,7 @@ use kepler_protocol::{InputValue, playtest};
 use kepler_replay::{Game, Header, Recorder, why::Explain};
 use kepler_runtime::{Actions, Input, MAX_PLAYERS, Runtime, Seat, Seats, Taker};
 use kepler_script::{Engine, Script};
-use kepler_ugas::{AttributeId, TagId, Time};
+use kepler_ugas::{AttributeId, TagId};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::games::Start;
@@ -537,9 +537,8 @@ impl<'a> Pressed<'a> {
         recorder: &mut Recorder<Run>,
         steps: &[playtest::Step],
     ) -> Result<Vec<Line>, Failure> {
-        let half = Time::from_seconds(0.5 / 60.0).expect("a time");
         let mut held: BTreeMap<u32, BTreeMap<String, f64>> = BTreeMap::new();
-        let mut seconds = Time::default();
+        let mut clock = kepler_hub::Clock::default();
         let first = recorder.tick();
         let mut lines = vec![];
         for (number, step) in (1..).zip(steps) {
@@ -574,16 +573,10 @@ impl<'a> Pressed<'a> {
                     self.seat(recorder, set.player, number)?;
                 }
                 playtest::Step::Advance(step) => {
-                    let length = Time::from_seconds(step.advance.get());
-                    let length = length.ok_or_else(|| fail("a time that can't be".into()))?;
-                    seconds = seconds.after(length);
-                    // A tick and a half later must still be on the clock, or no tick would reach
-                    // the end.
-                    if seconds.after(Time::from_ticks(1)).after(half) == Time::from_ticks(u64::MAX)
-                    {
-                        return Err(fail("the run would outlast the clock".into()));
-                    }
-                    let end = first + ticks_at(seconds, recorder.tick() - first, half);
+                    let ticks = clock.advance(step.advance);
+                    let ticks = ticks.and_then(|ticks| first.checked_add(ticks));
+                    let end =
+                        ticks.ok_or_else(|| fail("the run would outlast the clock".into()))?;
                     while recorder.tick() < end {
                         for (player, values) in &held {
                             let input = Actions {
@@ -629,17 +622,6 @@ impl<'a> Pressed<'a> {
         }
         Ok(lines)
     }
-}
-
-/// The ticks since the start after this time: the nearest, and the later one of two. `Time` is
-/// exact, so half a tick rounds the same way on every machine. The count goes on from `from`, the
-/// ticks of an earlier time, and the time must be a tick and a half short of the clock's end.
-fn ticks_at(time: Time, from: u64, half: Time) -> u64 {
-    let mut tick = from;
-    while time >= Time::from_ticks(tick).after(half) {
-        tick += 1;
-    }
-    tick
 }
 
 #[cfg(test)]
