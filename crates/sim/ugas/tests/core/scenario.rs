@@ -526,6 +526,8 @@ fn task(json: TaskObject) -> Result<Task, String> {
             effect,
             max_range: params.max_range,
             affiliation: params.affiliation.as_deref().map(affiliation).transpose()?,
+            require: vec![],
+            exclude: vec![],
         },
         (other, ..) => return Err(format!("not supported: the task {other}")),
     })

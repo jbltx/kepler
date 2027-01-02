@@ -175,6 +175,8 @@ fn content() -> Content {
         effect: EffectId::of(effect),
         max_range: Some(9.0),
         affiliation: Some(Affiliation::Hostile),
+        require: vec![],
+        exclude: vec![],
     };
     let controller = |team: &str| ControllerDef {
         name: team.into(),

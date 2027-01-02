@@ -917,6 +917,8 @@ tasks:
                 effect,
                 max_range: None,
                 affiliation: None,
+                require: vec![],
+                exclude: vec![],
             },
         ],
         ..AbilityDef::default()
@@ -933,7 +935,7 @@ fn a_target_is_filtered_by_its_tags() {
     );
     let definitions = example_with("x.yaml", &text).game.unwrap().definitions;
     let ability = definitions.abilities.iter().find(|a| a.name == "GA_X");
-    let expected = Task::ApplyEffectToTagged {
+    let expected = Task::ApplyEffectToTarget {
         effect: EffectId::of("GE_X"),
         max_range: Some(4.0),
         affiliation: Some(Affiliation::Hostile),

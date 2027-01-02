@@ -146,6 +146,8 @@ fn world() -> (World, Vec<Entity>) {
             effect: EffectId::of("Warmth"),
             max_range: None,
             affiliation: None,
+            require: vec![],
+            exclude: vec![],
         }],
         ..AbilityDef::default()
     };

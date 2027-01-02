@@ -413,6 +413,8 @@ impl Names {
                         effect: EffectId::of(hit),
                         max_range: None,
                         affiliation: None,
+                        require: vec![],
+                        exclude: vec![],
                     })
                     .into_iter()
                     .chain(fails.then(|| Task::ApplyEffectToOwner(EffectId::of(FAIL))))

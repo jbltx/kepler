@@ -473,20 +473,14 @@ pub enum Task {
     /// Removes all instances, active and waiting. It also runs if the ability is cancelled before it.
     RemoveEffectFromOwner(EffectId),
     /// Applies the effect to the target of the activation. If that names none, to the nearest one.
-    /// If nobody fits, it does nothing.
+    /// If nobody fits, it does nothing. Whom the tags drop is no candidate (UGAS §10.8): the nearest
+    /// of the others is hit, and a target that the activation names and the tags drop is hit by
+    /// nothing.
     ApplyEffectToTarget {
         effect: EffectId,
         /// `None` takes the one of the ability.
         max_range: Option<f64>,
         /// `None` takes the target of the ability.
-        affiliation: Option<Affiliation>,
-    },
-    /// [`ApplyEffectToTarget`](Self::ApplyEffectToTarget) that also looks at the tags of a target
-    /// (UGAS §10.8). Whom the tags drop is no candidate: the nearest of the others is hit, and a
-    /// target that the activation names and the tags drop is hit by nothing.
-    ApplyEffectToTagged {
-        effect: EffectId,
-        max_range: Option<f64>,
         affiliation: Option<Affiliation>,
         /// The target has all of these tags, or one below each.
         require: Vec<TagId>,
@@ -612,16 +606,12 @@ impl AbilityDef {
                 Task::WaitDelay(seconds) if !(seconds.is_finite() && *seconds >= 0.0) => {
                     return Err("a wait is finite and not negative");
                 }
-                Task::ApplyEffectToTarget { max_range, .. }
-                | Task::ApplyEffectToTagged { max_range, .. }
-                    if !is_range(*max_range) =>
-                {
+                Task::ApplyEffectToTarget { max_range, .. } if !is_range(*max_range) => {
                     return Err("a range is finite and not negative");
                 }
                 Task::ApplyEffectToOwner(effect)
                 | Task::RemoveEffectFromOwner(effect)
                 | Task::ApplyEffectToTarget { effect, .. }
-                | Task::ApplyEffectToTagged { effect, .. }
                     if !effects.contains_key(effect) =>
                 {
                     return Err("the effect of a task doesn't exist");

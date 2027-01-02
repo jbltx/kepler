@@ -268,6 +268,8 @@ impl Scene {
                         max_range: None,
                         // The cast names the target, also if that is the owner.
                         affiliation: Some(content::Affiliation::Any),
+                        require: vec![],
+                        exclude: vec![],
                     },
                 })
                 .collect(),

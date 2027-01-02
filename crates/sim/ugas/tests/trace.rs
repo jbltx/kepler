@@ -142,6 +142,8 @@ fn definitions() -> Definitions {
                     effect: EffectId::of("Hit"),
                     max_range: None,
                     affiliation: None,
+                    require: vec![],
+                    exclude: vec![],
                 },
             ],
             ..AbilityDef::default()

@@ -693,12 +693,9 @@ fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
         .iter()
         .position(|t| matches!(t, Task::WaitDelay(_)));
     let after = &ability.tasks[waits.unwrap_or(ability.tasks.len())..];
-    !after.iter().any(|t| {
-        matches!(
-            t,
-            Task::ApplyEffectToTarget { .. } | Task::ApplyEffectToTagged { .. }
-        )
-    })
+    !after
+        .iter()
+        .any(|t| matches!(t, Task::ApplyEffectToTarget { .. }))
 }
 
 /// Whether an activation of the ability may run a calculation that isn't predictable later, in a
@@ -721,9 +718,9 @@ fn defers_unpredictable(content: &Content, grant: crate::AbilityId) -> bool {
         .position(|t| matches!(t, Task::WaitDelay(_)));
     let after = &ability.tasks[waits.unwrap_or(ability.tasks.len())..];
     let tasks = after.iter().filter_map(|task| match task {
-        Task::ApplyEffectToOwner(effect)
-        | Task::ApplyEffectToTarget { effect, .. }
-        | Task::ApplyEffectToTagged { effect, .. } => Some((*effect, true)),
+        Task::ApplyEffectToOwner(effect) | Task::ApplyEffectToTarget { effect, .. } => {
+            Some((*effect, true))
+        }
         Task::WaitDelay(_) | Task::RemoveEffectFromOwner(_) | Task::Presentation(_) => None,
     });
     let paid = [ability.cost, ability.cooldown].into_iter().flatten();

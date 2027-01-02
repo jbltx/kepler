@@ -352,23 +352,6 @@ impl Runtime<'_> {
                     effect,
                     max_range,
                     affiliation,
-                } => {
-                    let affiliation = affiliation.or(ability.target).unwrap_or_default();
-                    let range = limit(max_range.or(ability.max_range));
-                    let filter = Filter {
-                        affiliation,
-                        require: &[],
-                        exclude: &[],
-                    };
-                    if let Some(target) = self.select(owner, activation.target, filter, range) {
-                        self.apply_for(owner, &activation, target, *effect);
-                        changed.push(target);
-                    }
-                }
-                Task::ApplyEffectToTagged {
-                    effect,
-                    max_range,
-                    affiliation,
                     require,
                     exclude,
                 } => {
@@ -705,6 +688,8 @@ mod tests {
                     effect: EffectId::of("Hit"),
                     max_range: None,
                     affiliation: None,
+                    require: vec![],
+                    exclude: vec![],
                 }],
                 ..AbilityDef::default()
             }],

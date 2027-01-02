@@ -104,6 +104,8 @@ fn to_target(effect: &str) -> Task {
         effect: EffectId::of(effect),
         max_range: None,
         affiliation: None,
+        require: vec![],
+        exclude: vec![],
     }
 }
 
@@ -242,6 +244,8 @@ fn content() -> Arc<Content> {
                 effect: EffectId::of("Regen"),
                 max_range: None,
                 affiliation: None,
+                require: vec![],
+                exclude: vec![],
             }],
         ),
         ability("Pray", "Tribute", None, vec![]),
@@ -268,6 +272,8 @@ fn content() -> Arc<Content> {
                     effect: EffectId::of("Drain"),
                     max_range: None,
                     affiliation: None,
+                    require: vec![],
+                    exclude: vec![],
                 },
             ],
         ),
@@ -373,7 +379,7 @@ fn content() -> Arc<Content> {
             None,
             vec![
                 wait(0.2),
-                Task::ApplyEffectToTagged {
+                Task::ApplyEffectToTarget {
                     effect: EffectId::of("Drain"),
                     max_range: None,
                     affiliation: None,

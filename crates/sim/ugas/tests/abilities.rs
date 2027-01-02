@@ -53,6 +53,8 @@ fn to_target(effect: &str) -> Task {
         effect: EffectId::of(effect),
         max_range: None,
         affiliation: None,
+        require: vec![],
+        exclude: vec![],
     }
 }
 
@@ -85,6 +87,8 @@ fn spark() -> AbilityDef {
                 effect: EffectId::of("SimpleDamageEffect"),
                 max_range: Some(20.0),
                 affiliation: Some(Affiliation::Hostile),
+                require: vec![],
+                exclude: vec![],
             },
         ],
         ..AbilityDef::default()
@@ -903,7 +907,7 @@ fn the_tags_of_a_target_say_who_is_hit() {
         let ids = |tags: &[&str]| tags.iter().map(|tag| TagId::of(tag)).collect();
         let poke = AbilityDef {
             name: "Poke".into(),
-            tasks: vec![Task::ApplyEffectToTagged {
+            tasks: vec![Task::ApplyEffectToTarget {
                 effect: EffectId::of("SimpleDamageEffect"),
                 max_range: None,
                 affiliation: Some(Affiliation::Hostile),
@@ -1104,8 +1108,10 @@ fn an_ability_that_cannot_work_is_not_granted() {
         effect: EffectId::of("SimpleDamageEffect"),
         max_range: Some(f64::INFINITY),
         affiliation: None,
+        require: vec![],
+        exclude: vec![],
     };
-    let tagged = |effect, max_range| Task::ApplyEffectToTagged {
+    let tagged = |effect, max_range| Task::ApplyEffectToTarget {
         effect: EffectId::of(effect),
         max_range,
         affiliation: None,

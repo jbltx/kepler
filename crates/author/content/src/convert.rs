@@ -344,22 +344,12 @@ impl Converter {
                 let affiliation = affiliation(&mut params, "affiliation");
                 let require = tag_ids(&mut params, "requireTags");
                 let exclude = tag_ids(&mut params, "excludeTags");
-                effect.map(|effect| {
-                    if require.is_empty() && exclude.is_empty() {
-                        Task::ApplyEffectToTarget {
-                            effect,
-                            max_range,
-                            affiliation,
-                        }
-                    } else {
-                        Task::ApplyEffectToTagged {
-                            effect,
-                            max_range,
-                            affiliation,
-                            require,
-                            exclude,
-                        }
-                    }
+                effect.map(|effect| Task::ApplyEffectToTarget {
+                    effect,
+                    max_range,
+                    affiliation,
+                    require,
+                    exclude,
                 })
             }
         };

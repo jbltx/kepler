@@ -316,6 +316,8 @@ impl Dice {
                 effect,
                 max_range: None,
                 affiliation: Some(Affiliation::Any),
+                require: vec![],
+                exclude: vec![],
             };
             AbilityDef {
                 name: name.into(),
@@ -905,6 +907,8 @@ fn yard(effects: Vec<EffectDef>) -> Arc<Content> {
                 effect: EffectId::of(&effects[0].name),
                 max_range: None,
                 affiliation: Some(Affiliation::Any),
+                require: vec![],
+                exclude: vec![],
             },
         ],
         ..AbilityDef::default()
