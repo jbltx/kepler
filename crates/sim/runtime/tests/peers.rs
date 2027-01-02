@@ -217,3 +217,16 @@ fn a_restored_runtime_refuses_what_the_snapshot_s_roles_refuse() {
         restored.world().hash().unwrap()
     );
 }
+
+/// Who writes a run down asks the runtime what it takes, by the rule that the pads go by.
+#[test]
+fn the_runtime_says_which_pads_it_takes() {
+    let pad = |name: &str, value: f64| Pad::from([(name.to_owned(), value)]);
+    let runtime = start(&project(), [Some("pilot"), None]);
+    assert!(runtime.takes(0, &pad("Push", 1.0)));
+    assert!(!runtime.takes(0, &pad("Pull", 1.0)), "the helper's");
+    assert!(!runtime.takes(0, &pad("Jump", 1.0)), "no action of it");
+    assert!(!runtime.takes(0, &pad("Push", f64::NAN)));
+    assert!(!runtime.takes(1, &pad("Push", 1.0)), "without a seat");
+    assert!(!runtime.takes(7, &pad("Push", 1.0)), "nobody");
+}

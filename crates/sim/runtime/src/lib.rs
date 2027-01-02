@@ -746,6 +746,13 @@ impl Runtime {
         roles::may_send(role.and_then(|role| self.allowed.get(role)), actions)
     }
 
+    /// Whether the runtime takes this pad of `player` at the tick that runs next, as
+    /// [`Pads::pads`] decides it: for whoever writes down what a run took, such as for its replay.
+    #[must_use]
+    pub fn takes(&self, player: usize, pad: &Pad) -> bool {
+        self.check(pad).is_ok() && self.may_send(player, pad)
+    }
+
     /// The values of the session's parts that systems declare.
     fn session_values(&self) -> Vec<(&'static str, Vec<f64>)> {
         [OUTCOME, RESETS]
@@ -968,7 +975,7 @@ impl Pads for Runtime {
             .take(MAX_PLAYERS as usize)
             .enumerate()
             .map(|(player, pad)| {
-                if self.check(pad).is_ok() && self.may_send(player, pad) {
+                if self.takes(player, pad) {
                     pad.clone()
                 } else {
                     Pad::new()
