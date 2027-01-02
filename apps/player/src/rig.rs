@@ -48,7 +48,6 @@ impl Rig {
     }
 
     /// The name of its camera, as the project writes it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests ask yet"))]
     pub fn name(&self) -> &str {
         &self.camera.name
     }

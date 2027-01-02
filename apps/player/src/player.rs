@@ -690,6 +690,15 @@ impl<S: Show> Player<S> {
         self.server.as_ref()?.seat()
     }
 
+    /// Whether the person only watches the run of a server or a host: it gave them no seat.
+    pub fn watches(&self) -> bool {
+        match (&self.live, &self.server) {
+            (Some(live), _) => live.seat.is_none(),
+            (None, Some(server)) => server.watches(),
+            (None, None) => false,
+        }
+    }
+
     /// Whether a server owns the run, so that it has [`restored`](Self::restored) hashes.
     pub fn has_server(&self) -> bool {
         self.server.is_some()

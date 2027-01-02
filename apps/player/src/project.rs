@@ -16,7 +16,7 @@ use kepler_content::{Files, Placement};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
-use kepler_project::{Motion, Project, Role, Shape};
+use kepler_project::{Camera, Motion, OWN, Project, Role, Shape};
 use kepler_render::{Material, Thing};
 use kepler_replay::{Game, Recorder};
 use kepler_runtime::{Actions, Input, OUTCOME, Runtime, Seat, Session};
@@ -373,27 +373,38 @@ impl ProjectShow {
         &self.project
     }
 
-    /// The instance that the camera follows: the one that the project's first camera follows,
-    /// or else the first body that the seat's role controls, in the project's order, as `Player`
-    /// picks the first seen focus. Without such a body, the first instance that the role controls.
-    /// Without a seat from a server, the first role's. A role that the project lacks follows
-    /// nothing.
-    fn focus(&self) -> Option<&str> {
-        if let Some(follow) = self
-            .project
-            .cameras
-            .first()
-            .and_then(|c| c.follow.as_deref())
-        {
-            return Some(follow);
+    /// The camera of the seat: the one that its role names, else the project's first. The first
+    /// while the person watches.
+    fn camera(&self) -> Option<&Camera> {
+        let cameras = &self.project.cameras;
+        let role = self.viewer.and_then(|_| self.seat_role());
+        let named = role.and_then(|role| role.camera.as_deref());
+        let named = named.and_then(|name| cameras.iter().find(|c| c.name == name));
+        named.or(cameras.first())
+    }
+
+    /// The entity that the camera follows: the seat's own for a camera that follows it, else the
+    /// instance that the camera names. Else the first body that the seat's role controls, in the
+    /// project's order, as `Player` picks the first seen focus. Without such a body, the first
+    /// instance that the role controls. Without a seat from a server, the first role's. A role
+    /// that the project lacks follows nothing.
+    fn focus(&self, runtime: &Runtime) -> Option<Entity> {
+        match self.camera().and_then(|c| c.follow.as_deref()) {
+            // Who watches has no entity of a seat: the first role's body then, as without `follow`.
+            Some(OWN) => {
+                if let Some((entity, _)) = self.own(runtime) {
+                    return Some(entity);
+                }
+            }
+            Some(follow) => return runtime.entity(follow),
+            None => {}
         }
         let controls = &self.seat_role()?.controls;
-        self.project
-            .bodies
-            .iter()
+        let instance = (self.project.bodies.iter())
             .map(|body| body.placement.as_str())
             .find(|placement| controls.iter().any(|c| c == placement))
-            .or_else(|| controls.first().map(String::as_str))
+            .or_else(|| controls.first().map(String::as_str))?;
+        runtime.entity(instance)
     }
 
     /// The role of the seat, or the first role without one from a server. `None` for a role that
@@ -406,20 +417,32 @@ impl ProjectShow {
         }
     }
 
-    /// The person's own entity, with its placement: the first placement that the seat's role
-    /// controls, in the order of the scenes. `None` while they watch, or if the role controls
-    /// nothing.
+    /// The person's own entity, with its placement: the one of their seat, as the runtime says.
+    /// Where it can't, the first placement that the seat's role controls, in the order of the
+    /// scenes. `None` while they watch, or if the role controls nothing.
     fn own(&self, runtime: &Runtime) -> Option<(Entity, &Placement)> {
-        self.viewer?;
+        let player = self.viewer?;
         let controls = &self.seat_role()?.controls;
+        let mut placements = (self.project.game.scenes.iter())
+            .flat_map(|scene| &scene.placements)
+            .zip(runtime.placements());
+        let found = match runtime.seat_entity(player) {
+            Some(seated) => placements.find(|(_, entity)| **entity == seated),
+            None => placements.find(|(p, _)| {
+                let mut names = controls.iter();
+                names.any(|name| p.instance.as_ref() == Some(name) || p.controller == *name)
+            }),
+        };
+        found.map(|(p, &entity)| (entity, p))
+    }
+
+    /// The placement of an entity.
+    fn placement(&self, runtime: &Runtime, entity: Entity) -> Option<&Placement> {
         (self.project.game.scenes.iter())
             .flat_map(|scene| &scene.placements)
             .zip(runtime.placements())
-            .find(|(p, _)| {
-                let mut names = controls.iter();
-                names.any(|name| p.instance.as_ref() == Some(name) || p.controller == *name)
-            })
-            .map(|(p, &entity)| (entity, p))
+            .find(|(_, e)| **e == entity)
+            .map(|(p, _)| p)
     }
 
     /// What every screen may show now: the resources and the session.
@@ -440,16 +463,10 @@ impl ProjectShow {
         values
     }
 
-    /// Where the placement `instance` is when it has no body: at its anchor, turned as it was
+    /// Where the placement of `entity` is when it has no body: at its anchor, turned as it was
     /// placed. `None` for a placement without a position, which is nowhere.
-    fn placed(&self, runtime: &Runtime, entity: Entity, instance: &str) -> Option<Transform> {
-        let placement = self
-            .project
-            .game
-            .scenes
-            .iter()
-            .flat_map(|scene| &scene.placements)
-            .find(|p| p.instance.as_deref() == Some(instance))?;
+    fn placed(&self, runtime: &Runtime, entity: Entity) -> Option<Transform> {
+        let placement = self.placement(runtime, entity)?;
         place(runtime, entity, placement.position, placement.rotation)
     }
 }
@@ -718,9 +735,7 @@ impl Show for ProjectShow {
         let runtime = runtime.runtime();
         self.listen(runtime);
         let physics = runtime.world().part::<Physics>(Physics::NAME);
-        let focus = self
-            .focus()
-            .and_then(|instance| Some((runtime.entity(instance)?, instance.to_owned())));
+        let focus = self.focus(runtime);
         let mut seen = vec![];
         // By each body that `seen` draws: its placement, and where it goes.
         let mut moving = vec![];
@@ -731,7 +746,7 @@ impl Show for ProjectShow {
             let Some(at) = physics.transform(entity) else {
                 continue;
             };
-            let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
+            let is_focus = focus == Some(entity);
             let color = match (is_focus, body.motion) {
                 (true, _) => FOCUS,
                 (false, Motion::Static) => STILL,
@@ -775,7 +790,7 @@ impl Show for ProjectShow {
                 continue;
             };
             let at = Transform { rotation, ..at };
-            let is_focus = focus.as_ref().is_some_and(|(focus, _)| *focus == entity);
+            let is_focus = focus == Some(entity);
             let thing = Thing {
                 shape: kepler_render::Shape::Sphere { radius: MARK },
                 at,
@@ -791,9 +806,9 @@ impl Show for ProjectShow {
         }
         // What the camera follows may have no body: a mark shows where it is, and the camera
         // follows the mark.
-        if let Some((entity, instance)) = &focus
+        if let Some(entity) = focus
             && !seen.iter().any(|one| one.is_focus)
-            && let Some(at) = self.placed(runtime, *entity, instance)
+            && let Some(at) = self.placed(runtime, entity)
         {
             let thing = Thing {
                 shape: kepler_render::Shape::Sphere { radius: MARK },
@@ -803,7 +818,7 @@ impl Show for ProjectShow {
                 material: Material::PLAIN,
                 glow: 0.0,
             };
-            let mut one = Seen::thing(*entity, 0, thing);
+            let mut one = Seen::thing(entity, 0, thing);
             one.is_focus = true;
             seen.push(one);
         }
@@ -848,10 +863,9 @@ impl Show for ProjectShow {
                 Some((entity, physics.transform(entity)?.position))
             })
             .collect();
-        if let Some(instance) = self.focus()
-            && let Some(entity) = runtime.entity(instance)
+        if let Some(entity) = self.focus(runtime)
             && !places.contains_key(&entity)
-            && let Some(at) = self.placed(runtime, entity, instance)
+            && let Some(at) = self.placed(runtime, entity)
         {
             places.insert(entity, at.position);
         }

@@ -1,6 +1,6 @@
 //! What a screen may show of an entity: its instance name, its attributes, its tags and its
-//! abilities, as `own/<name>`. For a screen over the frame, that entity is the one that the role of
-//! the person's seat controls; for a screen over an entity, that one. The names come from the
+//! abilities, as `own/<name>`. For a screen over the frame, that entity is the one of the person's
+//! seat, as the runtime says; for a screen over an entity, that one. The names come from the
 //! project's documents, so a screen that names another one is refused when it is read.
 
 use kepler_content::{Game, Kind, Placement};

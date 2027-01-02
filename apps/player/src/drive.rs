@@ -27,11 +27,15 @@ pub struct Drive {
     router: Router,
     /// The project's roles, for a seat that a server gives.
     roles: Vec<kepler_project::Role>,
+    /// The project's cameras: a role may name the one it looks through.
+    cameras: Vec<kepler_project::Camera>,
+    /// Whether the person only watches, so that the keys send nothing and the first camera shows.
+    watching: bool,
     /// The player whose actions the keys send.
     player: u32,
     /// The actions that the player's role may send, each once, in the order of its sets.
     actions: Vec<String>,
-    /// The project's first camera, if it has one.
+    /// The camera of the player's role, else the project's first, if it has one.
     rig: Option<Rig>,
     /// Where the camera looks, on its way to what it follows.
     target: Vec3,
@@ -48,9 +52,11 @@ impl Drive {
             controls,
             router: Router::new(),
             roles: project.roles.clone(),
+            cameras: project.cameras.clone(),
+            watching: false,
             player: 0,
             actions: vec![],
-            rig: project.cameras.first().cloned().map(Rig::new),
+            rig: None,
             target: Vec3::ZERO,
             turned: Quat::IDENTITY,
         };
@@ -60,12 +66,16 @@ impl Drive {
     }
 
     /// The keys send the actions of `role` for `player` from now on, or none without a role. The
-    /// router starts again with the role's sets, so no key stays held.
+    /// router starts again with the role's sets, so no key stays held. The role's camera shows, or
+    /// the first without one.
     fn take(&mut self, player: u32, role: Option<&str>) {
         self.player = player;
         self.router = Router::new();
+        let role = role.and_then(|name| self.roles.iter().find(|r| r.name == name));
+        let role = role.cloned();
+        self.look_through(role.as_ref().and_then(|role| role.camera.as_deref()));
         let mut actions: Vec<String> = vec![];
-        if let Some(role) = role.and_then(|name| self.roles.iter().find(|r| r.name == name)) {
+        if let Some(role) = &role {
             for set in &role.sets {
                 self.router.enable(set);
                 let of_set = self.controls.action_set(set).map(|s| s.actions.clone());
@@ -80,6 +90,16 @@ impl Drive {
             new
         });
         self.actions = actions;
+    }
+
+    /// Shows the camera named `camera`, or the first without one. One that shows already keeps
+    /// where its controls turned it.
+    fn look_through(&mut self, camera: Option<&str>) {
+        let named = camera.and_then(|name| self.cameras.iter().find(|c| c.name == name));
+        let wanted = named.or(self.cameras.first());
+        if self.rig.as_ref().map(Rig::name) != wanted.map(|c| c.name.as_str()) {
+            self.rig = wanted.cloned().map(Rig::new);
+        }
     }
 
     /// With the keys that the player changed in the menu of keys, kept in `store`.
@@ -221,7 +241,15 @@ impl Controls<Played> for Drive {
     }
 
     fn seat(&mut self, player: u32, role: &str) {
+        self.watching = false;
         self.take(player, Some(role));
+    }
+
+    fn watch(&mut self) {
+        if !self.watching {
+            self.watching = true;
+            self.take(self.player, None);
+        }
     }
 }
 
@@ -895,5 +923,203 @@ bindings:
         let facing = |v: &View| (v.target - v.eye).normalized().unwrap();
         let turned = pitched.rotate(facing(&level));
         assert!((facing(&view) - turned).length() < 0.01, "{view:?}");
+    }
+
+    /// The seated project with a second `thing`, a role `pilot` of any number of seats that
+    /// controls both and looks through `mine`, which follows the seat's entity, a role `helper`
+    /// that looks through `aside`, and one that watches. The first camera follows `thing`.
+    fn two_seats() -> Project {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kepler/tests/projects/seated");
+        let mut project = kepler_project::load(&folder).unwrap();
+        let placements = &mut project.game.scenes[0].placements;
+        let mut second = placements[0].clone();
+        second.instance = Some("thing-2".into());
+        second.position = Some([3.0, 0.0, 0.0]);
+        placements.push(second);
+        let pilot = &mut project.roles[0];
+        (pilot.seats, pilot.controls) = (None, vec!["Thing".into()]);
+        pilot.camera = Some("mine".into());
+        let mut helper = pilot.clone();
+        (helper.name, helper.camera) = ("helper".into(), Some("aside".into()));
+        let mut watcher = helper.clone();
+        (watcher.name, watcher.camera, watcher.controls) = ("watcher".into(), None, vec![]);
+        project.roles.extend([helper, watcher]);
+        let camera = |name: &str, follow: &str| Camera {
+            name: name.into(),
+            follow: Some(follow.into()),
+            position: [0.0, 6.0, -10.0],
+            rotation: [0.0, -25.0, 0.0],
+            turns: kepler_project::Turns::All,
+            zoom: 1.0,
+            controls: vec![],
+        };
+        project.cameras = vec![
+            camera("first", "thing"),
+            camera("mine", kepler_project::OWN),
+            camera("aside", "thing-2"),
+        ];
+        project
+    }
+
+    fn seated_show(project: &Project) -> ProjectShow {
+        let scripts: Scripts = Box::new(|| Ok(BTreeMap::new()));
+        ProjectShow::new(project.clone(), scripts, 3).unwrap()
+    }
+
+    fn seat_of(player: u32, role: &str) -> Input {
+        Input::Seat(kepler_runtime::Seat {
+            seat: player,
+            role: Some(role.into()),
+        })
+    }
+
+    /// Two seats of one role each see their own entity and its values, and the camera of the role
+    /// follows it. Who watches sees no entity of their own, through the first camera.
+    #[test]
+    fn two_seats_of_a_role_see_their_own_entity_and_values() {
+        let mut show = seated_show(&two_seats());
+        let mut game = show.start();
+        game.input(&seat_of(0, "pilot")).unwrap();
+        game.input(&seat_of(1, "pilot")).unwrap();
+        game.tick().unwrap();
+        let runtime = game.runtime();
+        let (thing, thing_2) = (runtime.entity("thing"), runtime.entity("thing-2"));
+        let hummed = kepler_ugas::EffectSpec::new(kepler_ugas::EffectId::of("Hummed"));
+        kepler_ugas::apply(game.world_mut(), thing_2.unwrap(), hummed).unwrap();
+        let seen = |show: &mut ProjectShow| {
+            let focus = show.see(&game).into_iter().find(|s| s.is_focus);
+            let values = show.values(&game);
+            let own = values.text("own/instance").map(str::to_owned);
+            (focus.map(|s| s.key.0), own, values.number("own/Hums"))
+        };
+        show.seat(Some(0), Some("pilot"));
+        assert_eq!(seen(&mut show), (thing, Some("thing".into()), Some(0.0)));
+        show.seat(Some(1), Some("pilot"));
+        assert_eq!(
+            seen(&mut show),
+            (thing_2, Some("thing-2".into()), Some(1.0))
+        );
+        // The helper's camera follows thing-2, whatever its seat's entity is.
+        show.seat(Some(0), Some("helper"));
+        assert_eq!(seen(&mut show).0, thing_2);
+        show.seat(None, None);
+        assert_eq!(seen(&mut show), (thing, None, None), "the first camera");
+    }
+
+    /// A server of a project whose seat the test changes: it gives one, or says that the person
+    /// watches.
+    #[derive(Clone, Default)]
+    struct Given(Rc<RefCell<GivenSeat>>);
+
+    /// The seat that a server gave, and whether it says that the person watches.
+    type GivenSeat = (Option<(u32, String)>, bool);
+
+    impl crate::join::Server<Input> for Given {
+        fn send(&mut self, _: Vec<Input>, _: Option<u64>) -> Option<u64> {
+            None
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn watches(&self) -> bool {
+            self.0.borrow().1
+        }
+
+        fn seat(&self) -> Option<(u32, String)> {
+            self.0.borrow().0.clone()
+        }
+    }
+
+    /// A seat that a server gives takes its role's camera, and another seat another camera. Who
+    /// watches gets the first, and the keys send nothing for them.
+    #[test]
+    fn a_seat_of_a_server_takes_the_camera_of_its_role() {
+        let project = two_seats();
+        let given = Given::default();
+        let player = Player::joined(seated_show(&project), Box::new(given.clone()));
+        let mut drive = Drive::new(&project);
+        let mut seated = None;
+        let rig = |drive: &Drive| drive.rig.as_ref().map(|rig| rig.name().to_owned());
+        assert_eq!(rig(&drive).as_deref(), Some("mine"), "the first role's");
+        *given.0.borrow_mut() = (Some((1, "helper".into())), false);
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(rig(&drive).as_deref(), Some("aside"));
+        *given.0.borrow_mut() = (Some((2, "pilot".into())), false);
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(rig(&drive).as_deref(), Some("mine"));
+        assert_eq!(drive.actions().player, 2);
+        *given.0.borrow_mut() = (None, true);
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(rig(&drive).as_deref(), Some("first"));
+        assert!(
+            drive.actions().values.is_empty(),
+            "who watches sends nothing"
+        );
+        // Again, at the next frame: nothing changes.
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(rig(&drive).as_deref(), Some("first"));
+        *given.0.borrow_mut() = (Some((1, "pilot".into())), false);
+        crate::window::seat(&player, &mut drive, &mut seated);
+        assert_eq!(rig(&drive).as_deref(), Some("mine"));
+        let mut server = given;
+        assert!(server.send(vec![], None).is_none() && server.newest().is_none());
+        assert!(server.over().is_none());
+    }
+
+    /// The page that joins a host, as the web page does: each seat that the host gives shows its
+    /// own entity through its role's camera, and the first camera while the page watches.
+    #[test]
+    fn a_page_of_a_host_shows_its_own_seat() {
+        use crate::live::Heard;
+        use kepler_replay::live::{Start, Step};
+        const FRAME: Duration = Duration::from_micros(16_667);
+        let project = two_seats();
+        let mut host = seated_show(&project).start();
+        let start = Start {
+            start: 0,
+            hash: host.world().hash().unwrap(),
+        };
+        let pipe = Rc::new(RefCell::new(vec![
+            Heard::Text(serde_json::to_string(&start).unwrap()),
+            Heard::Bytes(host.world().save().unwrap()),
+        ]));
+        let mut player = Player::live(seated_show(&project), Box::new(Host(pipe.clone())));
+        let inputs = vec![seat_of(0, "pilot"), seat_of(1, "pilot")];
+        for input in &inputs {
+            host.input(input).unwrap();
+        }
+        host.tick().unwrap();
+        let hash = host.world().hash().unwrap();
+        let step = serde_json::to_string(&Step {
+            tick: 0,
+            inputs,
+            hash,
+        })
+        .unwrap();
+        pipe.borrow_mut().push(Heard::Text(step));
+        player.advance(FRAME * 2).unwrap();
+        assert_eq!(player.ticks(), 1);
+        let (mut drive, mut seated) = (Drive::new(&project), None);
+        let mut hear = |player: &mut Player<ProjectShow>, said: &str| {
+            pipe.borrow_mut().push(Heard::Text(said.into()));
+            // One frame to hear it, and one to show it.
+            player.advance(FRAME).unwrap();
+            player.advance(FRAME).unwrap();
+            crate::window::seat(player, &mut drive, &mut seated);
+            let own = player.values().text("own/instance").map(str::to_owned);
+            (own, drive.rig.as_ref().map(|rig| rig.name().to_owned()))
+        };
+        let shown = |own: &str, camera: &str| (Some(own.to_owned()), Some(camera.to_owned()));
+        assert_eq!(hear(&mut player, "seat 1 pilot"), shown("thing-2", "mine"));
+        assert_eq!(hear(&mut player, "seat 0 pilot"), shown("thing", "mine"));
+        let watching = hear(&mut player, "watch");
+        assert_eq!(watching, (None, Some("first".into())));
+        assert!(player.watches());
     }
 }

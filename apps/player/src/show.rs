@@ -189,6 +189,10 @@ pub trait Controls<G: Game> {
     }
 
     /// The server gave the person this player's number and this role. The keys send for them
-    /// from now on. The keys that were down are released.
+    /// from now on, and the role's camera shows. The keys that were down are released.
     fn seat(&mut self, _player: u32, _role: &str) {}
+
+    /// The person only watches: the keys send nothing, and the first camera shows. Called at each
+    /// frame while they watch.
+    fn watch(&mut self) {}
 }

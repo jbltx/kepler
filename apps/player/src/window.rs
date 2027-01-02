@@ -211,6 +211,9 @@ pub fn seat<S: Show>(
         crate::web::help(&keys_of(player, controls));
         *seated = seat;
     }
+    if player.watches() {
+        controls.watch();
+    }
 }
 
 /// What the keys do for the person. Nothing while a server or a host runs the project and gave them
