@@ -36,7 +36,7 @@ A registry is a folder or a git repository. The Kepler repository is one, with t
 
 The comments and the order of `project.toml` stay. What the block needs, such as an attribute, must be in one of the folders of `documents` or `input`, also in another block's. The block as it came goes to `blocks/.origin/<name>/`, with `origin.json`, which says where it came from. Leave that folder as it is: an update compares with it.
 
-An update compares three versions of each file: the one that came, the project's copy in `blocks/<name>/` and the new one. What only one side changed is taken. If both changed the same lines, nothing changes and `kepler block update` lists the conflicts. `--mine <file>` or `--theirs <file>` settles one, with the file's path in the block, such as `entities/lava_burn_effect.yaml`. New systems of the block go to the end of `tick`, and those that it lost leave it.
+An update compares three versions of each file: the one that came, the project's copy in `blocks/<name>/` and the new one. What only one side changed is taken. If both changed the same lines, nothing changes and `kepler block update` lists the conflicts. `--mine <file>` or `--theirs <file>` settles one, with the file's path in the block, such as `entities/lava_burn_effect.yaml`. New systems of the block go to the end of `tick`, and those that it lost leave it. A folder of documents that the copy no longer has leaves `documents` or `input`. If the new version moves its systems to another crate, `code` follows, unless the project changed `code` itself: then that is a conflict in `project.toml`, which you settle there.
 
 `games/arena` keeps its blocks this way: `kepler block update lava` in its folder takes the registry's new lava, and keeps arena's changes.
 

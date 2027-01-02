@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use crate::update::{Merged, Sides, three_way};
-use crate::{Block, Game, Kept, Manifest, NotUpdated, Refused, Side};
+use crate::{Block, Conflict, Game, Kept, Manifest, NotUpdated, Refused, Side};
 
 /// The file that makes a folder a project.
 pub(crate) const PROJECT: &str = "project.toml";
@@ -124,13 +124,21 @@ pub(crate) fn with_block(text: &str, name: &str, entry: &Entry) -> Result<String
     Ok(project.to_string())
 }
 
-/// `project.toml` after an update of a block: the systems that the new version has and the entry
-/// lacks come into it and at the end of `tick`, those that it lacks go, and so do its folders of
-/// documents. What the project wrote itself stays.
+/// `project.toml` after an update of a block, from what `old` and `entry` say before and after it.
+/// The systems that the new version has and the entry lacks come into it and at the end of `tick`,
+/// those that it lacks go. A folder of documents that the copy has now comes into its list, and one
+/// that it has no more leaves it. The `code` that the block had becomes that of the new version.
+/// What the project wrote itself stays.
 ///
 /// # Errors
-/// As [`with_block`], or if the project has no entry for the block.
-pub(crate) fn with_update(text: &str, name: &str, entry: &Entry) -> Result<String, Refused> {
+/// As [`with_block`], or if the project has no entry for the block. A conflict if the project
+/// changed the `code` of the block and the new version has another one.
+pub(crate) fn with_update(
+    text: &str,
+    name: &str,
+    old: &Entry,
+    entry: &Entry,
+) -> Result<String, NotUpdated> {
     let mut project = parse(text)?;
     let folder = format!("{BLOCKS}/{name}");
     let tables = entries(&project)?;
@@ -138,24 +146,63 @@ pub(crate) fn with_update(text: &str, name: &str, entry: &Entry) -> Result<Strin
         return Err(Refused::one(format!(
             "{PROJECT}: blocks: the project has no block `{name}`. Add it to [[blocks]] with \
              path = \"{folder}\", or remove {ORIGINS}/{name}/"
-        )));
+        ))
+        .into());
     };
     let names = |key: &str| {
         let list = table.get(key).and_then(Item::as_array);
         let names = list.into_iter().flatten().filter_map(Value::as_str);
         names.map(str::to_owned).collect::<Vec<_>>()
     };
-    let old = names("systems");
-    let gone: Vec<_> = old.iter().filter(|s| !entry.systems.contains(s)).collect();
-    let new: Vec<_> = entry.systems.iter().filter(|s| !old.contains(s)).collect();
-    let has_code = table.contains_key("code");
+    let listed = names("systems");
+    let gone: Vec<_> = listed
+        .iter()
+        .filter(|s| !entry.systems.contains(s))
+        .collect();
+    let new: Vec<_> = entry
+        .systems
+        .iter()
+        .filter(|s| !listed.contains(s))
+        .collect();
+    let code = table.get("code").and_then(Item::as_value);
+    let written = code.map(|code| code.to_string().trim().to_owned());
+    let code = code.map(|code| code.as_str().map(str::to_owned));
+    // The project's own `code`, if it isn't the one that the tool wrote.
+    let own = match code {
+        None => old.code.is_some(),
+        Some(code) => code != old.code,
+    };
+    let wanted = entry.code.as_deref();
+    if own && written.as_deref() != wanted.map(quoted).as_deref() {
+        let mine = written.map_or_else(|| "no code".into(), |code| format!("code = {code}"));
+        let line = text.find(&mine).map(|at| text[..at].lines().count() + 1);
+        let theirs = wanted.map_or_else(
+            || "no code".into(),
+            |code| format!("code = {}", quoted(code)),
+        );
+        return Err(NotUpdated::Conflicts(vec![Conflict {
+            file: PROJECT.into(),
+            line,
+            mine: Some(format!("{mine}\n")),
+            theirs: Some(format!("{theirs}\n")),
+            bytes: false,
+        }]));
+    }
     let mut problems = vec![];
-    for (has, key, below) in [
-        (entry.documents, "documents", "entities"),
-        (entry.input, "input", "input"),
+    for (had, has, key, below) in [
+        (old.documents, entry.documents, "documents", "entities"),
+        (old.input, entry.input, "input", "input"),
     ] {
-        if has && let Err(why) = push(&mut project, key, &format!("{folder}/{below}")) {
+        let path = format!("{folder}/{below}");
+        if has && let Err(why) = push(&mut project, key, &path) {
             problems.push(why);
+        }
+        let list = project.get_mut(key).and_then(Item::as_array_mut);
+        if had
+            && !has
+            && let Some(list) = list
+        {
+            remove(list, &path);
         }
     }
     for system in &new {
@@ -175,7 +222,7 @@ pub(crate) fn with_update(text: &str, name: &str, entry: &Entry) -> Result<Strin
         .and_then(Item::as_array_of_tables_mut);
     let table = tables.and_then(|all| all.iter_mut().find(|table| is_named(table, name)));
     let Some(table) = table else {
-        return Err(wrong("blocks", "a list of [[blocks]]"));
+        return Err(wrong("blocks", "a list of [[blocks]]").into());
     };
     if !gone.is_empty() || !new.is_empty() {
         if entry.systems.is_empty() {
@@ -184,12 +231,47 @@ pub(crate) fn with_update(text: &str, name: &str, entry: &Entry) -> Result<Strin
             table.insert("systems", toml_edit::value(list(&entry.systems)));
         }
     }
-    match &entry.code {
-        Some(code) if !has_code => drop(table.insert("code", toml_edit::value(code))),
-        None if entry.systems.is_empty() => drop(table.remove("code")),
-        _ => {}
+    if !own {
+        match wanted {
+            Some(code) => drop(table.insert("code", toml_edit::value(code))),
+            None => drop(table.remove("code")),
+        }
     }
     Ok(project.to_string())
+}
+
+/// Takes a text out of a list. A comment before it, which [`push`] can put there, stays on its
+/// line.
+fn remove(list: &mut Array, text: &str) {
+    let Some(at) = list.iter().position(|value| value.as_str() == Some(text)) else {
+        return;
+    };
+    let prefix = list
+        .get(at)
+        .and_then(|value| value.decor().prefix()?.as_str());
+    let comment = prefix.and_then(|prefix| Some(&prefix[..prefix.rfind('\n')?]));
+    let comment = comment.unwrap_or_default().to_owned();
+    list.remove(at);
+    if comment.is_empty() {
+        return;
+    }
+    match list.get_mut(at) {
+        Some(next) => {
+            let rest = next.decor().prefix().and_then(|p| p.as_str());
+            let prefix = format!("{comment}{}", rest.unwrap_or_default());
+            next.decor_mut().set_prefix(prefix);
+        }
+        None => {
+            let rest = list.trailing().as_str().unwrap_or_default();
+            let trailing = format!("{comment}{rest}");
+            list.set_trailing(trailing);
+        }
+    }
+}
+
+/// A text as TOML writes it.
+fn quoted(text: &str) -> String {
+    Value::from(text).to_string().trim().to_owned()
 }
 
 fn parse(text: &str) -> Result<DocumentMut, Refused> {
@@ -326,7 +408,10 @@ pub(crate) fn merge<'g>(
     let files = files.filter_map(|(file, _)| file.strip_prefix(&folder));
     let entry = Entry::of(&manifest, files)?;
     let project = &game.files[PROJECT];
-    let text = with_update(project, name, &entry)?;
+    let came = old.block.files.keys().chain(old.block.bytes.keys());
+    let came = came.filter(|file| !old.without.contains(*file));
+    let before = Entry::of(&old.block.manifest, came.map(String::as_str))?;
+    let text = with_update(project, name, &before, &entry)?;
     if text != *project {
         merged.texts.insert(PROJECT.into(), Some(text));
     }
@@ -361,7 +446,13 @@ mod tests {
 
     #[test]
     fn an_update_takes_the_systems_that_the_block_lost_out_of_the_tick() {
-        let text = with_update(WALK, "walk", &entry(&["Walk", "Run"], true)).unwrap();
+        let text = with_update(
+            WALK,
+            "walk",
+            &entry(&["Walk", "Turn"], true),
+            &entry(&["Walk", "Run"], true),
+        )
+        .unwrap();
         assert_eq!(
             text,
             "name = \"walk\"\ndocuments = [\"blocks/walk/entities\"]\ntick = [\n    \
@@ -369,7 +460,13 @@ mod tests {
              [[blocks]]\nname = \"walk\"\npath = \"blocks/walk\"\n\
              code = \"blocks/walk/systems/walk/Cargo.toml\"\nsystems = [\"Walk\", \"Run\"]\n"
         );
-        let text = with_update(WALK, "walk", &entry(&[], false)).unwrap();
+        let text = with_update(
+            WALK,
+            "walk",
+            &entry(&["Walk", "Turn"], true),
+            &entry(&[], false),
+        )
+        .unwrap();
         assert!(text.contains("tick = [ # the last\n]"), "{text}");
         assert!(
             !text.contains("code") && !text.contains("systems"),
@@ -394,7 +491,12 @@ mod tests {
             let found = with_block(text, "walk", &entry(&["Walk"], true));
             let found = found.unwrap_err().to_string();
             assert!(found.starts_with(why), "{text}: {found}");
-            let found = with_update(text, "walk", &entry(&["Walk"], true));
+            let found = with_update(
+                text,
+                "walk",
+                &entry(&["Walk"], true),
+                &entry(&["Walk"], true),
+            );
             assert!(found.is_err(), "{text}");
         }
     }

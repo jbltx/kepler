@@ -372,3 +372,119 @@ fn put(root: &Path, files: &Files) {
         fs::write(path, text).unwrap();
     }
 }
+
+/// The next version of acid, with its system in the crate `fire` in place of `heat`.
+fn moved() -> Files {
+    let mut files = acid();
+    files.remove("systems/heat/Cargo.toml");
+    files.remove("systems/heat/src/lib.rs");
+    let manifest = ACID
+        .replace("1.0.0", "1.1.0")
+        .replace("systems/heat/", "systems/fire/")
+        .replace("crate = \"heat\"", "crate = \"fire\"");
+    files.insert("block.toml".into(), manifest);
+    files.insert(
+        "systems/fire/Cargo.toml".into(),
+        CARGO.replace("heat", "fire"),
+    );
+    files.insert("systems/fire/src/lib.rs".into(), LIB.into());
+    files
+}
+
+fn update_to(new: Files, game: &Files) -> Result<Files, NotUpdated> {
+    let done = update(
+        &block(new),
+        &Game::new(game.clone()),
+        &origin(),
+        &BTreeMap::new(),
+    )?;
+    Ok(after(game.clone(), &done.plan))
+}
+
+#[test]
+fn the_code_that_add_wrote_follows_the_crate_of_the_new_version() {
+    let files = update_to(moved(), &added()).unwrap();
+    let project = &files["project.toml"];
+    assert!(
+        project.contains("code = \"blocks/acid/systems/fire/Cargo.toml\"\n"),
+        "{project}"
+    );
+    assert!(!project.contains("systems/heat"), "{project}");
+    assert!(!files.contains_key("blocks/acid/systems/heat/Cargo.toml"));
+    assert!(files.contains_key("blocks/acid/systems/fire/Cargo.toml"));
+}
+
+#[test]
+fn a_code_that_the_project_changed_is_a_clash_with_another_crate() {
+    let mut game = added();
+    let project = game["project.toml"].replace("systems/heat/", "systems/warm/");
+    game.insert("project.toml".into(), project.clone());
+    let Err(NotUpdated::Conflicts(all)) = update_to(moved(), &game) else {
+        panic!("no conflict");
+    };
+    let line = project.lines().position(|line| line.starts_with("code = "));
+    assert_eq!(
+        all,
+        [Conflict {
+            file: "project.toml".into(),
+            line: line.map(|line| line + 1),
+            mine: Some("code = \"blocks/acid/systems/warm/Cargo.toml\"\n".into()),
+            theirs: Some("code = \"blocks/acid/systems/fire/Cargo.toml\"\n".into()),
+            bytes: false,
+        }]
+    );
+
+    // It agrees once the project names the new crate, and that stays.
+    let agreed = project.replace("systems/warm/", "systems/fire/");
+    game.insert("project.toml".into(), agreed.clone());
+    let files = update_to(moved(), &game).unwrap();
+    assert_eq!(files["project.toml"], agreed);
+}
+
+const MIST: &str = r#"name = "mist"
+version = "1.0.0"
+about = "Hot ground."
+license = "MIT"
+adds = ["entities/heat.yaml", "systems/heat/Cargo.toml", "systems/heat/src/lib.rs"]
+
+[[system]]
+name = "Heat"
+crate = "heat"
+"#;
+
+fn mist(version: &str, tags: bool) -> Files {
+    let mut manifest = MIST.replace("1.0.0", version);
+    let mut files = files(&[
+        ("KB.md", "# Mist\n"),
+        ("systems/heat/Cargo.toml", CARGO),
+        ("systems/heat/src/lib.rs", LIB),
+    ]);
+    if tags {
+        let tags = "kind: TagRegistry\ntags:\n  - tag: Zone.Hot\n";
+        files.insert("entities/heat.yaml".into(), tags.into());
+    } else {
+        manifest = manifest.replace("\"entities/heat.yaml\", ", "");
+    }
+    files.insert("block.toml".into(), manifest);
+    files
+}
+
+#[test]
+fn a_folder_of_documents_that_the_copy_lost_leaves_project_toml() {
+    let plan = add(
+        &block(mist("1.0.0", true)),
+        &Game::new(project()),
+        &origin(),
+        &Targets::default(),
+    );
+    let game = after(project(), &plan.unwrap());
+    assert!(game["project.toml"].contains("\"blocks/mist/entities\""));
+    let files = update_to(mist("1.1.0", false), &game).unwrap();
+    assert!(!files.contains_key("blocks/mist/entities/heat.yaml"));
+    // Only that path goes: the project's own folder and its comment stay.
+    let project = &files["project.toml"];
+    assert!(
+        project.contains("documents = [\n    \"entities\", # the cave itself\n]\n"),
+        "{project}"
+    );
+}
