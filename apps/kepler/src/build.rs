@@ -1448,9 +1448,9 @@ mod tests {
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         let list = std::fs::read_to_string(out.join(LIST)).unwrap();
         let main = std::fs::read_to_string(out.join("src/main.rs")).unwrap();
-        let (target, _) = native_here();
-        let in_data = format!("{target}/project/mine");
-        for theirs in ["notes.txt", &in_data, "docs/readme", "src/lib.rs"] {
+        let in_data = data(Path::new(""), NAME).join("mine");
+        let in_data = in_data.to_str().unwrap();
+        for theirs in ["notes.txt", in_data, "docs/readme", "src/lib.rs"] {
             let path = out.join(theirs);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "mine").unwrap();
@@ -1493,9 +1493,9 @@ mod tests {
         let out = scratch.join("out");
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         let list = std::fs::read_to_string(out.join(LIST)).unwrap();
-        let (target, _) = native_here();
-        let in_data = format!("{target}/project/project.toml");
-        for changed in ["src/main.rs", &in_data, "Cargo.lock"] {
+        let in_data = data(Path::new(""), NAME).join("project.toml");
+        let in_data = in_data.to_str().unwrap();
+        for changed in ["src/main.rs", in_data, "Cargo.lock"] {
             let path = out.join(changed);
             let was = std::fs::read(&path).unwrap();
             std::fs::write(&path, "changed").unwrap();
