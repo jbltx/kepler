@@ -28,16 +28,6 @@ const BLOCKS: [(&str, kepler_sdk::Script); 6] = [
     ("walk", kepler_arena_block_walk::SCRIPT),
 ];
 
-/// The playtests that can't pass yet, each with the first label where it gets [`SPARED`]. A
-/// fireball picks the nearest goblin, also one that is down: a target can't be picked by its tags
-/// yet (`excludeTags` of UGAS §10.8).
-const WAITING: [(&str, &str); 2] = [
-    ("rounds-goblin-goes-down.json", "next-goblin"),
-    ("rounds-won.json", "out-of-mana"),
-];
-/// The fireball that should hit the second goblin hit the one that is down.
-const SPARED: &str = "goblin-2 has Health Some(100.0), not 75";
-
 fn folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
@@ -168,16 +158,8 @@ fn a_playtest_gives_what_it_expects() {
     let mut wrong = vec![];
     for file in playtests() {
         let played = play(&mut native(), &file);
-        let waits = WAITING.iter().find(|(name, _)| *name == file);
-        let Some((_, label)) = waits else {
-            if !played.unmet.is_empty() {
-                wrong.push(format!("{file}: {:#?}", played.unmet));
-            }
-            continue;
-        };
-        // Everything before that label holds. Once all of it does, take it out of `WAITING`.
-        if played.unmet.first() != Some(&((*label).to_owned(), SPARED.to_owned())) {
-            wrong.push(format!("{file} waits at {label}: {:#?}", played.unmet));
+        if !played.unmet.is_empty() {
+            wrong.push(format!("{file}: {:#?}", played.unmet));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

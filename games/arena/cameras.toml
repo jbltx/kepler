@@ -1,7 +1,9 @@
-# A camera behind and above the hero. At yaw 180 it looks along -Z, the way W walks.
+# A camera behind and above the hero. At yaw 180 it looks along -Z, the way W walks, however a push turns the
+# body of the hero.
 
 [[camera]]
 name = "behind"
 follow = "player-1"
 position = [0, 11, 14]
 rotation = [180, -35, 0]
+turns = "none"

@@ -40,6 +40,9 @@ tasks:
       effectClass: SimpleDamageEffect
       affiliation: Hostile
       maxRange: 20
+      # Arena's change: who is down is no target, so the next one is.
+      excludeTags:
+        - State.Dead
 metadata:
   displayName: Fireball
   description: Launch a ball of fire at the target, dealing damage on impact
