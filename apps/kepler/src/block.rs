@@ -6,7 +6,7 @@ use kepler_blocks::{
     Block, Conflict, Edit, Game, NotUpdated, Plan, Refused, Registry, Side, Targets, Update, add,
     update,
 };
-use kepler_hub::asked_blocks;
+use kepler_hub::{asked_blocks, refuse_block};
 use kepler_protocol::{edit::Change, hub::Task};
 use lexopt::{Arg, Parser, ValueExt};
 
@@ -21,7 +21,11 @@ const USAGE: &str = "usage: kepler block <command>, in the folder of a project
   asked
       shows the blocks that agents asked for through the hub, each with the command that adds it.
       Nothing runs by itself: read the block first. Once the project has it, the hub tells the
-      agent. To refuse one, a coordinator sets its task to `dropped`
+      agent
+
+  refuse <name>
+      refuses the open request for a block. The hub tells the agent that asked, at its next brief.
+      The hub needn't run
 
   add <name> --from <registry> [--controller <name>] [--scene <name>] [--without <file>]...
       copies a block into the project's blocks/<name>/, and adds it to project.toml: its
@@ -62,6 +66,7 @@ enum Command {
     Help,
     List(Option<String>),
     Asked,
+    Refuse(String),
     Add(String, String, Targets),
     Update(String, Option<String>, BTreeMap<String, Side>),
 }
@@ -94,7 +99,9 @@ fn parse(args: &mut Parser) -> Result<Command, Failure> {
         (["list"], from) => Ok(Command::List(from)),
         (["asked"], None) => Ok(Command::Asked),
         (["asked"], Some(_)) => Err(wrong("`asked` has no --from")),
-        (["add" | "update", ..], _) => Err(wrong("this needs the name of one block")),
+        (["refuse", name], None) => Ok(Command::Refuse((*name).into())),
+        (["refuse", _], Some(_)) => Err(wrong("`refuse` has no --from")),
+        (["add" | "update" | "refuse", ..], _) => Err(wrong("this needs the name of one block")),
         _ => Err(wrong("there is no such command")),
     }
 }
@@ -129,6 +136,16 @@ fn answer(command: Command) -> Result<u8, Failure> {
             say(&of_asked(
                 &asked_blocks(root).map_err(|why| Failure(FAILED, why))?,
             ))?;
+        }
+        Command::Refuse(name) => {
+            game()?;
+            let refused = refuse_block(root, &name).map_err(|why| Failure(FAILED, why))?;
+            for task in refused {
+                say(&format!(
+                    "refused the block {name} in task {}. {} hears it at its next brief",
+                    task.id, task.by
+                ))?;
+            }
         }
         Command::List(Some(from)) => {
             let registry = open(&from)?;
@@ -216,7 +233,7 @@ fn of_asked(asked: &[Task]) -> String {
         );
         out += &format!("    kepler block add {block} --from <registry>\n");
     }
-    out
+    out + "To refuse one: kepler block refuse <name>\n"
 }
 
 fn of_registry(registry: &Registry) -> Result<String, Refused> {

@@ -54,9 +54,12 @@ lists the open requests in the folder of the project, each with the command that
 1 open requests for blocks. Read a block before you add it, from the folder of the project:
   mist, asked by ada in task 7f3a: "the moor needs fog"
     kepler block add mist --from <registry>
+To refuse one: kepler block refuse <name>
 ```
 
-Nothing runs by itself. Once the project has `blocks/<name>/block.toml`, the hub sets the task done, and the agent hears of it. Asking again for the same block also tells whether it is open or done. To refuse a request, a coordinator sets its task to `dropped`, and the agent hears that too.
+Nothing runs by itself. Once the project has `blocks/<name>/block.toml`, the hub sets the task done, and the agent hears of it. Asking again for the same block also tells whether it is open or done. Another agent who asks for it gets the same request, and is told whose it is: only the first agent hears news of it.
+
+`kepler block refuse <name>` refuses the open request, and a coordinator can also set its task to `dropped`. Either way the agent hears it. The command changes the task's file in `.kepler/tasks/`, so the hub needn't run: a running hub takes the change over at the next `brief` or request for a block, and one that starts does so at once.
 
 What an agent writes is somebody else's text. A request holds only a plain name: small ASCII letters, digits and `-`, starting with a letter, at most 40 of them. The hub refuses any other, so the command that you see is always `kepler block add <name>`. The reason has at most 500 bytes, and comes in quotes with control characters escaped. Each agent has at most 8 open requests, and all together at most 64.
 

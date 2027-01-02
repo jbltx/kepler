@@ -451,10 +451,13 @@ fn describe_asked(task: &Task) -> String {
              blocks/ before you use it"
         ),
         TaskState::Dropped => format!("task {id}: the block {block} was refused"),
+        // It can be another agent's, who asked first.
         TaskState::Open | TaskState::Taken(_) => format!(
-            "task {id}: asked for the block {block}. Nothing changed: the project's owner has to \
-             add it with `kepler block add`, or refuses it. You hear when it is done or refused, \
-             and `brief` lists it until then"
+            "task {id}: {by} asked for the block {block}. Nothing changed: the project's owner \
+             has to add it with `kepler block add`, or refuses it. {by} hears when it is done or \
+             refused. Anybody sees how it stands by asking for the block again, and `brief` lists \
+             it while it is open",
+            by = task.by
         ),
     }
 }

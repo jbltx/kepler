@@ -351,7 +351,11 @@ fn an_agent_asks_for_a_block_and_the_owner_adds_it() {
         "{out}"
     );
     assert!(
-        out.ends_with("\n    kepler block add mist --from <registry>\n"),
+        out.contains("\n    kepler block add mist --from <registry>\n"),
+        "{out}"
+    );
+    assert!(
+        out.ends_with("To refuse one: kepler block refuse <name>\n"),
         "{out}"
     );
     assert!(!out.contains('\u{1b}'), "{out}");
@@ -368,6 +372,43 @@ fn an_agent_asks_for_a_block_and_the_owner_adds_it() {
         "{out}"
     );
     let (code, _, err) = block(&project, &["asked", "--from", "registry"]);
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn the_owner_refuses_a_block_and_the_agent_hears_it() {
+    let project = project();
+    write(&project, "project.toml", PROJECT);
+    write(
+        &project,
+        "entities/moor.yaml",
+        "kind: Scene\nname: Moor\nplacements: []\n",
+    );
+    let _hub = project.serve();
+    let (mut ada, mut bob) = (
+        Client::started(&project, "ada"),
+        Client::started(&project, "bob"),
+    );
+    let ask = json!({ "do": "ask", "name": "mist", "why": "fog" });
+    ada.ok("block", ask.clone());
+    // The request is ada's, and bob is told so.
+    let out = bob.ok("block", ask);
+    assert!(out.contains("ada asked for the block \"mist\""), "{out}");
+    assert!(
+        out.contains("ada hears when it is done or refused"),
+        "{out}"
+    );
+
+    let (code, _, err) = block(&project, &["refuse", "fog"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no agent asks for the block fog"), "{err}");
+    let out = ok(&project, &["refuse", "mist"]);
+    assert!(out.starts_with("refused the block mist in task "), "{out}");
+    assert!(out.ends_with(". ada hears it at its next brief\n"), "{out}");
+    assert_eq!(ok(&project, &["asked"]), "no agent asks for a block\n");
+    let out = ada.ok("brief", json!({}));
+    assert!(out.contains("is dropped"), "{out}");
+    let (code, _, err) = block(&project, &["refuse", "mist", "--from", "x"]);
     assert_eq!(code, 2, "{err}");
 }
 
