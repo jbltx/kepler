@@ -14,5 +14,5 @@ mod wasm;
 pub use game::{DAMAGE, Game, THRESHOLD, fight};
 pub use play::{Run, loaded, play};
 pub use shun::shun;
-pub use systems::{ORDER, systems};
+pub use systems::{ORDER, pushed, systems};
 pub use warm::warm;

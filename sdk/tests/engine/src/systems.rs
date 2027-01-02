@@ -109,6 +109,36 @@ fn space(
     })
 }
 
+/// Each of these players pushes with 1.
+struct Pushing(usize, Pcg32);
+
+impl SystemHost for Pushing {
+    fn actions(&self) -> Vec<BTreeMap<String, f64>> {
+        let push = [("push".to_string(), 1.0)].into_iter().collect();
+        vec![push; self.0]
+    }
+    fn random(&mut self) -> &mut Pcg32 {
+        &mut self.1
+    }
+}
+
+/// How far `Move` of `kepler-example-motion` takes an entity at rest in one step of 1 s, when each
+/// of `players` pushes with 1. The push of each player adds up, so it is the number of players.
+pub fn pushed(motion: &mut Script, players: usize) -> f64 {
+    let mut world = World::new();
+    for name in ["motion.position", "motion.velocity"] {
+        world.add_part(name, Table::default());
+    }
+    world.add_part("time.step", Values(vec![1.0]));
+    let entity = world.spawn();
+    for name in ["motion.position", "motion.velocity"] {
+        world.part_mut::<Table>(name).insert(entity, vec![0.0, 0.0]);
+    }
+    let mut host = Pushing(players, Pcg32::new(1, 2));
+    motion.run_system("Move", &mut world, &mut host).unwrap();
+    world.part::<Table>("motion.position").get(entity).unwrap()[0]
+}
+
 /// With the five entities that it starts with.
 fn world() -> (World, Vec<Entity>) {
     let mut world = World::new();

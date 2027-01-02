@@ -11,7 +11,7 @@ use kepler_script::{
     ITEM_COST, Instance, MAX_BYTES, MAX_DEPTH, Module, Operation, Outcome, Parameter, Script, Side,
     Step, Value, Wake,
 };
-use kepler_test_engine::{DAMAGE, Game, THRESHOLD, fight};
+use kepler_test_engine::{DAMAGE, Game, THRESHOLD, fight, pushed};
 
 use build::{build, cargo};
 
@@ -162,6 +162,20 @@ fn reference(game: &mut Game) -> Outcome {
         } else {
             vec![]
         },
+    }
+}
+
+/// A system sees each player, not only the first: `Move` adds up the push of all.
+#[test]
+fn a_system_counts_every_player() {
+    let mut both = Both::new(
+        kepler_example_motion::SCRIPT,
+        &build("kepler-example-motion"),
+    );
+    for players in [0, 1, 3] {
+        let want = f64::from(u32::try_from(players).unwrap());
+        assert_eq!(pushed(&mut both.native, players), want, "native");
+        assert_eq!(pushed(&mut both.wasm, players), want, "wasm");
     }
 }
 
