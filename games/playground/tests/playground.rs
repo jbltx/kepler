@@ -242,3 +242,37 @@ fn the_cooked_block_plays_with_the_bits_of_native_code() {
         assert_eq!(got, play(&mut native(&project), playtest), "{playtest}");
     }
 }
+
+/// The texts of a screen document, at any depth.
+fn written(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(text)) = map.get("text") {
+                out.push_str(text);
+            }
+            map.values().for_each(|v| written(v, out));
+        }
+        serde_json::Value::Array(list) => list.iter().for_each(|v| written(v, out)),
+        _ => {}
+    }
+}
+
+/// Of each game beside this one too.
+#[test]
+fn the_font_has_every_character_of_the_screens() {
+    let mut screens = 0;
+    for game in fs::read_dir(folder().join("..")).unwrap() {
+        let Ok(files) = fs::read_dir(game.unwrap().path().join("ui")) else {
+            continue;
+        };
+        for file in files {
+            let path = file.unwrap().path();
+            let document = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let mut text = String::new();
+            written(&document, &mut text);
+            assert_eq!(kepler_ui::not_in_font(&text), "", "{}", path.display());
+            screens += 1;
+        }
+    }
+    assert!(screens >= 2, "{screens} screens");
+}

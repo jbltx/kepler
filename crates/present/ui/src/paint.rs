@@ -368,6 +368,19 @@ fn lay_out<'a>(
     Some((tree, root))
 }
 
+/// The characters of `text` that the font lacks, each of which shows as an empty box. A project's
+/// tests can check its screens with it.
+///
+/// # Panics
+///
+/// Never: the font is a part of this crate.
+#[must_use]
+pub fn not_in_font(text: &str) -> String {
+    use glyph_brush::ab_glyph::Font;
+    let font = FontArc::try_from_slice(FONT).expect("the font is a font");
+    text.chars().filter(|&c| font.glyph_id(c).0 == 0).collect()
+}
+
 /// A glyph as a quad, in the layer of its text.
 fn glyph(vertex: GlyphVertex<'_>) -> Layered {
     let (pixel, uv) = (vertex.pixel_coords, vertex.tex_coords);
@@ -998,27 +1011,6 @@ mod tests {
         }
     }
 
-    /// A glyph of the font, or `None` for one it lacks.
-    fn glyph(c: char) -> Option<glyph_brush::ab_glyph::GlyphId> {
-        use glyph_brush::ab_glyph::Font;
-        let font = FontArc::try_from_slice(FONT).unwrap();
-        Some(font.glyph_id(c)).filter(|id| id.0 != 0)
-    }
-
-    /// The texts of a screen document, at any depth.
-    fn texts(value: &serde_json::Value, out: &mut Vec<String>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(serde_json::Value::String(text)) = map.get("text") {
-                    out.push(text.clone());
-                }
-                map.values().for_each(|v| texts(v, out));
-            }
-            serde_json::Value::Array(list) => list.iter().for_each(|v| texts(v, out)),
-            _ => {}
-        }
-    }
-
     #[test]
     fn the_font_is_small_for_the_web_page() {
         // The whole Ubuntu Light is 354 KB.
@@ -1029,37 +1021,9 @@ mod tests {
     fn the_font_has_typed_english() {
         // As `CHARACTERS` in `fonts/subset.py`.
         let punctuation = "\u{a0}\u{b0}\u{b7}\u{d7}\u{2013}\u{2014}\u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2026}";
-        let missing: String = (' '..='~')
-            .chain(punctuation.chars())
-            .filter(|&c| glyph(c).is_none())
-            .collect();
-        assert_eq!(missing, "");
+        let typed: String = (' '..='~').chain(punctuation.chars()).collect();
+        assert_eq!(not_in_font(&typed), "");
         // And no more: a character outside the list falls back to the empty box.
-        assert_eq!(glyph('\u{e9}'), None);
-    }
-
-    #[test]
-    fn the_font_has_every_character_of_the_screens_of_the_games() {
-        let games = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../games");
-        let mut screens = 0;
-        for game in std::fs::read_dir(games).unwrap() {
-            let Ok(files) = std::fs::read_dir(game.unwrap().path().join("ui")) else {
-                continue;
-            };
-            for file in files {
-                let path = file.unwrap().path();
-                let document = serde_json::from_str(&std::fs::read_to_string(&path).unwrap());
-                let mut all = vec![];
-                texts(&document.unwrap(), &mut all);
-                let missing: String = all
-                    .concat()
-                    .chars()
-                    .filter(|&c| glyph(c).is_none())
-                    .collect();
-                assert_eq!(missing, "", "{}", path.display());
-                screens += 1;
-            }
-        }
-        assert!(screens >= 3, "{screens} screens");
+        assert_eq!(not_in_font("caf\u{e9}"), "\u{e9}");
     }
 }

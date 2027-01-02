@@ -35,7 +35,7 @@ pub use document::{
     Align, Amount, Color, Content, Direction, MAX_DEPTH, MAX_NODES, MAX_TEXT, Node, Problem,
     Screen, WHITE,
 };
-pub use paint::{AtlasChange, Painter};
+pub use paint::{AtlasChange, Painter, not_in_font};
 pub use show::{Shown, ShownContent, Values};
 pub use tags::{Edges, Occlusion, Placed, Tag};
 pub use template::{Part, Template};

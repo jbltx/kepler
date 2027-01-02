@@ -26,7 +26,6 @@ apps/player/web/run.mjs 15
 crates/author/content/tests/load.rs 91
 crates/present/input/tests/remap.rs 2
 crates/present/input/tests/settings.rs 6
-crates/present/ui/src/paint.rs 1
 crates/sim/ugas/tests/behavior/adapter.rs 45
 crates/sim/ugas/tests/behavior/authority.rs 27
 crates/sim/ugas/tests/behavior/regressions.rs 9
