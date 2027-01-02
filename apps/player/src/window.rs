@@ -196,13 +196,19 @@ pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>
     }
 }
 
-/// Hands the controls the seat that the server gave, once it gave it or another one.
+/// Hands the controls the seat that the server gave, once it gave it or another one. `seated` is
+/// the seat in effect: none while the person watches, though the server keeps their seat, so that
+/// the seat is given again once they drive.
 pub fn seat<S: Show>(
     player: &Player<S>,
     controls: &mut impl Controls<S::Game>,
     seated: &mut Option<(u32, String)>,
 ) {
-    let seat = player.seat();
+    let watches = player.watches();
+    if watches {
+        controls.watch();
+    }
+    let seat = if watches { None } else { player.seat() };
     if seat != *seated {
         if let Some((number, role)) = &seat {
             controls.seat(*number, role);
@@ -211,16 +217,13 @@ pub fn seat<S: Show>(
         crate::web::help(&keys_of(player, controls));
         *seated = seat;
     }
-    if player.watches() {
-        controls.watch();
-    }
 }
 
 /// What the keys do for the person. Nothing while a server or a host runs the project and gave them
 /// no seat: who only watches steers nobody.
 #[cfg(any(target_arch = "wasm32", test))]
 pub fn keys_of<S: Show>(player: &Player<S>, controls: &impl Controls<S::Game>) -> String {
-    if player.is_owned() && player.seat().is_none() {
+    if player.is_owned() && (player.seat().is_none() || player.watches()) {
         return String::new();
     }
     controls.help()

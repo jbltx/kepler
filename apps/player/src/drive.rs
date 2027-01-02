@@ -1113,13 +1113,55 @@ bindings:
             player.advance(FRAME).unwrap();
             crate::window::seat(player, &mut drive, &mut seated);
             let own = player.values().text("own/instance").map(str::to_owned);
-            (own, drive.rig.as_ref().map(|rig| rig.name().to_owned()))
+            let rig = drive.rig.as_ref().map(|rig| rig.name().to_owned());
+            let actions: Vec<String> = drive.actions().values.into_keys().collect();
+            (own, rig, actions)
         };
-        let shown = |own: &str, camera: &str| (Some(own.to_owned()), Some(camera.to_owned()));
+        let shown = |own: &str, camera: &str| {
+            let actions = vec!["Hum".to_owned()];
+            (Some(own.to_owned()), Some(camera.to_owned()), actions)
+        };
         assert_eq!(hear(&mut player, "seat 1 pilot"), shown("thing-2", "mine"));
         assert_eq!(hear(&mut player, "seat 0 pilot"), shown("thing", "mine"));
         let watching = hear(&mut player, "watch");
-        assert_eq!(watching, (None, Some("first".into())));
+        assert_eq!(watching, (None, Some("first".into()), vec![]));
         assert!(player.watches());
+        // Given a seat again, the page drives with its keys and its role's camera.
+        assert_eq!(hear(&mut player, "seat 0 pilot"), shown("thing", "mine"));
+        assert!(!player.watches());
+    }
+
+    /// The server says that the person watches, and then that they drive, and keeps their seat
+    /// all along: once they drive, the keys send their role's actions again, through its camera.
+    #[test]
+    fn a_seat_kept_over_watching_drives_again() {
+        let project = two_seats();
+        let given = Given::default();
+        let player = Player::joined(seated_show(&project), Box::new(given.clone()));
+        let mut drive = Drive::new(&project);
+        let mut seated = None;
+        let mut say = |watches: bool| {
+            *given.0.borrow_mut() = (Some((1, "helper".into())), watches);
+            crate::window::seat(&player, &mut drive, &mut seated);
+            let rig = drive.rig.as_ref().map(|rig| rig.name().to_owned());
+            let actions: Vec<String> = drive.actions().values.into_keys().collect();
+            (
+                rig,
+                drive.actions().player,
+                actions,
+                crate::window::keys_of(&player, &drive),
+            )
+        };
+        let drives = (
+            Some("aside".to_owned()),
+            1,
+            vec!["Hum".to_owned()],
+            String::new(),
+        );
+        assert_eq!(say(false), drives);
+        let watching = (Some("first".to_owned()), 1, vec![], String::new());
+        assert_eq!(say(true), watching, "watch");
+        assert_eq!(say(true), watching, "the next frame");
+        assert_eq!(say(false), drives, "drive");
     }
 }
