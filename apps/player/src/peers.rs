@@ -297,7 +297,6 @@ impl<T: Closes> Shared<T> {
             }
             return;
         }
-        let has_started = self.is_complete();
         if std::mem::replace(&mut self.here[player], true) {
             // Only the first hello counts.
             return;
@@ -307,13 +306,14 @@ impl<T: Closes> Shared<T> {
         if let Err(e) = self.relay.send_to(from, Channel::Ordered, ours) {
             self.end(format!("can't send to the relay: {e}"));
         }
+        if !plays {
+            // Not one of ours, so they never stop us, at any moment: others of our count may have
+            // started already. Our hello tells them why they can't play.
+            return;
+        }
         let theirs = Some(&received.bytes)
             .filter(|bytes| bytes.len() <= MOST_HELLO)
             .and_then(|bytes| serde_json::from_slice::<Hello>(bytes).ok());
-        if !plays && (has_started || theirs.is_none()) {
-            // Not one of ours. Our hello told them, and those who play go on.
-            return;
-        }
         let why = match theirs {
             Some(theirs) => self.hello.differs(&theirs),
             None => Some("runs another version of Kepler".into()),
@@ -921,10 +921,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// A player past our count says hello too: both say that the counts differ, whoever came first.
-    /// Strangers and what they say cost a fixed amount, and can't end a run that started.
+    /// A player past our count says hello too. They stop and say that the counts differ, whoever
+    /// came first, and we go on. Two who are in each other's count both stop. Strangers and what
+    /// they say cost a fixed amount.
     #[test]
-    fn players_who_count_differently_both_say_so() {
+    fn players_who_count_differently_say_so() {
         let why = |player: &Player<ProjectShow>| player.peers().unwrap().over();
         for is_first in [true, false] {
             let mut net = Net::new(Impairments::NONE);
@@ -942,18 +943,20 @@ pub(crate) mod tests {
                 frame(&mut two);
                 frame(&mut three);
             }
-            let said = why(&two).unwrap();
-            assert_eq!(said, "player 2 counts 3 players, and this one counts 2");
+            assert_eq!(why(&two), None);
             let said = why(&three).unwrap();
             assert_eq!(said, "player 0 counts 2 players, and this one counts 3");
-            // One who comes after that learns it too.
+            // One in our count, who counts three too.
             let (mut late, _) = net.player(1, 3);
             for _ in 0..5 {
                 net.tick();
                 frame(&mut two);
                 frame(&mut late);
             }
-            assert!(why(&late).unwrap().contains("counts 2 players"));
+            let said = why(&two).unwrap();
+            assert_eq!(said, "player 1 counts 3 players, and this one counts 2");
+            let said = why(&late).unwrap();
+            assert_eq!(said, "player 0 counts 2 players, and this one counts 3");
         }
 
         let mut net = Net::new(Impairments::NONE);
@@ -1005,6 +1008,48 @@ pub(crate) mod tests {
                 1,
                 "{from:?}"
             );
+        }
+    }
+
+    /// The third comes before, between or after the two who expect two, and each hears the others
+    /// at another time: the two always play, and the third always stops.
+    #[test]
+    fn a_hello_past_the_count_stops_nobody_else_at_any_moment() {
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        // How many ticks lie between two who come, and who takes longer to hear the first hellos.
+        for (order, apart, slow) in orders
+            .into_iter()
+            .flat_map(|order| (0..3).map(move |apart| (order, apart)))
+            .flat_map(|(order, apart)| (0..3).map(move |slow| (order, apart, slow)))
+        {
+            let mut net = Net::new(Impairments::NONE);
+            let mut players = BTreeMap::new();
+            for at in 0..60 {
+                if let Some(&me) = order.get(players.len())
+                    && at >= players.len() * apart
+                {
+                    let count = if me == 2 { 3 } else { 2 };
+                    players.insert(me, net.player(me, count).0);
+                }
+                net.tick();
+                for (me, player) in &mut players {
+                    if *me != slow || at > 8 {
+                        frame(player);
+                    }
+                }
+            }
+            let over = |me| players[&me].peers().unwrap().over();
+            let case = format!("{order:?}, {apart} ticks apart, {slow} is slow");
+            assert_eq!((over(0), over(1)), (None, None), "{case}");
+            assert!(confirmed(&players[&0]) > 20, "{case}");
+            assert!(over(2).unwrap().contains("counts 2 players"), "{case}");
         }
     }
 
