@@ -1,0 +1,49 @@
+# A neutral project for the example of `sdk/examples/nearest`: two seekers on a floor, and two sought
+# bodies. The nearer one to the first seeker is behind a wall, so it rolls toward the other. The
+# second seeker sees both, and rolls toward the nearer.
+name = "nearest-field"
+documents = ["entities", "blocks/nearest/entities"]
+tick = ["nearest/Nearest"]
+
+[[blocks]]
+name = "nearest"
+path = "blocks/nearest"
+# An empty module: the loader only checks that it is there. The test cooks the example.
+code = "blocks/nearest/nearest.wasm"
+systems = ["Nearest"]
+
+[[bodies]]
+placement = "floor"
+shape = "box"
+half = [30, 1, 30]
+motion = "static"
+
+[[bodies]]
+placement = "wall"
+shape = "box"
+half = [0.2, 1.5, 3]
+motion = "static"
+
+[[bodies]]
+placement = "first"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+[[bodies]]
+placement = "second"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+[[bodies]]
+placement = "seen"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"
+
+[[bodies]]
+placement = "hidden"
+shape = "sphere"
+radius = 0.5
+motion = "dynamic"

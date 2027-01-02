@@ -1,0 +1,18 @@
+[package]
+name = "kepler-example-nearest"
+description = "An example of a system that moves bodies toward the nearest body each one sees"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-sdk = { workspace = true }

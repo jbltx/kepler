@@ -2009,6 +2009,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-example-nearest"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-grader"
 version = "0.0.0"
 dependencies = [
@@ -2217,6 +2224,7 @@ dependencies = [
  "kepler-cook",
  "kepler-ecs",
  "kepler-example-motion",
+ "kepler-example-nearest",
  "kepler-math",
  "kepler-physics",
  "kepler-project",

@@ -1,0 +1,29 @@
+kind: TagRegistry
+tags:
+  - tag: Seeker
+    description: Rolls toward the nearest body it sees
+  - tag: Sought
+    description: What seekers roll toward
+---
+kind: AttributeSet
+name: Plain
+attributes:
+  - name: Mass
+    defaultBaseValue: 1.0
+---
+kind: Controller
+name: Seeker
+attributeSets:
+  - name: Plain
+ownedTags: [Seeker]
+---
+kind: Controller
+name: Thing
+attributeSets:
+  - name: Plain
+---
+kind: Controller
+name: Sought
+attributeSets:
+  - name: Plain
+ownedTags: [Sought]

@@ -1,0 +1,21 @@
+kind: Scene
+name: Field
+placements:
+  - controller: Thing
+    instanceId: floor
+    position: [0, -1, 0]
+  - controller: Thing
+    instanceId: wall
+    position: [-3, 1.5, 0]
+  - controller: Seeker
+    instanceId: first
+    position: [0, 0.5, 0]
+  - controller: Seeker
+    instanceId: second
+    position: [0, 0.5, 10]
+  - controller: Sought
+    instanceId: seen
+    position: [8, 0.5, 0]
+  - controller: Sought
+    instanceId: hidden
+    position: [-5, 0.5, 0]

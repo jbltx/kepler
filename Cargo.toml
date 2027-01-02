@@ -15,6 +15,7 @@ members = [
     "sdk",
     "sdk/examples/combat",
     "sdk/examples/motion",
+    "sdk/examples/nearest",
     "sdk/tests/engine",
     "sdk/tests/mischief",
     "xtask",

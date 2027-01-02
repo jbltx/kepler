@@ -1,0 +1,5 @@
+name = "nearest"
+version = "1.0.0"
+about = "Rolls each seeker toward the nearest body it sees: the example of sdk/examples/nearest."
+license = "MIT"
+adds = ["entities/seekers.yaml"]
