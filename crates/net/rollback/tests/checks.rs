@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Fighters, Pad, Pair, TICK};
+use common::{Pad, Pair, Rivals, TICK};
 use kepler_ecs::{Resource, Schedule, World};
 use kepler_netsim::{Channel, Impairments, Network, Side, Transport};
 use kepler_replay::Game;
@@ -30,14 +30,14 @@ fn a_config_that_cant_work_is_refused() {
             ..Config::new(2, 0)
         },
     ] {
-        let refused = Session::new(Fighters::new(), config);
+        let refused = Session::new(Rivals::new(), config);
         assert!(matches!(refused, Err(Error::Config(_))), "{config:?}");
     }
 }
 
 #[test]
 fn a_session_waits_once_the_window_is_full() {
-    let mut session = Session::new(Fighters::new(), Config::new(2, 0)).unwrap();
+    let mut session = Session::new(Rivals::new(), Config::new(2, 0)).unwrap();
     // Nobody else sends: the first 2 ticks are known, then 8 more are guessed.
     let ran: Vec<bool> = (0..12).map(|_| session.advance().unwrap().ran).collect();
     assert_eq!(ran.iter().filter(|r| **r).count(), 10);
@@ -54,11 +54,11 @@ fn a_session_waits_once_the_window_is_full() {
 #[test]
 fn a_datagram_of_something_else_is_dropped() {
     let mut network = Network::symmetric(1, Impairments::NONE);
-    let mut session = Session::new(Fighters::new(), Config::new(2, 0)).unwrap();
+    let mut session = Session::new(Rivals::new(), Config::new(2, 0)).unwrap();
     let mut b = network.endpoint(Side::B);
     b.send(Channel::Datagram, b"hello".to_vec()).unwrap();
     b.send(Channel::Message, b"{}".to_vec()).unwrap();
-    let mut other = Session::new(Fighters::new(), Config::new(3, 2)).unwrap();
+    let mut other = Session::new(Rivals::new(), Config::new(3, 2)).unwrap();
     // From player 2, while the session reads player 1.
     other.send(0, &mut network.endpoint(Side::B)).unwrap();
     assert_eq!(session.receive(1, &mut network.endpoint(Side::A)), 0);
@@ -73,7 +73,7 @@ fn inputs_that_dont_fit_one_datagram_go_over_several() {
     };
     let mut pair = Pair::new(
         Network::symmetric(1, small),
-        [Fighters::new(), Fighters::new()],
+        [Rivals::new(), Rivals::new()],
         Config {
             window: 60,
             ..Config::new(2, 0)
@@ -99,7 +99,7 @@ fn inputs_that_dont_fit_one_datagram_go_over_several() {
 fn a_frame_without_a_local_input_holds_the_last() {
     let mut pair = Pair::new(
         Network::symmetric(1, Impairments::NONE),
-        [Fighters::new(), Fighters::new()],
+        [Rivals::new(), Rivals::new()],
         Config::new(2, 0),
     );
     let walk = Pad {
@@ -127,8 +127,8 @@ fn most_pads_limits_each_datagram_not_the_send() {
         most_pads: 1,
         ..Config::new(2, 0)
     };
-    let mut a = Session::new(Fighters::new(), config).unwrap();
-    let mut b = Session::new(Fighters::new(), Config { me: 1, ..config }).unwrap();
+    let mut a = Session::new(Rivals::new(), config).unwrap();
+    let mut b = Session::new(Rivals::new(), Config { me: 1, ..config }).unwrap();
     for _ in 0..4 {
         a.input(STILL);
         a.advance().unwrap();
@@ -142,7 +142,7 @@ fn most_pads_limits_each_datagram_not_the_send() {
 #[test]
 fn a_packet_whose_ticks_overflow_is_dropped() {
     let mut network = Network::symmetric(1, Impairments::NONE);
-    let mut session = Session::new(Fighters::new(), Config::new(2, 0)).unwrap();
+    let mut session = Session::new(Rivals::new(), Config::new(2, 0)).unwrap();
     for first in [u64::MAX, u64::MAX - 1] {
         let packet = format!(
             r#"{{"from":1,"ack":0,"first":{first},"pads":[{{"walk":[0,0],"fire":false}},{{"walk":[0,0],"fire":false}}]}}"#

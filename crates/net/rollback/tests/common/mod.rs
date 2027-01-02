@@ -23,36 +23,36 @@ pub struct Pad {
 
 /// A seeded stream, as a game keeps one in its state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Duel {
+struct Contest {
     position: [i64; 2],
     health: [i64; 2],
     random: u64,
 }
 
-impl Resource for Duel {
-    const NAME: &str = "test.duel";
+impl Resource for Contest {
+    const NAME: &str = "test.contest";
 }
 
-/// Two fighters on a line. A hit lands on a random draw from the state, so a rerun must restore
+/// Two rivals on a line. A hit lands on a random draw from the state, so a rerun must restore
 /// the stream too.
-pub struct Fighters {
+pub struct Rivals {
     world: World,
 }
 
-impl Fighters {
+impl Rivals {
     pub fn new() -> Self {
         let mut world = World::new();
-        world.set_resource(Duel {
+        world.set_resource(Contest {
             position: [-10, 10],
             health: [100, 100],
             random: 0x9e37_79b9_7f4a_7c15,
         });
-        Fighters { world }
+        Rivals { world }
     }
 }
 
-impl Game for Fighters {
-    const NAME: &'static str = "fighters";
+impl Game for Rivals {
+    const NAME: &'static str = "rivals";
     type Input = ();
     type Error = String;
 
@@ -73,20 +73,20 @@ impl Game for Fighters {
     }
 }
 
-impl Pads for Fighters {
+impl Pads for Rivals {
     type Pad = Pad;
 
     fn pads(&mut self, pads: &[Pad]) {
-        let mut duel = self.world.resource_mut::<Duel>();
+        let mut contest = self.world.resource_mut::<Contest>();
         for (i, pad) in pads.iter().enumerate() {
-            duel.position[i] += i64::from(pad.walk[0]);
-            duel.random = duel
+            contest.position[i] += i64::from(pad.walk[0]);
+            contest.random = contest
                 .random
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
-            let near = (duel.position[0] - duel.position[1]).abs() < 4;
-            if pad.fire && near && duel.random >> 62 != 0 {
-                duel.health[1 - i] -= 1 + (duel.random >> 60) as i64 % 5;
+            let near = (contest.position[0] - contest.position[1]).abs() < 4;
+            if pad.fire && near && contest.random >> 62 != 0 {
+                contest.health[1 - i] -= 1 + (contest.random >> 60) as i64 % 5;
             }
         }
     }

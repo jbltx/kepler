@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Fighters, Pad, Pair};
+use common::{Pad, Pair, Rivals};
 use kepler_netsim::{Impairments, Network};
 use kepler_replay::Game;
 use kepler_rollback::Config;
@@ -21,7 +21,7 @@ const LEFT: Pad = Pad {
 fn a_late_input_rolls_back_to_the_run_that_had_it_in_time() {
     let mut pair = Pair::new(
         Network::symmetric(1, Impairments::NONE),
-        [Fighters::new(), Fighters::new()],
+        [Rivals::new(), Rivals::new()],
         Config::new(2, 0),
     );
     for _ in 0..20 {
@@ -43,7 +43,7 @@ fn a_late_input_rolls_back_to_the_run_that_had_it_in_time() {
     }
 
     let end = pair.sessions[0].tick();
-    let in_time = pair.in_time(Fighters::new(), end);
+    let in_time = pair.in_time(Rivals::new(), end);
     pair.agree();
     for (tick, hash) in &pair.hashes[0] {
         assert_eq!(in_time[tick], *hash, "tick {tick}");

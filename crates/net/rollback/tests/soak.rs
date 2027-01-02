@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Fighters, Pair, Player, Walkers};
+use common::{Pair, Player, Rivals, Walkers};
 use kepler_netsim::{Chance, Impairments, Network};
 use kepler_rollback::Config;
 
@@ -31,16 +31,16 @@ fn play<G: kepler_rollback::Pads<Pad = common::Pad>>(
 }
 
 #[test]
-fn fighters_agree_on_every_confirmed_tick_over_lag_and_loss() {
+fn rivals_agree_on_every_confirmed_tick_over_lag_and_loss() {
     let frames = 4000;
     let mut pair = Pair::new(
         Network::symmetric(3, lag()),
-        [Fighters::new(), Fighters::new()],
+        [Rivals::new(), Rivals::new()],
         Config::new(2, 0),
     );
     let both = play(&mut pair, frames, 11);
     assert!(both > frames - 30, "only {both} ticks confirmed on both");
-    let in_time = pair.in_time(Fighters::new(), frames);
+    let in_time = pair.in_time(Rivals::new(), frames);
     for (tick, hash) in &pair.hashes[0] {
         assert_eq!(
             in_time[tick], *hash,
