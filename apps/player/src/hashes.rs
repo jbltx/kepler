@@ -25,7 +25,10 @@ pub fn pressed<S: Show>(
     ticks: u64,
 ) -> Result<Vec<u64>> {
     let played = run(show, controls, ticks, |tick| {
-        let now = presses.iter().filter(|press| press.tick == tick);
+        let from = presses.partition_point(|press| press.tick < tick);
+        let now = presses[from..]
+            .iter()
+            .take_while(|press| press.tick == tick);
         Some(now.map(|press| (press.key.as_str(), press.down)).collect())
     });
     Ok(played?.0)
