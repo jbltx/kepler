@@ -1,5 +1,5 @@
 {
-  "$comment": "Which round it is, and the keys. A screen of a project shows the resources of its blocks, by their own names.",
+  "$comment": "What the hero has, the fireball, which round it is, and the keys. own/<name> is an attribute, a tag or an ability of whom the person plays. Who only watches sees the round.",
   "kind": "Screen",
   "name": "Hud",
   "root": {
@@ -10,6 +10,28 @@
         "padding": 14,
         "gap": 6,
         "children": [
+          {
+            "when": "own",
+            "gap": 6,
+            "children": [
+              { "text": "Health {own/Health} / {own/Health/max}", "size": 20, "color": "#56d65c" },
+              { "bar": "own/Health", "max": "own/Health/max", "width": 240, "height": 10, "color": "#56d65c", "background": "#00000099" },
+              {
+                "when": "own/State.CanCast",
+                "gap": 6,
+                "children": [
+                  { "text": "Mana {own/Mana} / {own/Mana/max}", "size": 20, "color": "#5cacff" },
+                  { "bar": "own/Mana", "max": "own/Mana/max", "width": 240, "height": 10, "color": "#5cacff", "background": "#00000099" },
+                  { "text": "Fireball: casting", "size": 20, "color": "#ffd65a", "when": "own/FireballAbility/active" },
+                  { "text": "Fireball in {own/FireballAbility/cooldown:1} s", "size": 20, "color": "#c8965a", "when": "own/FireballAbility/cooling" },
+                  { "text": "Fireball: ready", "size": 20, "color": "#ffbe28", "when": "own/FireballAbility/ready" },
+                  { "text": "Fireball: not enough Mana", "size": 20, "color": "#c8965a", "when": "own/FireballAbility/short" },
+                  { "text": "Fireball: not now", "size": 20, "color": "#c8965a", "when": "own/FireballAbility/blocked" },
+                  { "bar": "own/FireballAbility/cooled", "max": 1, "width": 240, "height": 6, "color": "#ffbe28", "background": "#00000099" }
+                ]
+              }
+            ]
+          },
           { "text": "Round {rounds_clock}", "size": 20, "color": "#ffffff" },
           { "text": "W A S D: walk    Left click: fireball    R: next round, once this one is over", "size": 14, "color": "#ffffffa0" }
         ]
