@@ -99,6 +99,8 @@ pub fn project() -> Project {
         roles: vec![],
         figures: vec![],
         cameras: vec![],
+        sound_table: None,
+        state_table: None,
     }
 }
 
