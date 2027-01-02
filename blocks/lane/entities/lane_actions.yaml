@@ -1,0 +1,17 @@
+# What a player sends to walk and jump the unit they control along its line. An action that they
+# don't send is 0.
+kind: InputAction
+name: LaneWalk
+# Along the line from -1 to 1: 1 walks to its second end, -1 to its first.
+valueType: Axis1D
+---
+kind: InputAction
+name: LaneJump
+# Any value but 0 jumps, from the ground.
+valueType: Digital
+---
+kind: InputActionSet
+name: Laning
+actions:
+  - LaneWalk
+  - LaneJump

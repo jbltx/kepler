@@ -1,0 +1,21 @@
+{
+  "seed": "0000000000000007",
+  "steps": [
+    { "observe": "start" },
+    { "expect": "lane-1", "attributes": { "LaneSpeed": 3, "LaneJumpHeight": 1 } },
+    { "set": { "LaneWalk": -1 }, "player": 1 },
+    { "advance": 1.0 },
+    { "observe": "walked-to-the-first-end" },
+    { "set": { "LaneWalk": 1 }, "player": 1 },
+    { "advance": 1.0 },
+    { "observe": "walked-back" },
+    { "set": { "LaneWalk": 0, "LaneJump": 1 }, "player": 1 },
+    { "advance": 0.1 },
+    { "set": { "LaneJump": 0 }, "player": 1 },
+    { "advance": 0.3 },
+    { "observe": "in-the-air" },
+    { "advance": 1.0 },
+    { "observe": "landed" },
+    { "expect": "lane-1", "attributes": { "LaneSpeed": 3, "LaneJumpHeight": 1 } }
+  ]
+}

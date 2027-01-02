@@ -1,0 +1,18 @@
+name = "lane"
+version = "1.0.0"
+about = "Units walk to both sides of a line and jump, stay between its ends, and face another unit."
+license = "MIT"
+adds = [
+    "entities/lane_actions.yaml",
+    "entities/lane_attribute_set.yaml",
+    "playtests/walk-and-jump.json",
+    "systems/lane/Cargo.toml",
+    "systems/lane/src/lib.rs",
+    "systems/lane/src/lane.rs",
+]
+
+[[system]]
+name = "Lane"
+crate = "lane"
+reads = { components = ["lane_line", "lane_face"] }
+writes = { components = ["lane_facing"] }

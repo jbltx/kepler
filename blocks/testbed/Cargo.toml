@@ -17,6 +17,7 @@ doctest = false
 [dev-dependencies]
 kepler-block-chase = { path = "../chase/systems/chase" }
 kepler-block-hits = { path = "../hits/systems/hits" }
+kepler-block-lane = { path = "../lane/systems/lane" }
 kepler-block-minds = { path = "../minds/systems/minds" }
 kepler-block-moves = { path = "../moves/systems/moves" }
 kepler-block-perception = { path = "../perception/systems/perception" }
@@ -28,6 +29,7 @@ kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
 kepler-project = { workspace = true }
+kepler-protocol = { workspace = true }
 kepler-replay = { workspace = true }
 kepler-runtime = { path = "../../crates/sim/runtime" }
 kepler-script = { workspace = true, features = ["wasm"] }

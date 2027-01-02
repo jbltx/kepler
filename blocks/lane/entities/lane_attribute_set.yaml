@@ -1,0 +1,21 @@
+# How fast a unit walks along its line, and how high it jumps. Give this set to the controller of
+# each unit that a player may walk along a line.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: LaneAttributeSet
+attributes:
+  - name: LaneSpeed
+    defaultBaseValue: 3.0
+    category: Statistic
+    metadata:
+      displayName: Lane speed
+      description: How fast the unit walks along its line with a whole action, in metres per second
+  - name: LaneJumpHeight
+    defaultBaseValue: 1.0
+    category: Statistic
+    metadata:
+      displayName: Jump height
+      description: How high the unit jumps from the ground, in metres
+metadata:
+  displayName: Lane
+  description: How a player walks and jumps a unit along a line

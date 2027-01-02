@@ -5,6 +5,7 @@ documents = [
     "entities",
     "blocks/chase/entities",
     "blocks/hits/entities",
+    "blocks/lane/entities",
     "blocks/minds/entities",
     "blocks/moves/entities",
     "blocks/perception/entities",
@@ -18,12 +19,14 @@ documents = [
 # The rounds after those: a unit that goes down in this tick is out of the next one's perception.
 # The hits before the moves: a hit that gives MoveStop stops the move in its tick.
 # The moves after them: a move stops in the tick its unit got MoveStop.
+# The lane before the hits: a push of a hit then moves the unit on, while MoveStop leaves it be.
 tick = [
     "perception/Perception",
     "minds/Mind",
     "chase/Chase",
     "reach/Reach",
     "walk/Walk",
+    "lane/Lane",
     "rounds/Rounds",
     "rounds/Match",
     "hits/Hits",
@@ -41,6 +44,12 @@ name = "hits"
 path = "blocks/hits"
 code = "blocks/hits/systems/hits/Cargo.toml"
 systems = ["Hits"]
+
+[[blocks]]
+name = "lane"
+path = "blocks/lane"
+code = "blocks/lane/systems/lane/Cargo.toml"
+systems = ["Lane"]
 
 [[blocks]]
 name = "minds"
@@ -238,4 +247,28 @@ motion = "static"
 placement = "right"
 shape = "box"
 half = [0.4, 0.4, 0.4]
+motion = "static"
+
+[[bodies]]
+placement = "lane-1"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "lane-2"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "lane-3"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "lane-floor"
+shape = "box"
+half = [10, 0.5, 5]
 motion = "static"

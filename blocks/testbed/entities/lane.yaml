@@ -1,0 +1,51 @@
+# The lane block in the testbed: two units on one line along +X, from x = -5 to x = 5 at z = 200,
+# far from the others. Players 1 and 2 control them. Each carries the hits block's testbed moves,
+# whose `Shove` pushes at 3 m/s and holds with MoveStop for 6 ticks.
+kind: Controller
+name: Laner
+attributeSets:
+  - name: LaneAttributeSet
+  - name: HitsAttributeSet
+  - name: ThingSet
+abilities:
+  - abilityClass: Shove
+  - abilityClass: MoveStopAbility
+---
+kind: GameplayEffect
+name: HighJump
+durationPolicy: Infinite
+modifiers:
+  - attribute: LaneJumpHeight
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 2.0
+---
+kind: GameplayEffect
+name: LaneRush
+durationPolicy: Infinite
+modifiers:
+  - attribute: LaneSpeed
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 6.0
+---
+kind: Scene
+name: Lane
+placements:
+  # The floor of the testbed ends at z = 50: the lanes have their own.
+  - controller: Ground
+    instanceId: lane-floor
+    position: [0, -0.5, 201]
+  - controller: Laner
+    instanceId: lane-1
+    position: [-0.6, 0.4, 200]
+    playerIndex: 1
+  - controller: Laner
+    instanceId: lane-2
+    position: [0.6, 0.4, 200]
+    playerIndex: 2
+  - controller: Laner
+    instanceId: lane-3
+    position: [0, 0.4, 203]
