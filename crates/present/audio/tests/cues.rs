@@ -196,3 +196,18 @@ fn open_asks_rodio_on_every_platform() {
         Err(e) => assert!(e.starts_with("no sound: "), "{e}"),
     }
 }
+
+#[test]
+fn what_plays_says_what_it_was_made_with() {
+    use kepler_audio::{Graph, space};
+    assert_eq!(Graph::new(RATE, 60).rate(), RATE);
+    let quiet = space::Space {
+        doppler: 0.0,
+        ..space::Space::default()
+    };
+    assert_eq!(space::Scene::new(quiet).space(), &quiet);
+    // The player opens the sounds again from a silent one, once the person lets it play.
+    let audio = Audio::silent(sounds()).with_space(quiet);
+    assert_eq!(audio.sounds(), &sounds());
+    assert_eq!(Voices::new(sounds()).sounds(), &sounds());
+}
