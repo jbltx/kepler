@@ -19,7 +19,8 @@ const USAGE: &str = "usage: kepler build <project folder> [--out <folder>] [--no
   blocks' systems as native code. Use `kepler play` while you edit, and this to ship.
 
   --out <folder>   where the crate and the player go, by default build/<project name>
-  --no-compile     writes the crate and copies the data, but doesn't run cargo
+  --no-compile     cooks the blocks, writes the crate and copies the data, but doesn't
+                   compile the player
 
 Exit codes:
   0  built
@@ -500,7 +501,8 @@ fn manifest(name: &str, engine: &Path, blocks: &[Linked]) -> String {
 /// The main.rs of the generated crate: it hands each block's systems to the player, by name.
 fn main_rs(blocks: &[Linked]) -> String {
     let mut text = String::from(
-        "//! Made by `kepler build`: the player of a project, with its blocks' systems linked in.\n\n\
+        "//! Made by `kepler build`: the player of a project, with its blocks' systems linked in.\n\
+         //! Changed a block's code? Run it again: each number names the code in replays.\n\n\
          const NATIVES: kepler_player::Natives = &[\n",
     );
     for block in blocks {
