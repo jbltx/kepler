@@ -3,7 +3,8 @@ use kepler_math::Vec3;
 /// By columns, as shaders want it.
 pub(crate) type Matrix = [[f32; 4]; 4];
 
-pub(crate) const NEAR: f32 = 0.1;
+/// How far from the eye the picture begins: nothing nearer shows.
+pub const NEAR: f32 = 0.1;
 pub(crate) const FAR: f32 = 1000.0;
 
 /// Where the picture is taken from, and its light.

@@ -37,7 +37,7 @@ pub use renderer::{Culling, Renderer};
 pub use shadow::ShadowBudget;
 pub use skin::{MorphTarget, Morphs, Skin};
 pub use stats::{Culled, Heard, Stats, Times};
-pub use view::View;
+pub use view::{NEAR, View};
 
 use kepler_math::{Quat, Transform, Vec3};
 use std::sync::Arc;
