@@ -2,7 +2,8 @@
 //! `KnockedOutEffect`, and so `State.Dead`, and leaves every region. It loses a life, and stands up
 //! again after `StandUpDelay` while it has lives left. A round ends once one team or none has a
 //! unit that stands or will stand up again: the units of that team get `RoundWonEffect`, the others
-//! `RoundLostEffect`. Then a player's `RoundsRestart` starts the next round.
+//! `RoundLostEffect`. A unit with `rounds_cue` also tells its end as a gameplay cue, once. Then a
+//! player's `RoundsRestart` starts the next round.
 //!
 //! All of it is in the world: the clock of the round, who is down until when, and the handle of
 //! each effect that the block applied.
@@ -16,6 +17,9 @@ use kepler_sdk::{Access, EffectHandle, Entity, Pose, System, Tick, component, re
 const TEAM: &str = "rounds_team";
 /// `[x, y, z]`: where the unit's body stands up, and starts each round. Only read.
 const SPAWN: &str = "rounds_spawn";
+/// `[1]`: the unit tells the end of each round as a gameplay cue. `[0]` or none keeps it quiet.
+/// Only read.
+const CUE: &str = "rounds_cue";
 /// `[lives]`: how often the unit can still go down. Without it, once.
 const LIVES: &str = "rounds_lives";
 /// `[lives]`: [`LIVES`] when the block first met the unit. Each round starts with it.
@@ -37,6 +41,8 @@ const KNOCKED_OUT: &str = "KnockedOutEffect";
 const STAND_UP: &str = "StandUpEffect";
 const WON: &str = "RoundWonEffect";
 const LOST: &str = "RoundLostEffect";
+const WON_CUE: &str = "RoundWonCueEffect";
+const LOST_CUE: &str = "RoundLostCueEffect";
 const RESTART: &str = "RoundsRestart";
 
 /// Ticks in a second: the runtime ticks 60 times a second.
@@ -49,7 +55,7 @@ const FOR_GOOD: f64 = -1.0;
 pub struct Rounds;
 
 impl System for Rounds {
-    const READS: &'static [Access] = &[component(TEAM), component(SPAWN)];
+    const READS: &'static [Access] = &[component(TEAM), component(SPAWN), component(CUE)];
     const WRITES: &'static [Access] = &[
         component(LIVES),
         component(START),
@@ -180,11 +186,27 @@ fn end_if_decided(tick: &mut Tick, units: &[Entity]) {
         let Some(team) = team(tick, unit) else {
             continue;
         };
-        let effect = if Some(team) == winner { WON } else { LOST };
+        let (effect, cue) = if Some(team) == winner {
+            (WON, WON_CUE)
+        } else {
+            (LOST, LOST_CUE)
+        };
         // A rule can refuse it, such as with a tag that blocks it. The round is over all the same.
         let handle = tick.apply_effect(unit, effect).map_or(0.0, number);
         tick.set(RESULT, unit, &[handle]);
+        // Instant, so that its cue is told once, in this tick: the outcome that stays in the world
+        // keeps the block from ending the round again.
+        if tells_cue(tick, unit) {
+            let _ = tick.apply_effect(unit, cue);
+        }
     }
+}
+
+/// Whether the game wants the unit's end of a round heard.
+fn tells_cue(tick: &Tick, unit: Entity) -> bool {
+    tick.get(CUE, unit)
+        .and_then(|c| c.first().copied())
+        .is_some_and(|c| c != 0.0)
 }
 
 fn team(tick: &Tick, unit: Entity) -> Option<f64> {

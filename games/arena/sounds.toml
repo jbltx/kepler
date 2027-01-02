@@ -1,7 +1,7 @@
 # Which sound each cue of arena plays. Each path is relative to this table.
 #
-# The cues come from effects: the burn of the lava, the cost of a fireball and the damage. Nothing
-# tells `GameplayCue.Round.Won` or `GameplayCue.Round.Lost` in the project yet.
+# The cues come from effects: the burn of the lava, the cost of a fireball, the damage, and the end
+# of a round for the hero.
 #
 # Each volume brings its file near -19 LUFS. The loudness of each file, measured with `ffmpeg -af
 # ebur128`, is in its comment. An entry for one effect comes before the one for any effect.

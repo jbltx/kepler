@@ -10,7 +10,9 @@ use kepler_physics::Physics;
 use kepler_replay::Game;
 use kepler_runtime::{Actions, Runtime};
 use kepler_script::Table;
-use kepler_ugas::{AttributeId, EffectId, EffectSpec, TagId, apply_from_world};
+use kepler_ugas::{
+    AttributeId, CueKind, EffectId, EffectSpec, Event, EventKind, Events, TagId, apply_from_world,
+};
 use support::{component, cooked, entity, native, start_with};
 
 /// The default `StandUpDelay`, in ticks.
@@ -260,6 +262,123 @@ fn a_restart_starts_the_next_round_as_the_first_one_started() {
     assert_eq!(outcome(&runtime), Some(vec![]));
 }
 
+/// The cue events of the last tick.
+fn cues(runtime: &Runtime) -> Vec<Event> {
+    let events = runtime.world().resource::<Events>();
+    (events.as_slice().iter())
+        .filter(|e| matches!(e.kind, EventKind::Cue { .. }))
+        .copied()
+        .collect()
+}
+
+/// Who told which cue, and how.
+fn told(runtime: &Runtime, events: &[Event]) -> Vec<(String, String, CueKind)> {
+    let names = ["hero", "foe-1", "foe-2"];
+    let name = |e: &Event| names.into_iter().find(|n| entity(runtime, n) == e.target);
+    let tag = |id| {
+        ["GameplayCue.Round.Won", "GameplayCue.Round.Lost"]
+            .into_iter()
+            .find(|t| TagId::of(t) == id)
+    };
+    (events.iter())
+        .map(|e| {
+            let EventKind::Cue { kind, tag: id } = e.kind else {
+                unreachable!()
+            };
+            let who = name(e).unwrap_or("?").to_owned();
+            (who, tag(id).unwrap_or("?").to_owned(), kind)
+        })
+        .collect()
+}
+
+/// Ticks, and gives the new cue events of each tick, as a presenter hears them: an event that a
+/// system sends after UGAS's tick stays into the next tick, and the presenter drops what it had.
+fn ticks_with_cues(runtime: &mut Runtime, ticks: u32) -> Vec<Event> {
+    let mut all = vec![];
+    let mut had = cues(runtime);
+    for _ in 0..ticks {
+        runtime.tick().unwrap();
+        let now = cues(runtime);
+        all.extend(now.iter().filter(|e| !had.contains(e)));
+        had = now;
+    }
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    all
+}
+
+fn told_end(who: &str, tag: &str) -> (String, String, CueKind) {
+    (who.to_owned(), tag.to_owned(), CueKind::Execute)
+}
+
+#[test]
+fn a_unit_with_rounds_cue_tells_its_end_once_per_round() {
+    let mut runtime = native("rounds-cue");
+    teams(&mut runtime);
+    set(&mut runtime, "rounds_cue", "hero", &[1.0]);
+    set(&mut runtime, "rounds_cue", "foe-1", &[1.0]);
+    set(&mut runtime, "rounds_cue", "foe-2", &[0.0]);
+    fell(&mut runtime, "foe-1");
+    assert_eq!(ticks_with_cues(&mut runtime, 3), []);
+    fell(&mut runtime, "foe-2");
+    let end = ticks_with_cues(&mut runtime, 1);
+    assert_eq!(
+        told(&runtime, &end),
+        [
+            told_end("hero", "GameplayCue.Round.Won"),
+            told_end("foe-1", "GameplayCue.Round.Lost"),
+        ]
+    );
+    // Over: nothing more, and the restart tells nothing.
+    assert_eq!(ticks_with_cues(&mut runtime, DELAY), []);
+    restart(&mut runtime);
+    assert_eq!(ticks_with_cues(&mut runtime, 1), []);
+    assert_eq!(outcome(&runtime), Some(vec![]));
+    // The next round tells its own end, once.
+    let values = BTreeMap::new();
+    runtime.input(&Actions { player: 0, values }).unwrap();
+    fell(&mut runtime, "hero");
+    let end = ticks_with_cues(&mut runtime, 10);
+    assert_eq!(
+        told(&runtime, &end),
+        [
+            told_end("hero", "GameplayCue.Round.Lost"),
+            told_end("foe-1", "GameplayCue.Round.Won"),
+        ]
+    );
+}
+
+#[test]
+fn a_round_end_is_told_once_across_a_snapshot_and_ticks_run_again() {
+    let mut runtime = native("rounds-cue-again");
+    teams(&mut runtime);
+    set(&mut runtime, "rounds_cue", "hero", &[1.0]);
+    ticks(&mut runtime, 2);
+    let before = runtime.world().save().unwrap();
+    fell(&mut runtime, "foe-1");
+    fell(&mut runtime, "foe-2");
+    let first = ticks_with_cues(&mut runtime, 30);
+    assert_eq!(
+        told(&runtime, &first),
+        [told_end("hero", "GameplayCue.Round.Won")]
+    );
+    let after = runtime.world().save().unwrap();
+
+    // Run again from before the end, as a client that corrects its prediction: the end tick tells
+    // the same event, which a presenter that had it drops, and no other.
+    runtime.world_mut().load(&before).unwrap();
+    fell(&mut runtime, "foe-1");
+    fell(&mut runtime, "foe-2");
+    assert_eq!(ticks_with_cues(&mut runtime, 30), first);
+
+    // From a snapshot after the end, the round stays over and tells nothing.
+    runtime.world_mut().load(&after).unwrap();
+    assert_eq!(ticks_with_cues(&mut runtime, DELAY), []);
+    assert_eq!(outcome(&runtime), Some(vec![1.0, 1.0]));
+    let mut fresh = native("rounds-cue-loaded");
+    fresh.world_mut().load(&after).unwrap();
+    assert_eq!(ticks_with_cues(&mut fresh, DELAY), []);
+}
+
 /// The block's crate cooked to wasm gives the bits of the native one.
 #[test]
 fn wasm_and_native_agree() {
@@ -268,6 +387,7 @@ fn wasm_and_native_agree() {
         teams(&mut runtime);
         set(&mut runtime, "rounds_lives", "hero", &[2.0]);
         set(&mut runtime, "rounds_spawn", "hero", &HOME);
+        set(&mut runtime, "rounds_cue", "hero", &[1.0]);
         (0..600)
             .map(|tick| {
                 match tick {

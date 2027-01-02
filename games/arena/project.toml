@@ -122,11 +122,12 @@ shape = "box"
 half = [0.4, 0.4, 0.4]
 motion = "dynamic"
 
-# Team 1 is the hero's, team 2 the goblins'. The goblins look along +Z until they chase.
+# Team 1 is the hero's, team 2 the goblins'. The goblins look along +Z until they chase. Only the
+# hero tells its end of a round as a cue: whoever plays hears won or lost, never both.
 [[starts]]
 scene = "Arena"
 placement = "player-1"
-components = { walk_driver = [0], perception_side = [1], rounds_team = [1], rounds_lives = [2], rounds_spawn = [0, 0.4, -8] }
+components = { walk_driver = [0], perception_side = [1], rounds_team = [1], rounds_lives = [2], rounds_spawn = [0, 0.4, -8], rounds_cue = [1] }
 
 [[starts]]
 scene = "Arena"
