@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The flag of a person who has an entity, and what each name of it begins with.
 const OWN: &str = "own";
 
-/// What an ability does now. Exactly one holds for each ability that the entity has.
+/// What an ability does now. Exactly one holds for each ability that the entity has, over all its
+/// grants of it.
 const STATES: [&str; 5] = ["active", "cooling", "blocked", "short", "ready"];
 
 /// The names of a project's documents that its screens may show of the person's own entity.
@@ -106,15 +107,17 @@ impl Own {
         let now = Time::from_ticks(world.tick());
         for name in &self.abilities {
             let id = AbilityId::of(name);
-            let Some(grant) = view.grants().iter().find(|g| g.ability == id) else {
+            let grants = view.grants().iter().filter(|g| g.ability == id);
+            let grants: Vec<&Grant> = grants.collect();
+            if grants.is_empty() {
                 continue;
-            };
+            }
             let content = kepler_ugas::content_of(world);
             let Some(ability) = content.ability(id) else {
                 continue;
             };
             let cooldown = Cooldown::of(world, &view, ability, now);
-            let state = state(world, &view, grant, ability, cooldown.is_on);
+            let state = state(world, &view, &grants, ability, cooldown.is_on);
             values.set_flag(&format!("{OWN}/{name}/{state}"), true);
             if let Some((left, over)) = cooldown.time {
                 values.set_number(&format!("{OWN}/{name}/cooldown"), left);
@@ -177,11 +180,17 @@ impl Cooldown {
     }
 }
 
-/// Which of [`STATES`] holds: what keeps the ability from starting, by the checks of UGAS §8.3.
+/// Which of [`STATES`] holds for all `grants` of the ability, by the checks of UGAS §8.3. The first
+/// of these counts:
+///
+/// 1. `active`: one of them runs.
+/// 2. `cooling`, then `blocked`: the cooldown and the tags are the same for each grant.
+/// 3. `ready`: the entity can pay for one of them, at the level of that grant.
+/// 4. `short`: it can pay for none.
 fn state(
     world: &World,
     view: &View<'_>,
-    grant: &Grant,
+    grants: &[&Grant],
     ability: &AbilityDef,
     is_cooling: bool,
 ) -> &'static str {
@@ -195,12 +204,10 @@ fn state(
         })
     };
     let can_pay = ability.cost.is_none_or(|effect| {
-        view.affordable(EffectSpec {
-            effect,
-            level: grant.level,
-        })
+        let mut levels = grants.iter().map(|grant| grant.level);
+        levels.any(|level| view.affordable(EffectSpec { effect, level }))
     });
-    if view.is_active(grant.handle) {
+    if grants.iter().any(|grant| view.is_active(grant.handle)) {
         "active"
     } else if is_cooling {
         "cooling"

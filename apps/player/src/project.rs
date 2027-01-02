@@ -1173,6 +1173,52 @@ ownedTags: [State.Able]
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// The flags of an ability are those of all its grants: one that runs counts before the others,
+    /// and one that the entity can pay for before those that cost too much.
+    #[test]
+    fn a_screen_shows_every_grant_of_an_ability() {
+        use kepler_ugas::content::AbilityGrant;
+        let folder = owned("grants");
+        let field = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&field).unwrap();
+        // Level 1 costs 60, more than the 50 that it has. Level 2 costs 30.
+        let cost = "{type: ScalableFloat, value: -30}";
+        assert!(text.contains(cost));
+        let scaled = "{type: ScalableFloat, value: -30, curveInput: Level, curve: DashPrice}";
+        let curve = "
+---
+kind: Curve
+name: DashPrice
+points: [{in: 1, out: 2}, {in: 2, out: 1}]
+";
+        std::fs::write(&field, text.replace(cost, scaled) + curve).unwrap();
+        let mut show = show_of(&folder);
+        let mut game = show.start();
+        let own = game.runtime().entity("thing-1").unwrap();
+        assert_eq!(dash(&show.values(&game)), ["short"]);
+
+        let second = AbilityGrant {
+            level: std::num::NonZeroU32::new(2).unwrap(),
+            ..AbilityGrant::new(kepler_ugas::AbilityId::of("Dash"))
+        };
+        let second = kepler_ugas::grant(game.world_mut(), own, second).unwrap();
+        assert_eq!(dash(&show.values(&game)), ["ready"], "the second is paid");
+
+        kepler_ugas::activate(game.world_mut(), own, second, None).unwrap();
+        let values = show.values(&game);
+        assert_eq!(dash(&values), ["active"], "the first is idle");
+        assert_eq!(values.number("own/Energy"), Some(20.0));
+        for _ in 0..60 {
+            game.tick().unwrap();
+        }
+        assert_eq!(dash(&show.values(&game)), ["cooling"]);
+        for _ in 0..62 {
+            game.tick().unwrap();
+        }
+        assert_eq!(dash(&show.values(&game)), ["short"], "20 pays for neither");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// A name that the documents lack is refused as the screen is read.
     #[test]
     fn a_screen_that_names_nothing_of_the_own_entity_is_refused() {

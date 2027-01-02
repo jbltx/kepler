@@ -294,10 +294,10 @@ Planted feet are held where they touch the ground, in any state. Nothing of this
 | `own/<ability>/active` | The ability runs |
 | `own/<ability>/cooling` | It doesn't run, and is on cooldown |
 | `own/<ability>/blocked` | Neither, but a tag or another ability keeps it from starting |
-| `own/<ability>/short` | None of these, but the entity can't pay its cost |
+| `own/<ability>/short` | None of these, but the entity can't pay its cost, at the level of any grant |
 | `own/<ability>/ready` | None of these: it can start |
 
-The own entity is the first placement of the scenes that the role of the person's seat `controls`. Without a server, that is the first role. Exactly one of the five flags of an ability holds for an entity that has it.
+The own entity is the first placement of the scenes that the role of the person's seat `controls`. Without a server, that is the first role. Exactly one of the five flags of an ability holds for an entity that has it. With several grants of it, one that runs makes it `active`, and one that the entity can pay for makes it `ready`.
 
 Someone who watches, or whose role controls nothing, has no own entity: each `own` flag is off, and each `own` number shows as `-`. Put `"when": "own"` on a box to hide it from them. An attribute or ability that the own entity lacks shows the same way.
 
