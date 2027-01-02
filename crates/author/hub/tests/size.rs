@@ -37,23 +37,27 @@ unsafe impl GlobalAlloc for Counting {
 static COUNTING: Counting = Counting;
 
 const MIB: usize = 1 << 20;
-const CHANGES: u64 = 1000;
+const CHANGES: u64 = 150;
+/// What the log and memory may take for each change: it takes about 300 bytes.
+const EACH: usize = 2 * 1024;
 
 fn used() -> usize {
     USED.load(Relaxed)
 }
 
-/// As whole versions they would be 4 GB.
+/// As whole versions they would be 80 MB. The bounds are for each change and in documents, so
+/// that 150 changes of half a megabyte check as much as more changes of a larger one.
 ///
-/// An edit of such a document takes half a second in a debug build, mostly to find its lines in the
-/// file. So most of the changes here come by hand. The hub logs both in the same way.
+/// An edit of such a document takes a tenth of a second in a debug build, mostly to find its lines
+/// in the file. So most of the changes here come by hand. The hub logs both in the same way.
 #[test]
-fn a_thousand_small_changes_of_a_large_document_stay_small() {
-    let text = "It burns, and then it burns more. ".repeat(3700);
+fn small_changes_of_a_large_document_stay_small() {
+    let text = "It burns, and then it burns more. ".repeat(500);
     let things: Vec<_> = (0..32).map(|i| json!({ "x": i, "text": text })).collect();
     let document = json!({ "count": 0, "end": "000000", "things": things });
     let mut text = serde_json::to_string_pretty(&document).unwrap();
-    assert!((3 * MIB..4 * MIB).contains(&text.len()), "{}", text.len());
+    let len = text.len();
+    assert!((MIB / 2..MIB).contains(&len), "{len}");
     drop((document, things));
     let count = text.find("000000").unwrap();
     let project = Project::new(&[("big.json", &text)]);
@@ -65,7 +69,7 @@ fn a_thousand_small_changes_of_a_large_document_stay_small() {
     ada.read(&mut hub, "big.json#/end");
     for i in 1..=CHANGES {
         let end = format!("{i:06}");
-        if i % 100 == 0 {
+        if i % 50 == 0 {
             // At two places that are far apart.
             let changes = vec![
                 set("big.json#/end", json!(end)),
@@ -84,21 +88,26 @@ fn a_thousand_small_changes_of_a_large_document_stay_small() {
     let (memory, most) = (used() - before, MOST.load(Relaxed) - before);
     let log = std::fs::metadata(project.root.join(LOG)).unwrap().len();
     drop(hub);
-    assert!(memory < 50 * MIB, "{memory} bytes in memory");
+    println!("{memory} bytes in memory, {most} at most, {log} in the log, of {len}");
+    let changes = usize::try_from(CHANGES).unwrap();
+    assert!(
+        memory < 2 * len + changes * EACH,
+        "{memory} bytes in memory"
+    );
     // One edit needs the document a few times, but only while it runs.
-    println!("{memory} bytes in memory, {most} at most, {log} in the log");
-    assert!(most < 100 * MIB, "{most} bytes at most");
-    assert!(log < 50 * MIB as u64, "{log} bytes in the log");
+    assert!(most < 25 * len, "{most} bytes at most");
+    let log = usize::try_from(log).unwrap();
+    assert!(log < len + changes * EACH, "{log} bytes in the log");
 
     // Opening it doesn't take more for a moment either.
     let before = used();
     MOST.store(before, Relaxed);
     let hub = &mut project.open();
     let (memory, most) = (used() - before, MOST.load(Relaxed) - before);
-    assert!(memory < 50 * MIB && most < 50 * MIB, "{memory}, {most}");
+    assert!(memory < 2 * len && most < 15 * len, "{memory}, {most}");
     // All that happened is still there.
     let mut bob = Agent::join(hub, "bob");
-    for revision in [0, 1, 99, 100, 500, 999, CHANGES] {
+    for revision in [0, 1, 49, 50, 100, 149, CHANGES] {
         let end = bob.at(hub, "big.json#/end", revision).unwrap();
         assert_eq!(end, Some(json!(format!("{revision:06}"))));
     }
