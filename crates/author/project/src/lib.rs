@@ -815,6 +815,7 @@ fn seen(look: look::Read<'_>, game: &Game, problems: &mut Problems) -> (Vec<Figu
         controllers: &controllers,
         tags: &tags,
         attributes: &attributes,
+        abilities: &named(game, Kind::GameplayAbility),
         actions: &named(game, Kind::InputAction),
     };
     look::check(look, &names, &mut problems.0)

@@ -22,11 +22,9 @@ pub enum When {
     /// A sign that whoever plays the clips gives by its name, such as `moving`.
     Sign(String),
     /// The character has one of these tags, or one below it.
-    Tags {
-        tags: Vec<String>,
-        /// Only for so many ticks from when it got the first of them, if there is a number.
-        ticks: Option<u64>,
-    },
+    Tags(Vec<String>),
+    /// This ability of the character runs.
+    Runs(String),
     /// The character lost some of this attribute in the last so many ticks.
     Loses { attribute: String, ticks: u64 },
 }
@@ -36,6 +34,7 @@ pub enum When {
 #[serde(deny_unknown_fields)]
 struct Test {
     tags: Option<Vec<String>>,
+    runs: Option<String>,
     loses: Option<String>,
     seconds: Option<f32>,
 }
@@ -59,13 +58,22 @@ impl TryFrom<toml::Value> for When {
             Some(s) => Some(((s * TICKS_PER_SECOND).round() as u64).max(1)),
             None => None,
         };
-        match (test.tags, test.loses, ticks) {
-            (Some(tags), None, _) if tags.is_empty() => Err("when: tags names no tag".into()),
-            (Some(tags), None, ticks) => Ok(Self::Tags { tags, ticks }),
-            (None, Some(attribute), Some(ticks)) => Ok(Self::Loses { attribute, ticks }),
-            (None, Some(_), None) => Err("when: loses needs seconds: how long it shows".into()),
-            _ => Err("when: needs a sign, or exactly one of tags and loses".into()),
+        let when = match (test.tags, test.runs, test.loses) {
+            (Some(tags), None, None) if tags.is_empty() => {
+                return Err("when: tags names no tag".into());
+            }
+            (Some(tags), None, None) => Self::Tags(tags),
+            (None, Some(ability), None) => Self::Runs(ability),
+            (None, None, Some(attribute)) => {
+                let ticks = ticks.ok_or("when: loses needs seconds: how long it shows")?;
+                return Ok(Self::Loses { attribute, ticks });
+            }
+            _ => return Err("when: needs a sign, or exactly one of tags, runs and loses".into()),
+        };
+        if ticks.is_some() {
+            return Err("when: seconds goes only with loses".into());
         }
+        Ok(when)
     }
 }
 
@@ -115,7 +123,8 @@ struct File {
 /// name = "fall"
 /// when = "fallen"           # A sign the game gives. Leave it out for a state the game picks itself.
 ///                           # Or a test of the character: { tags = ["State.Down"] } while it has
-///                           # one of them, { loses = "Energy", seconds = 0.5 } after a loss.
+///                           # one of them, { runs = "Push" } while it does this ability, or
+///                           # { loses = "Energy", seconds = 0.5 } after a loss.
 /// clips = ["fall", "down"]  # The names of its clip. The first one that a model has wins.
 ///
 /// [[state]]
@@ -574,18 +583,13 @@ mod tests {
         };
         let tags = vec!["X.A".to_owned(), "X.B".to_owned()];
         assert_eq!(when("\"moving\""), Ok(When::Sign("moving".into())));
+        assert_eq!(when("{ tags = [\"X.A\", \"X.B\"] }"), Ok(When::Tags(tags)));
+        assert_eq!(when("{ runs = \"Push\" }"), Ok(When::Runs("Push".into())));
         assert_eq!(
-            when("{ tags = [\"X.A\", \"X.B\"] }"),
-            Ok(When::Tags {
-                tags: tags.clone(),
-                ticks: None
-            })
-        );
-        assert_eq!(
-            when("{ tags = [\"X.A\", \"X.B\"], seconds = 0.5 }"),
-            Ok(When::Tags {
-                tags,
-                ticks: Some(30)
+            when("{ loses = \"Energy\", seconds = 0.5 }"),
+            Ok(When::Loses {
+                attribute: "Energy".into(),
+                ticks: 30
             })
         );
         assert_eq!(
@@ -596,16 +600,18 @@ mod tests {
             })
         );
         for (text, why) in [
-            ("{}", "exactly one of tags and loses"),
+            ("{}", "exactly one of tags, runs and loses"),
             ("{ tags = [] }", "names no tag"),
             ("{ loses = \"Energy\" }", "needs seconds"),
             (
                 "{ tags = [\"X\"], loses = \"Energy\", seconds = 1 }",
                 "exactly one",
             ),
-            ("{ tags = [\"X\"], seconds = 0 }", "more than 0"),
-            ("{ tags = [\"X\"], seconds = nan }", "more than 0"),
-            ("{ tags = [\"X\"], seconds = 3601 }", "at most 3600"),
+            ("{ tags = [\"X\"], runs = \"Push\" }", "exactly one"),
+            ("{ tags = [\"X\"], seconds = 1 }", "only with loses"),
+            ("{ loses = \"X\", seconds = 0 }", "more than 0"),
+            ("{ loses = \"X\", seconds = nan }", "more than 0"),
+            ("{ loses = \"X\", seconds = 3601 }", "at most 3600"),
             ("{ tag = \"X\" }", "unknown field `tag`"),
             ("3", "when"),
         ] {

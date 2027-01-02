@@ -1653,7 +1653,7 @@ mod tests {
     }
 
     /// A state can come from a loss of an attribute, for a while, and from a tag, while the entity
-    /// has it or only for a while. Neither needs a sign of the engine.
+    /// has it. Neither needs a sign of the engine.
     #[test]
     fn a_state_follows_the_tags_and_attributes_of_the_entity() {
         let hurt = "[[state]]\nname = \"hurt\"\nclips = [\"hit\"]\n\
@@ -1666,15 +1666,45 @@ mod tests {
         let names: Vec<_> = turns_of.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["go", "hurt", "warm", "go"], "{turns_of:?}");
         assert_eq!(turns_of[1].1, 6);
-        let inside = turns_of[1].1 + turns_of[2].1;
         let _ = std::fs::remove_dir_all(&folder);
+    }
 
-        let brief = warm.replace("] }", "], seconds = 0.2 }");
-        let folder = acted("acted-brief", "", &format!("{brief}{go}"));
-        let turns_of = turns(&folder);
+    /// A state can come from an ability, while the entity does it.
+    #[test]
+    fn a_state_follows_an_ability_that_runs() {
+        let push = "[[state]]\nname = \"push\"\nclips = [\"cast\"]\nwhen = { runs = \"Shove\" }\n";
+        let folder = acted("ability", "", push);
+        let field = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&field).unwrap().replace(
+            "name: Thing\nattributeSets:\n  - name: ThingSet\n",
+            "name: Thing\nattributeSets:\n  - name: ThingSet\n\
+             abilities:\n  - abilityClass: Shove\n    inputId: Push\n",
+        );
+        let shove = "kind: GameplayAbility\nname: Shove\ntasks:\n  - type: WaitDelay\n    \
+                     params:\n      duration: 0.1\n---\n";
+        std::fs::write(&field, format!("{shove}{text}")).unwrap();
+        let mut show = show_of(&folder);
+        let mut game = show.start();
+        let push = Actions {
+            player: 0,
+            values: BTreeMap::from([("Push".to_owned(), 1.0)]),
+        };
+        game.input(&push.into()).unwrap();
+        let mut doing = vec![];
+        for _ in 0..10 {
+            game.tick().unwrap();
+            let pushes = show.see(&game).into_iter().filter(|one| {
+                let posed = one.figure.as_ref().unwrap();
+                posed.character.clips.states().name(posed.animator.doing()) == "push"
+            });
+            // Only who does it.
+            let pilot = game.runtime().entity("thing-1").unwrap();
+            doing.push(pushes.map(|one| one.key.0 == pilot).collect::<Vec<_>>());
+        }
         let _ = std::fs::remove_dir_all(&folder);
-        assert_eq!(turns_of[1], ("warm".to_owned(), 12));
-        assert!(inside > 12, "{inside}");
+        let ticks = doing.iter().filter(|pushes| **pushes == [true]).count();
+        assert!((5..=7).contains(&ticks), "{doing:?}");
+        assert!(doing[0] == [true] && doing[9].is_empty(), "{doing:?}");
     }
 
     /// The model stands off the middle of its body, in the space of the model, and faces its way.

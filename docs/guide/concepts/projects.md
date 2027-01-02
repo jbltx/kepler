@@ -242,10 +242,11 @@ loops = true
 | `when` | Holds |
 |---|---|
 | `"moving"` | while the entity moves faster than 0.1 m/s. It is the one sign that the player gives: it never holds for another word |
-| `{ tags = [...] }` | while the entity has one of these tags, or one below it. With `seconds`, only so long from when it got the first of them |
+| `{ tags = [...] }` | while the entity has one of these tags, or one below it |
+| `{ runs = "..." }` | while the entity does this ability |
 | `{ loses = "...", seconds = ... }` | for so long after the entity lost some of this attribute |
 
-The tags and the attribute must be in the documents. A state without a `when` plays through a role, `otherwise`, `after` or `rest`. `after = "down"` plays instead of the rest state right after `down`, until its clip ends.
+The tags, the ability and the attribute must be in the documents. A state without a `when` plays through a role, `otherwise`, `after` or `rest`. `after = "down"` plays instead of the rest state right after `down`, until its clip ends.
 
 The player plays a state with one of these roles in its own way:
 

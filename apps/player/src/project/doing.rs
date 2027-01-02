@@ -6,7 +6,7 @@ use crate::figure::{Character, place};
 use kepler_anim::{Animator, Doing, Ik, TICKS_PER_SECOND, When};
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_project::{Faces, Figure};
-use kepler_ugas::{AttributeId, TagId, View};
+use kepler_ugas::{AbilityId, AttributeId, TagId, View};
 use std::collections::BTreeMap;
 
 /// The sign of an animation state for an entity that moves faster than [`MOVING_SPEED`].
@@ -30,34 +30,37 @@ pub struct Puppet {
 struct Test {
     /// The attribute at the last tick.
     amount: Option<f64>,
-    /// The tick it got the tag, or last lost some of the attribute.
+    /// The tick it last lost some of the attribute.
     since: Option<u64>,
 }
 
 impl Test {
     /// Whether `when` holds at `tick` for the entity that `view` reads. A sign never does.
     fn holds(&mut self, when: &When, view: Option<&View<'_>>, tick: u64) -> bool {
-        // After a step back in time, what was seen later didn't happen.
-        self.since = self.since.filter(|since| *since <= tick);
-        let most = match when {
-            When::Sign(_) => return false,
-            When::Tags { tags, ticks } => {
-                let has = |tag: &String| view.is_some_and(|v| v.all_tag_count(TagId::of(tag)) > 0);
-                self.since = (tags.iter().any(has)).then(|| self.since.unwrap_or(tick));
-                *ticks
+        let Some(view) = view else {
+            return false;
+        };
+        match when {
+            When::Sign(_) => false,
+            When::Tags(tags) => (tags.iter()).any(|tag| view.all_tag_count(TagId::of(tag)) > 0),
+            When::Runs(ability) => {
+                let ability = AbilityId::of(ability);
+                let mut grants = view.grants().iter().filter(|g| g.ability == ability);
+                grants.any(|grant| view.is_active(grant.handle))
             }
             When::Loses { attribute, ticks } => {
-                let amount = view.and_then(|v| v.current(AttributeId::of(attribute)));
+                // After a step back in time, what was seen later didn't happen.
+                self.since = self.since.filter(|since| *since <= tick);
+                let amount = view.current(AttributeId::of(attribute));
                 if let (Some(before), Some(now)) = (self.amount, amount)
                     && now < before
                 {
                     self.since = Some(tick);
                 }
                 self.amount = amount;
-                Some(*ticks)
+                self.since.is_some_and(|since| tick - since < *ticks)
             }
-        };
-        (self.since).is_some_and(|since| most.is_none_or(|most| tick - since < most))
+        }
     }
 }
 

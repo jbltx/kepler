@@ -325,9 +325,9 @@ fn an_extra_clip_names_real_files() {
     );
 }
 
-/// A state asks only for tags and attributes that the documents have.
+/// A state asks only for tags, abilities and attributes that the documents have.
 #[test]
-fn a_state_asks_for_real_tags_and_attributes() {
+fn a_state_asks_for_real_tags_abilities_and_attributes() {
     let when = |name, when: &str| {
         refused_in(
             name,
@@ -339,6 +339,10 @@ fn a_state_asks_for_real_tags_and_attributes() {
     assert_eq!(
         when("when-tag", "{ tags = [\"State.Flying\"] }"),
         ["states.toml: state[0].when.tags[0]: no tag is named State.Flying"]
+    );
+    assert_eq!(
+        when("when-ability", "{ runs = \"Fly\" }"),
+        ["states.toml: state[0].when.runs: no ability is named Fly"]
     );
     assert_eq!(
         when("when-attribute", "{ loses = \"Fuel\", seconds = 1 }"),

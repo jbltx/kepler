@@ -358,6 +358,7 @@ pub(crate) struct Names<'a> {
     pub controllers: &'a BTreeSet<&'a str>,
     pub tags: &'a BTreeSet<&'a str>,
     pub attributes: &'a BTreeSet<&'a str>,
+    pub abilities: &'a BTreeSet<&'a str>,
     pub actions: &'a BTreeSet<&'a str>,
 }
 
@@ -396,7 +397,7 @@ fn again(what: String, here: &str, other: &str, same: &str) -> String {
     }
 }
 
-/// The tags and the attributes that the states ask for must be there, as a state with a typo would
+/// The tags, the abilities and the attributes that the states ask for must be there, as a state with a typo would
 /// never play.
 fn check_whens(file: &str, states: &StatesFile, names: &Names<'_>, problems: &mut Vec<Problem>) {
     let mut add = |field: String, message: String| {
@@ -417,10 +418,17 @@ fn check_whens(file: &str, states: &StatesFile, names: &Names<'_>, problems: &mu
                 add(field, format!("no tag is named {tag}"));
             }
         }
-        let loses = when.get("loses").and_then(toml::Value::as_str);
-        if let Some(name) = loses.filter(|name| !names.attributes.contains(name)) {
-            let field = format!("state[{i}].when.loses");
-            add(field, format!("no attribute is named {name}"));
+        for (key, known, missing) in [
+            ("runs", names.abilities, "no ability is named"),
+            ("loses", names.attributes, "no attribute is named"),
+        ] {
+            let name = when.get(key).and_then(toml::Value::as_str);
+            if let Some(name) = name.filter(|name| !known.contains(name)) {
+                add(
+                    format!("state[{i}].when.{key}"),
+                    format!("{missing} {name}"),
+                );
+            }
         }
     }
 }
