@@ -37,6 +37,10 @@ const AHEAD: [f64; 3] = [0.0, 0.0, 1.0];
 /// checked in `f32`, whose rounding may add a few parts in ten million.
 const FASTEST: f64 = 500.0 * (1.0 - 1e-6);
 
+/// How much of a unit's way ahead must lie along the ground for a push. What rounding leaves of a
+/// unit that faces right up or down is less, and has no meaning as a direction.
+const LEVEL: f64 = 1e-4;
+
 pub struct Hits;
 
 /// One hit, found before any is applied.
@@ -138,7 +142,7 @@ fn push(tick: &Tick, unit: Entity, pose: Pose) -> [f64; 2] {
     let [x, _, z] = turn(pose.rotation, AHEAD);
     let along = math::sqrt(x * x + z * z);
     // A unit turned to face right up or down has no way ahead on the ground: it pushes nobody.
-    if speed == 0.0 || along == 0.0 {
+    if speed == 0.0 || along < LEVEL {
         return [0.0, 0.0];
     }
     [x / along * speed, z / along * speed]

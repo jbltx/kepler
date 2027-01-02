@@ -5,6 +5,8 @@
 
 mod support;
 
+use kepler_math::{Quat, Vec3};
+use kepler_physics::Physics;
 use kepler_replay::Game;
 use kepler_runtime::Runtime;
 use kepler_script::Table;
@@ -152,6 +154,37 @@ fn a_hit_pushes_ahead_and_holds_with_move_stop_for_its_ticks() {
     let [x2, z2] = at(&runtime, "struck");
     assert!(z2 - z > 0.02, "pushed ahead: {z} to {z2}");
     assert!((x2 - x).abs() < 1e-3, "not aside: {x} to {x2}");
+}
+
+/// Turned to face right down, rounding leaves a little of its way ahead along the ground. That is
+/// no direction to push in.
+#[test]
+fn a_unit_that_faces_right_down_hits_without_a_push() {
+    let mut runtime = field("hits-down");
+    // What is above it in its own frame is ahead in the world, where `struck` stands.
+    put(
+        &mut runtime,
+        "hits_spheres",
+        "striker",
+        &[2.0, 0.0, 1.0, 0.0, 0.5],
+    );
+    runtime.tick().unwrap();
+    let striker = entity(&runtime, "striker");
+    {
+        let mut physics = runtime.world_mut().part_mut::<Physics>(Physics::NAME);
+        let mut down = physics.transform(striker).unwrap();
+        down.rotation = Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
+        physics.set_transform(striker, down).unwrap();
+    }
+    // Physics takes the turn in its next tick.
+    runtime.tick().unwrap();
+    let before = at(&runtime, "struck");
+    start(&mut runtime, "striker", "Shove");
+    let held = play(&mut runtime, 6, |r| has(r, "struck", "MoveStop"));
+    assert!(held[3], "it still hits: {held:?}");
+    let after = at(&runtime, "struck");
+    let moved = (after[0] - before[0]).abs() + (after[1] - before[1]).abs();
+    assert!(moved < 1e-3, "{before:?} to {after:?}");
 }
 
 #[test]

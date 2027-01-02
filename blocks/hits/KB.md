@@ -93,11 +93,14 @@ An effect may also override the `HitSet` of the one it hits to 0: its shapes tou
 
 The block keeps whom each unit hit in `hits_done`, and forgets them in the first tick in which the unit's move isn't active, or has another set. So a move with a wind-up or a recovery hits each one once, and the next move hits them again. A move that is only active, and that follows the same move without a tick between, counts as the same one. Give it a tick of recovery.
 
+The same goes for a move that cuts another one short: if it is active in its first tick, with the same set, it counts as the one it ended. Give it a tick of wind-up, or a set of its own.
+
 ## Good to know
 
 - A shape touches bodies: an entity without a body is never hit, and neither is the unit itself.
 - An entity with `hits_target` needs a controller, which takes the effects.
 - Whom a shape touches comes from physics, as the tick found it. A push changes the velocity, which physics uses in the next tick.
+- A unit that faces right up or down pushes nobody: no way along the ground is ahead of it.
 - Pushes from several units that hit one entity in one tick add up, up to the 500 m/s that physics takes.
 - A system that sets the velocity of a unit each tick, such as the walk block's, overrides the push in its next run.
 - A push of a body that physics doesn't move, such as a static one, fails the system: give it `hits_target = [0]`.
