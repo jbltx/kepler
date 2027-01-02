@@ -12,9 +12,14 @@ use std::{
 pub const DEFAULT: &str = "run.replay";
 
 /// Writes a replay. An older one goes, but any other file stays.
-pub fn save(path: &Path, replay: &[u8]) -> Result {
+pub fn write(path: &Path, replay: &[u8]) -> Result {
     may_replace(path)?;
-    fs::write(path, replay).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(fs::write(path, replay).map_err(|e| format!("can't write {}: {e}", path.display()))?)
+}
+
+/// As [`write`], and says so.
+pub fn save(path: &Path, replay: &[u8]) -> Result {
+    write(path, replay)?;
     println!("wrote {}", path.display());
     Ok(())
 }

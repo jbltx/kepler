@@ -143,6 +143,15 @@ impl Game for Played {
     }
 }
 
+/// The project in a run that peers share: each gives its pads for each tick, so nothing is held.
+impl kepler_rollback::Pads for Played {
+    type Pad = kepler_runtime::Pad;
+
+    fn pads(&mut self, pads: &[Self::Pad]) {
+        self.runtime.pads(pads);
+    }
+}
+
 /// The runtime of a project for a replay, whose ticks each have all their actions.
 struct Tape(Runtime);
 

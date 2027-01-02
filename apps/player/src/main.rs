@@ -26,6 +26,8 @@ mod look;
 #[cfg(target_arch = "wasm32")]
 mod orbit;
 #[cfg(target_arch = "wasm32")]
+mod peers;
+#[cfg(target_arch = "wasm32")]
 mod player;
 #[cfg(target_arch = "wasm32")]
 mod presented;

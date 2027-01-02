@@ -1,6 +1,11 @@
 use crate::{
-    Result, bench, figure, file, hashes, look::Look, marks, orbit::Orbit, picture, scene, script,
-    window,
+    Result, bench, figure, file, hashes,
+    look::Look,
+    marks,
+    orbit::Orbit,
+    picture,
+    player::{Owner, Player},
+    scene, script, window,
 };
 use kepler_render::Gpu;
 use std::{
@@ -22,7 +27,8 @@ const USAGE: &str = "usage: kepler-player [options] <project folder>
                         alone, or with --frames, --script, --screenshot, --replay, --preset and
                         --no-post, with --hashes and --script, with --bench, or with --marks. With
                         --join, it joins the server of the project, such as `kepler serve-game
-                        <project>`, and the keys send the actions of the role that the server gives
+                        <project>`, and the keys send the actions of the role that the server gives.
+                        With --relay, it plays peer to peer with others who run the same project
 
   --bodies <n>          plays a pile of this many bodies instead of a project, at most 10000
   --frames <n>          plays this many ticks without a window, and says how long they took
@@ -48,6 +54,16 @@ const USAGE: &str = "usage: kepler-player [options] <project folder>
   --hashes <file>       with --join: writes the state hash of each tick restored from the server
                         there when the window closes, or on V. `kepler replay check <replay>
                         --hashes <file>` compares them with the server's replay
+  --relay <url>         with a project folder: plays it with others, peer to peer, with rollback. They
+                        meet in a room of a relay, such as `kepler relay serve`, at an address such
+                        as https://127.0.0.1:4434. Needs --cert-hash, which the relay prints,
+                        --room, --players and --player. Goes with --replay and --no-post, or with
+                        --hashes, --script and --replay: then it draws nothing, runs in real time,
+                        and prints the state hash of each of the first ticks, as all peers have it
+  --room <n>            with --relay: the room, any number that the players agree on
+  --players <n>         with --relay: how many play, at most 16. The run starts once all are there
+  --player <n>          with --relay: which of them this one is, from 0. The roles go to the players
+                        in this order, as a server gives them to those who join
   --trace               with --join: writes a line to stderr every 5 seconds, with the delay from
                         an input to the snapshot that shows it, the frame time, and how many ticks
                         an input goes ahead of the newest snapshot. The delay and the count of
@@ -69,7 +85,12 @@ In the window, beside the keys of the project:
 /// What may go with a project folder.
 const PROJECT_GOES: &str = "a project folder goes alone, with --frames, --script, --screenshot, \
 --replay, --preset or --no-post, with --hashes and --script, with --bench, with --marks, or with \
---join, --cert-hash, --hashes, --no-post or --trace";
+--join, --cert-hash, --hashes, --no-post or --trace, or with --relay, --cert-hash, --room, --players, \
+--player and --replay, and --no-post or --hashes and --script";
+
+/// What `--relay` can't do without.
+const RELAY_NEEDS: &str =
+    "--relay, --cert-hash, --room, --players and --player go together, with a project folder";
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
@@ -91,6 +112,12 @@ struct Options {
     restored: Option<PathBuf>,
     /// With `--join`: writes what the delay and the frames do.
     trace: bool,
+    /// The relay where the peers of a shared run meet, their room, how many they are and which of
+    /// them this one is.
+    relay: Option<String>,
+    room: Option<u64>,
+    players: Option<u32>,
+    player: Option<u32>,
     /// A project folder to play.
     project: Option<PathBuf>,
 }
@@ -121,6 +148,10 @@ fn options(
             Long("bench") => options.bench = true,
             Long("trace") => options.trace = true,
             Long("join") => options.join = Some(args.value()?.string()?),
+            Long("relay") => options.relay = Some(args.value()?.string()?),
+            Long("room") => options.room = Some(args.value()?.parse()?),
+            Long("players") => options.players = Some(args.value()?.parse()?),
+            Long("player") => options.player = Some(args.value()?.parse()?),
             Long("cert-hash") => {
                 let hash = crate::join::certificate_hash(&args.value()?.string()?)?;
                 options.cert_hash = Some(hash);
@@ -130,9 +161,6 @@ fn options(
             _ => return Err(arg.unexpected()),
         }
     }
-    if options.join.is_some() != options.cert_hash.is_some() {
-        return Err("--join and --cert-hash go together".into());
-    }
     match hashes {
         Some(file) if options.join.is_some() => options.restored = Some(file.into()),
         Some(ticks) => options.hashes = Some(ticks.parse()?),
@@ -140,6 +168,19 @@ fn options(
     }
     if options.project.is_none() && options.bodies.is_none() && options.figure.is_none() {
         options.project = beside;
+    }
+    let of_relay = [
+        options.relay.is_some(),
+        options.room.is_some(),
+        options.players.is_some(),
+        options.player.is_some(),
+    ];
+    let has_all = of_relay == [true; 4] && options.cert_hash.is_some() && options.project.is_some();
+    if of_relay != [false; 4] && !has_all {
+        return Err(RELAY_NEEDS.into());
+    }
+    if options.relay.is_none() && options.join.is_some() != options.cert_hash.is_some() {
+        return Err("--join and --cert-hash go together".into());
     }
     let project = Options {
         project: options.project.clone(),
@@ -158,6 +199,20 @@ fn options(
         restored: options.restored.clone(),
         no_post: options.no_post,
         trace: options.trace,
+        ..Options::default()
+    };
+    let shares_project = Options {
+        project: options.project.clone(),
+        relay: options.relay.clone(),
+        cert_hash: options.cert_hash,
+        room: options.room,
+        players: options.players,
+        player: options.player,
+        replay: options.replay.clone(),
+        hashes: options.hashes,
+        script: options.script.clone(),
+        // Without a picture, there is nothing to leave out.
+        no_post: options.no_post && options.hashes.is_none(),
         ..Options::default()
     };
     let hashes_project = Options {
@@ -183,11 +238,22 @@ fn options(
         &bench_project,
         &marks_project,
     ];
-    if options.project.is_some() && !with_project.contains(&&options) {
+    let goes = if options.relay.is_some() {
+        shares_project == options
+    } else {
+        with_project.contains(&&options)
+    };
+    if options.project.is_some() && !goes {
         return Err(PROJECT_GOES.into());
     }
     if options.join.is_some() && options.project.is_none() {
         return Err("--join needs a project folder".into());
+    }
+    if options.players > Some(kepler_runtime::MAX_PLAYERS) {
+        return Err("--players can be at most 16".into());
+    }
+    if options.player.is_some() && options.player >= options.players {
+        return Err("--player counts from 0, so it must be below --players".into());
     }
     if options.trace && options.join.is_none() {
         return Err("--trace needs --join".into());
@@ -331,7 +397,7 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
         println!("{said}");
         return Ok(());
     }
-    let (show, screens, table) = match natives {
+    let (mut show, screens, table) = match natives {
         Some(natives) => crate::project::open_native(folder, PROJECT_SEED, natives)?,
         None => crate::project::open(folder, PROJECT_SEED)?,
     };
@@ -339,6 +405,16 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
     let look = Look::read(folder, &show.project().presentation)?;
     let presses = options.script.as_deref().map(script::read).transpose()?;
     let presses = presses.unwrap_or_default();
+    let peers = share_project(&mut show, options)?;
+    if let (Some(ticks), Some(_)) = (options.hashes, &peers) {
+        let player = Player::owned(show, peers);
+        let (hashes, replay) = hashes::shared(player, controls, &presses, ticks)?;
+        if let Some(path) = &options.replay {
+            // Standard output has only the hashes.
+            file::write(path, &replay)?;
+        }
+        return print(hashes);
+    }
     if let Some(ticks) = options.hashes {
         return print(hashes::pressed(show, controls, &presses, ticks)?);
     }
@@ -349,7 +425,7 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
         return measure(&gpu, &cases, drawn);
     }
     let Some(frames) = options.frames else {
-        let server = join_project(options)?;
+        let server = join_project(options)?.map(Owner::Server);
         // Joined, V and the end write the hashes restored from the server, else a replay.
         let written = options.restored.clone().or_else(|| options.replay.clone());
         let post = !options.no_post;
@@ -357,7 +433,7 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
             (show, controls),
             (screens, table),
             (look, post),
-            server,
+            peers.or(server),
             written,
         );
     };
@@ -370,6 +446,26 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
         preset: options.preset.as_deref(),
     };
     picture::play(&gpu, show, controls, &presses, frames, out, screens)
+}
+
+/// The run that a project's `--relay` shares with others, once the relay took the connection.
+fn share_project(
+    show: &mut crate::project::ProjectShow,
+    options: &Options,
+) -> Result<Option<Owner<crate::project::Played>>> {
+    let (Some(url), Some(hash), Some(room), Some(players), Some(player)) = (
+        &options.relay,
+        options.cert_hash,
+        options.room,
+        options.players,
+        options.player,
+    ) else {
+        return Ok(None);
+    };
+    let connection = kepler_wire::socket::connect(url, hash)
+        .map_err(|e| format!("can't reach the relay at {url}: {e}"))?;
+    let shared = crate::peers::Shared::new(show, connection, room, (player, players))?;
+    Ok(Some(Owner::Peers(Box::new(shared))))
 }
 
 /// The server of a project's `--join`, once it took the hello. It asks for a seat, see
@@ -590,6 +686,64 @@ mod tests {
         assert!(said.contains("isn't a SHA-256"), "{said}");
     }
 
+    /// What a shared run needs, and what goes with it.
+    #[test]
+    fn a_project_is_shared_through_a_relay() {
+        let hash = "ab".repeat(32);
+        let shares = [
+            "my-project",
+            "--relay",
+            "https://x:1",
+            "--cert-hash",
+            &hash,
+            "--room",
+            "7",
+            "--players",
+            "2",
+            "--player",
+            "1",
+        ];
+        let options = parse(&shares).unwrap().unwrap();
+        assert_eq!(options.relay.as_deref(), Some("https://x:1"));
+        assert_eq!(
+            (options.room, options.players, options.player),
+            (Some(7), Some(2), Some(1))
+        );
+        for good in [
+            &["--replay", "a.replay", "--no-post"][..],
+            &["--hashes", "9", "--script", "a.json", "--replay", "a"],
+        ] {
+            let options = parse(&[&shares[..], good].concat());
+            assert!(options.is_ok(), "{good:?}: {options:?}");
+        }
+        for bad in [
+            &["--frames", "9"][..],
+            &["--join", "https://x:2"],
+            &["--hashes", "9", "--no-post"],
+            &["--marks"],
+        ] {
+            let said = parse(&[&shares[..], bad].concat()).unwrap_err();
+            assert_eq!(said, PROJECT_GOES, "{bad:?}");
+        }
+        // Each of them alone, and all but each.
+        for at in (1..shares.len()).step_by(2) {
+            let without = [&shares[..at], &shares[at + 2..]].concat();
+            assert_eq!(parse(&without).unwrap_err(), RELAY_NEEDS, "{without:?}");
+        }
+        assert_eq!(parse(&shares[1..]).unwrap_err(), RELAY_NEEDS);
+        assert!(parse(&["my-project", "--room", "7"]).is_err());
+        for (players, player, why) in [
+            ("17", "1", "--players can be at most 16"),
+            ("2", "2", "--player counts from 0"),
+            ("0", "0", "--player counts from 0"),
+        ] {
+            let mut wrong = shares;
+            (wrong[8], wrong[10]) = (players, player);
+            let said = parse(&wrong).unwrap_err();
+            assert!(said.starts_with(why), "{said}");
+        }
+    }
+
     #[test]
     fn a_server_that_isnt_there_says_so() {
         // A port that nobody listens on, of this machine.
@@ -639,6 +793,10 @@ mod tests {
             cert_hash: None,
             restored: None,
             trace: false,
+            relay: None,
+            room: None,
+            players: None,
+            player: None,
             project: Some("my-project".into()),
         };
         assert_eq!(good, Some(want));

@@ -41,6 +41,8 @@ const NAME: &str = "Kepler";
 const NAME_PAUSED: &str = "Kepler (paused)";
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
+/// As [`HIDDEN`], for a run shared with others, which goes on meanwhile: about a tick.
+const HIDDEN_SHARED: Duration = Duration::from_millis(15);
 
 /// The graphics card is ready, or there is none.
 type Opened = Result<Open>;
@@ -64,25 +66,26 @@ pub fn play_pile(bodies: u16, post: bool) -> Result {
     )
 }
 
-/// Plays a project in a window until somebody closes it, with its screens. With a `server`, it
-/// shows the server's run, and the keys send for the seat that the server gives. `restored` is
-/// where the hashes restored from that server go when the window closes.
+/// Plays a project in a window until somebody closes it, with its screens. With an `owner`, it
+/// shows the run that a server owns or that peers share, and the keys send for the seat that they
+/// give. `written` is where the replay goes when the window closes, or the hashes restored from a
+/// server.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn play_project(
     (show, controls): (crate::project::ProjectShow, crate::drive::Drive),
     (screens, table): (Vec<Shown>, crate::presented::Table),
     (look, post): (crate::look::Look, bool),
-    server: Option<Box<dyn crate::join::Server<kepler_runtime::Input>>>,
-    restored: Option<PathBuf>,
+    owner: Option<Owner<crate::project::Played>>,
+    written: Option<PathBuf>,
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_title(NAME)
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
     let settings = Settings::kept(look, &show.project().name, PLATFORM)?.with_menu(&screens);
     open(
-        Player::owned(show, server.map(Owner::Server)),
+        Player::owned(show, owner),
         controls,
-        restored,
+        written,
         (attributes, post),
         (screens, (table.sounds, table.files)),
         settings,
@@ -98,7 +101,7 @@ pub fn play_project(
     (screens, table): (Vec<Shown>, crate::presented::Table),
     (look, post): (crate::look::Look, bool),
     canvas: web_sys::HtmlCanvasElement,
-    owner: Option<Owner<kepler_runtime::Input>>,
+    owner: Option<Owner<crate::project::Played>>,
 ) -> Result {
     let settings = Settings::kept(look, &show.project().name, PLATFORM)?.with_menu(&screens);
     open(
@@ -400,7 +403,7 @@ impl Open {
     ) -> Result<Option<Heard>> {
         // This waits for the screen, so look at the time after it.
         let Some(frame) = self.screen.frame(&self.gpu)? else {
-            player.rest();
+            player.hidden(Instant::now())?;
             return Ok(None);
         };
         let elapsed = player.frame(Instant::now())?;
@@ -557,7 +560,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(size) => open.screen.resize(&open.gpu, size.into()),
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
-            WindowEvent::Occluded(true) => self.player.rest(),
+            WindowEvent::Occluded(true) => self.player.hidden(Instant::now())?,
             WindowEvent::RedrawRequested => {
                 // A server that forgets the actions after each tick gets them again for each one.
                 self.player.hold(self.controls.held());
@@ -566,7 +569,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                 seat(&self.player, &mut self.controls, &mut self.seated);
                 self.listen(heard.as_ref());
                 if heard.is_none() {
-                    events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN));
+                    // Others wait for each tick of a shared run.
+                    let is_shared = self.player.peers().is_some();
+                    let unseen = if is_shared { HIDDEN_SHARED } else { HIDDEN };
+                    events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + unseen));
                 } else if !self.player.is_paused() {
                     window.request_redraw();
                 }

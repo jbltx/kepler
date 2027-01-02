@@ -144,7 +144,7 @@ fn start(future: impl Future<Output = Result> + 'static) {
 fn show(
     opened: Opened,
     canvas: HtmlCanvasElement,
-    owner: Option<Owner<Input>>,
+    owner: Option<Owner<crate::project::Played>>,
     post: bool,
 ) -> Result {
     window::play_project(

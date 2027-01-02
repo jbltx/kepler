@@ -24,6 +24,7 @@ pub mod marks;
 )]
 mod menu;
 mod orbit;
+mod peers;
 mod picture;
 mod player;
 mod presented;

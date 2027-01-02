@@ -5,6 +5,7 @@ use crate::{
     clock::Clock,
     join::Server,
     live::{Link, Live, Then},
+    peers::Peers,
     show::{Controls, Seen, Show},
 };
 use kepler_ecs::Entity;
@@ -26,6 +27,7 @@ const TICKS_PER_SECOND: f32 = 60.0;
 type Input<S> = <<S as Show>::Game as Game>::Input;
 
 pub struct Player<S: Show> {
+    /// What shows, unless the run is shared: then the peers have the game, see [`shown`].
     game: S::Game,
     show: S,
     clock: Clock,
@@ -43,6 +45,8 @@ pub struct Player<S: Show> {
     live: Option<Live<Input<S>>>,
     /// The server whose snapshots this shows, if a server owns the run.
     server: Option<Box<dyn Server<Input<S>>>>,
+    /// The run that this player shares with others, if it does.
+    peers: Option<Box<dyn Peers<S::Game>>>,
     /// Whether a snapshot of the server came.
     loaded: bool,
     /// The tick and state hash of each snapshot of the server that was restored, in that order.
@@ -78,14 +82,22 @@ pub struct Player<S: Show> {
     corrected: Option<Corrected>,
 }
 
-/// Who owns a run that the player only shows.
-pub enum Owner<I> {
+/// Who else has a part in the run that the player shows.
+pub enum Owner<G: Game> {
     /// A host that sends each tick's inputs, such as `kepler play <project> --hub`. Only the page
     /// has a way to one yet.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    Host(Box<dyn Link<I>>),
+    Host(Box<dyn Link<G::Input>>),
     /// A server that sends snapshots, such as `kepler serve-game`.
-    Server(Box<dyn Server<I>>),
+    Server(Box<dyn Server<G::Input>>),
+    /// Other players, who each run the game too.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // The page has no way to them yet.
+    Peers(Box<dyn Peers<G>>),
+}
+
+/// The game to show: that of the `peers` in a shared run, else the player's own.
+fn shown<'a, G: Game>(own: &'a G, peers: &'a Option<Box<dyn Peers<G>>>) -> &'a G {
+    peers.as_deref().map_or(own, Peers::game)
 }
 
 /// What to draw in a frame.
@@ -140,6 +152,7 @@ impl<S: Show> Player<S> {
             before: BTreeMap::new(),
             live: None,
             server: None,
+            peers: None,
             loaded: false,
             again: false,
             restored: vec![],
@@ -156,10 +169,16 @@ impl<S: Show> Player<S> {
     }
 
     /// Shows a run that somebody else owns, or plays its own without an owner.
-    pub fn owned(show: S, owner: Option<Owner<Input<S>>>) -> Self {
+    pub fn owned(show: S, owner: Option<Owner<S::Game>>) -> Self {
         match owner {
             Some(Owner::Host(link)) => Self::live(show, link),
             Some(Owner::Server(server)) => Self::joined(show, server),
+            Some(Owner::Peers(peers)) => Self {
+                now: vec![],
+                peers: Some(peers),
+                ..Self::new(show)
+            }
+            .seen(),
             None => Self::new(show),
         }
     }
@@ -172,9 +191,23 @@ impl<S: Show> Player<S> {
         }
     }
 
-    /// Whether another program owns the run, so that the time, a pause and a step are its.
+    /// Shows the game as it is, without blending.
+    fn seen(mut self) -> Self {
+        self.before.clear();
+        self.now = self.show.see(shown(&self.game, &self.peers));
+        self
+    }
+
+    /// Whether others have a part in the run, so that its time isn't this player's alone: nobody
+    /// pauses it, steps it or starts it again here.
     pub fn is_owned(&self) -> bool {
-        self.live.is_some() || self.server.is_some()
+        self.live.is_some() || self.server.is_some() || self.peers.is_some()
+    }
+
+    /// The run that this player shares with others, if it does.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn peers(&self) -> Option<&dyn Peers<S::Game>> {
+        self.peers.as_deref()
     }
 
     /// Shows the run of a host, from the state that it sends first.
@@ -205,8 +238,22 @@ impl<S: Show> Player<S> {
         self.last_frame = None;
     }
 
+    /// Nobody can see a frame at this time, such as while another window covers this one. The
+    /// others of a shared run would wait for this player, so that one goes on. Any other rests.
+    pub fn hidden(&mut self, now: Instant) -> Result {
+        if self.peers.is_some() {
+            self.frame(now)?;
+        } else {
+            self.rest();
+        }
+        Ok(())
+    }
+
     /// Runs the ticks that are due after this much time.
     pub(crate) fn advance(&mut self, elapsed: Duration) -> Result {
+        if self.peers.is_some() {
+            return self.share(elapsed);
+        }
         if self.live.is_some() {
             return self.follow(elapsed);
         }
@@ -236,6 +283,47 @@ impl<S: Show> Player<S> {
         let before = self.now.drain(..);
         self.before = before.map(|seen| (seen.key, seen.thing.at)).collect();
         self.now = self.show.see(&self.game);
+        Ok(())
+    }
+
+    /// One frame of a run shared with others: takes what they sent, runs the ticks that are due and
+    /// sends the person's inputs. When a guess was wrong, each thing is shown where it was and
+    /// moves to where it is a step a frame.
+    fn share(&mut self, elapsed: Duration) -> Result {
+        let Some(peers) = &mut self.peers else {
+            return Ok(());
+        };
+        peers.receive();
+        let (viewer, role) = peers.seat().unzip();
+        self.show.seat(viewer, role.as_deref());
+        let due = self.clock.advance(elapsed.mul_f32(peers.pace()));
+        for _ in 0..due {
+            let Some(peers) = &mut self.peers else {
+                break;
+            };
+            if peers.correct()? {
+                // The same tick, as it should have been: what differs is the correction.
+                let was = self.now.drain(..);
+                let was = was.map(|seen| (seen.key, seen.thing.at.position));
+                let was = was.collect();
+                self.now = self.show.see(peers.game());
+                self.correct(&Corrected { was, moved: None });
+            }
+            let Some(peers) = &mut self.peers else {
+                break;
+            };
+            // A tick that waits shows the last one as it is, without blending to it again.
+            self.before.clear();
+            if peers.advance()? {
+                let before = self.now.drain(..);
+                self.before = before.map(|seen| (seen.key, seen.thing.at)).collect();
+                self.now = self.show.see(peers.game());
+            }
+        }
+        if let (Some(peers), true) = (&mut self.peers, due > 0) {
+            peers.send();
+        }
+        self.settle();
         Ok(())
     }
 
@@ -513,12 +601,17 @@ impl<S: Show> Player<S> {
         if let Some(corrected) = corrected {
             self.correct(&corrected);
         }
+        self.settle();
+        Ok(())
+    }
+
+    /// Shows a step of what is left of each correction. Once a frame.
+    fn settle(&mut self) {
         for offset in self.offsets.values_mut() {
             offset.frame(&kepler_client::Smoothing::DEFAULT);
         }
         self.offsets
             .retain(|_, offset| *offset != kepler_client::Offset::default());
-        Ok(())
     }
 
     /// One tick with the person's inputs for it, and its hash.
@@ -648,6 +741,10 @@ impl<S: Show> Player<S> {
 
     /// The next tick applies them.
     pub fn input(&mut self, inputs: Vec<Input<S>>) {
+        if let Some(peers) = &mut self.peers {
+            peers.input(inputs);
+            return;
+        }
         if let Some(live) = &mut self.live {
             if !inputs.is_empty() && live.over.is_none() {
                 live.link.send(inputs);
@@ -692,27 +789,34 @@ impl<S: Show> Player<S> {
     /// The game as the last tick left it, to read.
     #[cfg(test)]
     pub fn game(&self) -> &S::Game {
-        &self.game
+        shown(&self.game, &self.peers)
     }
 
     pub fn ticks(&self) -> u64 {
-        self.game.world().tick()
+        shown(&self.game, &self.peers).world().tick()
     }
 
     pub fn hash(&self) -> Result<u64> {
-        Ok(self.game.world().hash()?)
+        Ok(shown(&self.game, &self.peers).world().hash()?)
     }
 
-    /// The player's number and role that the server or the host gave the person, once it gave them.
+    /// The player's number and role that the server or the host gave the person, once it gave
+    /// them, or that the peers gave out.
     pub fn seat(&self) -> Option<(u32, String)> {
+        if let Some(peers) = &self.peers {
+            return peers.seat();
+        }
         if let Some(live) = &self.live {
             return live.seat.clone();
         }
         self.server.as_ref()?.seat()
     }
 
-    /// Whether the person only watches the run of a server or a host: it gave them no seat.
+    /// Whether the person only watches the run of others: they gave them no seat.
     pub fn watches(&self) -> bool {
+        if let Some(peers) = &self.peers {
+            return peers.seat().is_none();
+        }
         match (&self.live, &self.server) {
             (Some(live), _) => live.seat.is_none(),
             (None, Some(server)) => server.watches(),
@@ -732,15 +836,25 @@ impl<S: Show> Player<S> {
     }
 
     /// All ticks since the start, as a replay file. It plays them again, because a hash in each live
-    /// tick would cost everybody who never saves one.
+    /// tick would cost everybody who never saves one. Of a shared run, those whose inputs all came.
     pub fn replay(&self) -> Result<Vec<u8>> {
-        if self.is_owned() {
-            return Err("the host writes the replay of a live run".into());
+        let (inputs, ticks, hash) = match &self.peers {
+            Some(peers) => {
+                let run = peers.confirmed();
+                (run.inputs, run.ticks, run.hash)
+            }
+            None if self.is_owned() => {
+                return Err("the host writes the replay of a live run".into());
+            }
+            // Those of the current tick come later: the next tick applies them.
+            None => (&self.inputs, self.ticks(), self.hash()?),
+        };
+        if ticks == 0 && self.peers.is_some() {
+            return Err("the run hasn't started, so there is no replay".into());
         }
-        // Those of the current tick come later: the next tick applies them.
-        let replay = self.show.replay(&self.inputs, self.ticks());
+        let replay = self.show.replay(inputs, ticks);
         let (bytes, end) = replay.ok_or("this game writes no replay")??;
-        if end != self.hash()? {
+        if end != hash {
             return Err("the run is another one when it plays again, so there is no replay".into());
         }
         Ok(bytes)
@@ -755,6 +869,13 @@ impl<S: Show> Player<S> {
     }
 
     fn run_status(&self) -> String {
+        if let Some(peers) = &self.peers {
+            let status = self.show.status(peers.game());
+            return match self.notice() {
+                Some((what, why)) => format!("{status} | {what}: {why}"),
+                None => status,
+            };
+        }
         if let Some(server) = &self.server {
             return match server.over() {
                 Some(why) => format!("{} | {why}", self.show.status(&self.game)),
@@ -771,6 +892,21 @@ impl<S: Show> Player<S> {
         }
     }
 
+    /// What a shared run has to say to the person: whom it waits for, or why it stopped.
+    fn notice(&self) -> Option<(String, String)> {
+        let peers = self.peers.as_deref()?;
+        if let Some(why) = peers.over() {
+            return Some(("the run stopped".into(), why));
+        }
+        let what = format!("waiting for {}", peers.waits_for()?);
+        let why = if peers.confirmed().ticks == 0 {
+            "the run starts once everybody is here"
+        } else {
+            "the run goes on once it hears from them"
+        };
+        Some((what, why.into()))
+    }
+
     /// Once the round ended, its result and what starts the next one. The game's own screens can't
     /// know who drives a run that a server owns, so this says it: also to a player that joined
     /// after the end. `None` once the run itself is over, because nothing starts a round then.
@@ -781,6 +917,10 @@ impl<S: Show> Player<S> {
 
     /// The result of the round, and what starts the next one.
     fn end(&self) -> Option<(String, &'static str)> {
+        if self.peers.is_some() {
+            // The project's own screens say it, and nobody here starts a round for the others.
+            return None;
+        }
         let result = self.show.result(&self.game)?;
         let over = match (&self.live, &self.server) {
             (Some(live), _) => !live.is_joined || live.over.is_some(),
@@ -813,8 +953,9 @@ impl<S: Show> Player<S> {
     /// [`round_end`](Self::round_end)'s: the game's screen would tell one who watches that Enter
     /// starts again.
     pub fn values(&self) -> kepler_ui::Values {
-        let mut values = self.show.values(&self.game);
-        if self.is_owned() && self.show.result(&self.game).is_some() {
+        let mut values = self.show.values(shown(&self.game, &self.peers));
+        if (self.live.is_some() || self.server.is_some()) && self.show.result(&self.game).is_some()
+        {
             values.set_flag("won", false);
             values.set_flag("lost", false);
         }
@@ -881,13 +1022,18 @@ impl<S: Show> Player<S> {
             picture.things.push(thing);
         }
         // A cue of one that nothing draws still plays from where it is.
-        for (entity, at) in self.show.emitters(&self.game) {
+        for (entity, at) in self.show.emitters(shown(&self.game, &self.peers)) {
             (picture.emitters.entry(entity.to_bits())).or_insert_with(|| array(at));
         }
         if self.is_owned()
             && let (Some(focus), Some((result, next))) = (picture.focus, self.end())
         {
             picture.tags.push(end_tag(focus, &result, next));
+        }
+        if let Some((what, why)) = self.notice() {
+            // Who watches may look at nothing: then it shows at the edge.
+            let at = picture.focus.unwrap_or(Vec3::ZERO);
+            picture.tags.push(end_tag(at, &what, &why));
         }
         picture
     }
@@ -898,7 +1044,8 @@ impl<S: Show> Player<S> {
 pub const NEW_ROUND: &str = "Enter: new round";
 pub const WAITING: &str = "waiting for the driver to start a new round";
 
-/// The end of a round over what the camera follows, as large as the game's own screen for it.
+/// The end of a round over what the camera follows, as large as the game's own screen for it, or
+/// what a shared run has to say.
 /// It stays on the frame.
 fn end_tag(at: Vec3, result: &str, next: &str) -> kepler_ui::Tag {
     use kepler_ui::{Align, Color, Direction, Shown, ShownContent, WHITE};

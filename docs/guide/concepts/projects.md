@@ -178,7 +178,7 @@ A role says who may send which actions, and which entities they control. Nothing
 
 The order of the file is the order of the roles: a join gives a newcomer the first one that still has a seat and takes them. Someone with no role watches. A role with no actions only watches too, such as `watcher` above.
 
-Peer to peer, with no server, each peer applies the same rule to the pads it gets: an action that the player's role may not send makes the pad count as empty, and so does any pad of a player without a role. The seats are state of the world, so every peer gives the same seats before the first tick, and a rollback keeps them.
+Peer to peer, with no server, each peer applies the same rule to the pads it gets: an action that the player's role may not send makes the pad count as empty, and so does any pad of a player without a role. The seats are state of the world, so every peer gives the same seats before the first tick, and a rollback keeps them. The player gives them in the order of the players' numbers, as a server does to people who join. [Netcode](../areas/netcode.md) says how to run a project that way.
 
 Each player controls one entity at most: the [own entity](#screens) of their seat among those that their role `controls`. Where no role `controls` anything, it is the first placement with the player's `playerIndex`. One rule serves all: the player's input actions activate the abilities granted with them on that entity, their camera follows it, and a block's system reads it with `Tick::controlled`, each entity with its player, or `Tick::player_of` for one entity. Where several players have the same entity, the first of them controls it for a system. It follows the seats when they change, also after a rollback or a restored save.
 
