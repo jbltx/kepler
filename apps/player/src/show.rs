@@ -21,6 +21,12 @@ pub trait Show {
         None
     }
 
+    /// The input before the first tick of a run that nobody owns, which gives the person their seat
+    /// as a server does. `None` if the game has no seats.
+    fn sit(&self) -> Option<<Self::Game as Game>::Input> {
+        None
+    }
+
     /// The input that starts the game again in a run that a host owns, as Enter does. The host puts
     /// it into the journal, so the replay starts again there too. `None` if the game has none.
     fn again(&self) -> Option<<Self::Game as Game>::Input> {

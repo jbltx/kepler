@@ -18,7 +18,7 @@ use kepler_physics::Physics;
 use kepler_project::{Motion, Project, Role, Shape};
 use kepler_render::{Material, Thing};
 use kepler_replay::Game;
-use kepler_runtime::{Actions, Input, OUTCOME, Runtime, Session};
+use kepler_runtime::{Actions, Input, OUTCOME, Runtime, Seat, Session};
 use kepler_script::{Script, Values as Resource};
 use kepler_ugas::{Anchor, ControllerId};
 use kepler_ui::{Names, Screen, Values};
@@ -724,14 +724,17 @@ impl Show for ProjectShow {
         self.forget();
         // `new` started it once with these scripts, and a start depends on nothing else.
         let scripts = (self.scripts)().expect("the scripts made the project start before");
-        let mut runtime =
-            Runtime::new(&self.project, scripts, self.seed).expect("the project started before");
-        // The person plays as player 0. Without the seat, a key would activate no ability. The
-        // state of a server or a host brings its own seats.
-        if let Some(first) = self.project.roles.first() {
-            runtime.seat(0, Some(&first.name));
-        }
-        Played::new(runtime)
+        Played::new(
+            Runtime::new(&self.project, scripts, self.seed).expect("the project started before"),
+        )
+    }
+
+    fn sit(&self) -> Option<Input> {
+        let role = self.project.roles.first()?;
+        Some(Input::Seat(Seat {
+            seat: 0,
+            role: Some(role.name.clone()),
+        }))
     }
 
     fn seat(&mut self, player: Option<u32>, role: Option<&str>) {
@@ -1914,6 +1917,10 @@ ownedTags: [State.Able]
         std::fs::write(&field, format!("{shove}{text}")).unwrap();
         let mut show = show_of(&folder);
         let mut game = show.start();
+        // Only a role that controls something has an input.
+        if let Some(seat) = show.sit() {
+            game.input(&seat).unwrap();
+        }
         let push = Actions {
             player: 0,
             values: BTreeMap::from([("Push".to_owned(), 1.0)]),
@@ -2050,38 +2057,6 @@ ownedTags: [State.Able]
         let text = std::fs::read_to_string(&figures).unwrap();
         std::fs::write(&figures, format!("{text}\n{extra}")).unwrap();
         folder
-    }
-
-    /// The person has the first role from the start, also after a restart, so their input activates
-    /// the abilities of what that role controls.
-    #[test]
-    fn the_persons_input_activates_abilities() {
-        let folder = folder().join("../abilities");
-        let mut project = kepler_project::load(&folder).unwrap_or_else(|p| panic!("{p:#?}"));
-        project.roles = vec![kepler_project::Role {
-            name: "first".into(),
-            seats: Some(1),
-            people: true,
-            agents: true,
-            sets: vec![],
-            actions: vec!["Zap".into()],
-            controls: vec!["mine".into()],
-        }];
-        let scripts: Scripts = Box::new(|| Ok(BTreeMap::new()));
-        let mut show = ProjectShow::new(project, scripts, SEED).unwrap();
-        for _ in 0..2 {
-            let mut game = show.start();
-            let zap = Actions {
-                player: 0,
-                values: BTreeMap::from([("Zap".to_owned(), 1.0)]),
-            };
-            game.input(&zap.into()).unwrap();
-            game.tick().unwrap();
-            let entity = game.runtime().entity("mine").unwrap();
-            let view = kepler_ugas::view(game.runtime().world(), entity).unwrap();
-            let zaps = view.current(kepler_ugas::AttributeId::of("Zaps"));
-            assert_eq!(zaps, Some(1.0));
-        }
     }
 
     /// A cue of a placement that nothing draws, and that the camera doesn't follow, plays from

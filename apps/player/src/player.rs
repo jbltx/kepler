@@ -206,6 +206,12 @@ impl<S: Show> Player<S> {
     }
 
     fn tick(&mut self) -> Result {
+        if self.ticks() == 0
+            && !self.is_owned()
+            && let Some(seat) = self.show.sit()
+        {
+            self.game.input(&seat).map_err(|e| e.to_string())?;
+        }
         for input in self.inputs.get(&self.ticks()).into_iter().flatten() {
             self.game.input(input).map_err(|e| e.to_string())?;
         }

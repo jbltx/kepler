@@ -375,6 +375,29 @@ bindings:
         fn ended(&mut self, _: u64, _: u64, _: &str) {}
     }
 
+    /// A person who plays alone has the first role's seat, so a key runs the ability of the entity
+    /// that the role controls, also after the game starts again.
+    #[test]
+    fn a_person_alone_has_the_first_seat() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kepler/tests/projects/seated");
+        let project = kepler_project::load(&folder).unwrap();
+        let scripts: Scripts = Box::new(|| Ok(BTreeMap::new()));
+        let mut player = Player::new(ProjectShow::new(project, scripts, 3).unwrap());
+        for run in ["first", "second"] {
+            player.input(vec![Input::Actions(Actions {
+                player: 0,
+                values: BTreeMap::from([("Hum".to_owned(), 1.0)]),
+            })]);
+            for _ in 0..3 {
+                player.step().unwrap();
+            }
+            let hums = player.values().number("own/Hums").unwrap();
+            assert!(hums > 0.0, "the {run} run: {hums}");
+            player.restart();
+            assert_eq!(player.values().number("own/Hums"), Some(0.0));
+        }
+    }
+
     /// The steps of a live host give seats as well as actions. The player applies both, so a role's
     /// action runs the ability of the entity that the role controls here too.
     #[test]
@@ -400,11 +423,6 @@ bindings:
             Input::Seat(Seat { seat: 0, role })
         };
         let (mut host, mut unseated) = (show().start(), show().start());
-        // Alone, the person has the first role. The host gives it only in a step, and its state
-        // takes it from the player below.
-        for run in [&mut host, &mut unseated] {
-            run.input(&seat(None)).unwrap();
-        }
         let start = Start {
             start: 0,
             hash: host.world().hash().unwrap(),
