@@ -336,3 +336,52 @@ fn a_file_with_several_documents_stays_out_of_the_hub() {
     ok(&project, &ADD);
     assert_eq!(project.text("entities/heat.yaml"), several);
 }
+
+/// A model of bytes comes whole from the side that changed it, and both changing it is a conflict.
+#[test]
+fn a_file_of_bytes_is_taken_from_one_side() {
+    let project = project();
+    let glb = |text: &str| [b"glTF\x02\x00\x00\x00".as_slice(), text.as_bytes()].concat();
+    let manifest = |version: &str| {
+        MIST.replace("1.0.0", version).replace(
+            "\"entities/heat.yaml\"",
+            "\"entities/heat.yaml\", \"models/mist.glb\"",
+        )
+    };
+    fs::create_dir_all(project.root.join("registry/mist/models")).unwrap();
+    write(&project, "registry/mist/block.toml", &manifest("1.0.0"));
+    fs::write(
+        project.root.join("registry/mist/models/mist.glb"),
+        glb("old"),
+    )
+    .unwrap();
+    let out = ok(&project, &ADD);
+    assert!(out.contains("  writes models/mist.glb\n"), "{out}");
+    assert_eq!(
+        fs::read(project.root.join("models/mist.glb")).unwrap(),
+        glb("old")
+    );
+
+    fs::write(project.root.join("models/mist.glb"), glb("mine")).unwrap();
+    write(&project, "registry/mist/block.toml", &manifest("1.1.0"));
+    fs::write(
+        project.root.join("registry/mist/models/mist.glb"),
+        glb("theirs"),
+    )
+    .unwrap();
+    let (code, out, _) = block(&project, &["update", "mist"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("  models/mist.glb: both changed this file of bytes"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read(project.root.join("models/mist.glb")).unwrap(),
+        glb("mine")
+    );
+    ok(&project, &["update", "mist", "--theirs", "models/mist.glb"]);
+    assert_eq!(
+        fs::read(project.root.join("models/mist.glb")).unwrap(),
+        glb("theirs")
+    );
+}

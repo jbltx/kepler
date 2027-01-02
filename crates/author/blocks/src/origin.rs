@@ -28,8 +28,8 @@ struct Written {
     origin: Origin,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     without: BTreeSet<String>,
-    /// Of all files of the copy. An update takes what differs from the copy for a change of the
-    /// game, so a copy that somebody edited would give a wrong merge without a word.
+    /// Of all files of the copy, also of its bytes. An update takes what differs from the copy for a
+    /// change of the game, so a copy that somebody edited would give a wrong merge without a word.
     sha256: String,
     /// The files of the copy that a hub can't keep as they are, by their name in the block. A hub
     /// writes only data and text files, and data in its own way.
@@ -47,14 +47,14 @@ pub struct Kept {
     pub without: BTreeSet<String>,
 }
 
-/// The files to keep of a block, by their path in the game. For a game in a hub, all but its texts go
-/// into `origin.json`.
+/// The files to keep of a block, by their path in the game: the texts, and the files of bytes. For a
+/// game in a hub, all but its texts go into `origin.json`. A hub takes no block with bytes.
 pub(crate) fn keep(
     block: &Block,
     origin: &Origin,
     without: &BTreeSet<String>,
     game: &Game,
-) -> BTreeMap<String, String> {
+) -> (BTreeMap<String, String>, BTreeMap<String, Vec<u8>>) {
     let folder = format!("{KEPT}/{}", block.manifest.name);
     let packs = game.form.is_some();
     let (packed, files): (BTreeMap<_, _>, BTreeMap<_, _>) = block
@@ -65,15 +65,18 @@ pub(crate) fn keep(
     let written = Written {
         origin: origin.clone(),
         without: without.clone(),
-        sha256: digest(&block.files),
+        sha256: digest(&block.files, &block.bytes),
         files: packed,
     };
     let written = serde_json::to_string_pretty(&written).unwrap_or_default() + "\n";
-    files
+    let texts = files
         .into_iter()
         .map(|(name, text)| (format!("{folder}/{name}"), text))
         .chain([(format!("{folder}/{ORIGIN}"), written)])
-        .collect()
+        .collect();
+    let bytes = block.bytes.iter();
+    let bytes = bytes.map(|(name, bytes)| (format!("{folder}/{name}"), bytes.clone()));
+    (texts, bytes.collect())
 }
 
 /// Whether a hub keeps this file as it is.
@@ -119,13 +122,18 @@ impl Game {
                 return Err(Refused::one(why));
             }
         }
-        if digest(&files) != written.sha256 {
+        let bytes: BTreeMap<String, Vec<u8>> = self
+            .bytes
+            .iter()
+            .filter_map(|(file, bytes)| Some((file.strip_prefix(&folder)?.into(), bytes.clone())))
+            .collect();
+        if digest(&files, &bytes) != written.sha256 {
             return Err(Refused::one(format!(
                 "somebody changed a file in {folder}. That is the block as it came, so take the \
                  change back, and change the files of the game instead"
             )));
         }
-        let block = self.formed(&Block::from_files(files)?)?;
+        let block = self.formed(&Block::from_parts(files, bytes)?)?;
         Ok(Kept {
             block,
             origin: written.origin,
@@ -134,11 +142,21 @@ impl Game {
     }
 }
 
-fn digest(files: &BTreeMap<String, String>) -> String {
+/// A copy without bytes has the hash that it had before blocks could have bytes.
+fn digest(files: &BTreeMap<String, String>, bytes: &BTreeMap<String, Vec<u8>>) -> String {
     let mut hash = Sha256::new();
     for text in files.iter().flat_map(|(name, text)| [name, text]) {
         hash.update((text.len() as u64).to_le_bytes());
         hash.update(text);
+    }
+    if !bytes.is_empty() {
+        // No text is that long, so this can't be the length of one.
+        hash.update(u64::MAX.to_le_bytes());
+    }
+    let bytes = bytes.iter();
+    for part in bytes.flat_map(|(name, bytes)| [name.as_bytes(), bytes.as_slice()]) {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
     }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }

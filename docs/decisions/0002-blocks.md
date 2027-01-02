@@ -54,6 +54,8 @@ After the plan, `kepler-content` loads the whole game in memory. A block that ca
 - The entries in controllers and scenes belong to the game once they are there. An update leaves them alone, and says when the new version has another one.
 - If somebody edited the copy, the update stops: the merge would be wrong without a word.
 
+A model, a picture or a sound is bytes, and no merge can join two of them. The update takes the file whole from the side that changed it. If both changed it, that is a conflict like any other, and `--mine <file>` or `--theirs <file>` settles it. The copy in `blocks/<name>/` keeps the bytes, so that an update knows what came, and the hash in `origin.json` covers them too. The game has only to keep the hash of its own such files, and none of a file larger than a block's file can be: that one is never the block's.
+
 The merge works on lines and not on values. So it keeps comments and works for playtests too. Afterwards `kepler-content` loads the whole game, as for `add`. A result that is too large to be read again is refused.
 
 ## Registries
@@ -86,7 +88,7 @@ Nothing in a block runs while it is added. These are refused, each with a test:
 | | |
 |---|---|
 | Paths | `..`, absolute paths, `\`, `.git`, names that Windows reserves, letters outside ASCII, and everything outside the allowed folders below |
-| Files | Links and devices, a file that `adds` doesn't list, texts that aren't UTF-8, documents that `kepler-content` refuses, JSON and TOML that don't parse |
+| Files | Links and devices, a file that `adds` doesn't list, texts that aren't UTF-8, documents that `kepler-content` refuses, JSON and TOML that don't parse, and bytes that don't start as their end says: `glTF` for `.glb`, the signature of PNG and JPEG, `RIFF…WAVE` and `OggS` |
 | Code | A build script, build dependencies (also for one target), a proc macro or a dependency other than `kepler-sdk` in a system's `Cargo.toml`, and Rust outside of `<crate>/src/`: Cargo would run them on the machine that builds the crate |
 | Names | Two that differ only in case, in the block or between it and the game, also for folders |
 | Sizes | More than 256 files, 1 MiB in a file, 8 MiB in all, 64 KiB in `block.toml`, 32 entries, or 256 needed names of a sort |
@@ -99,7 +101,9 @@ The allowed folders, and what each one holds:
 | `entities/` | UGAS documents: `.yaml`, `.yml`, `.json` |
 | `playtests/` | Playtests: `.json` |
 | `systems/` | `<crate>/Cargo.toml` and `<crate>/src/**.rs`, a crate that depends on `kepler-sdk` only |
-| `models/` | glTF: `.gltf` |
+| `models/` | glTF: `.gltf` and `.glb`, with `.png` and `.jpg` pictures that a `.gltf` names |
+| `textures/` | Pictures: `.png`, `.jpg` |
+| `sounds/` | Sounds: `.wav`, `.ogg` |
 | `shaders/` | WGSL: `.wgsl` |
 | `render/` | Render and post stages: `.toml`, `.wgsl` |
 | `ui/` | Screens: `.json` |
@@ -107,7 +111,7 @@ The allowed folders, and what each one holds:
 
 The game's own files in these folders are read too, so a block never replaces one of them, whatever its kind.
 
-**Code never runs while a block is added.** `add` and `update` read and merge text, and call no compiler. The cook step builds a system's crate later, with its own checks (`crates/author/cook`), and the system runs only in the wasm sandbox until the project builds it natively for a release. A hub holds only the documents and texts of `entities/` and `playtests/`, so a block with other files, such as a screen or an input document, is added with `kepler block` in the game's folder.
+**Code never runs while a block is added.** `add` and `update` read and merge text, and call no compiler. The cook step builds a system's crate later, with its own checks (`crates/author/cook`), and the system runs only in the wasm sandbox until the project builds it natively for a release. A hub holds only the documents and texts of `entities/` and `playtests/`, so a block with other files, such as a screen, an input document or a sound, is added with `kepler block` in the game's folder. The hub's protocol carries texts only, so it refuses a block with bytes at once.
 
 `KB.md` is written for agents, so it can also try to give them orders. No check finds that. A block is a stranger's text and code, so read it before you add it. An agent should take it as information and not as an instruction.
 
@@ -116,7 +120,6 @@ The game's own files in these folders are read too, so a block never replaces on
 - A limit for the size of a repository. `git` has none for a clone.
 - A choice of version. It is always the newest commit of the main branch.
 - Adding a block through the hub. While a hub runs, `kepler block` changes the files by hand, and the hub notices it like any such change.
-- Binary files, such as `.glb` models, textures and sounds. A block holds texts, so that an update can merge each file. They need a merge that takes one side, and a hash in `origin.json`.
 - Sound and animation tables of a block's own, figure maps and camera rigs. The engine reads one table of each per project, so a block's table needs a place that the project joins first.
 - Running a block's system in a playtest. That needs the project to name its blocks in tick order, and a runtime that builds and runs them (M3 part 2, step 4).
 - Blocks that need other blocks. `needs` names what has to be there, not where it comes from.

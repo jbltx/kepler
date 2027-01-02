@@ -25,8 +25,9 @@ const USAGE: &str = "usage: kepler block <command>, in the folder of a game
 
   update <name> [--from <registry>] [--mine <file>]... [--theirs <file>]...
       gets the newest version from where the block came from, or from another registry. What the game
-      changed stays. If both changed the same lines, nothing happens, and it lists the conflicts.
-      Change the file so that they agree, or say whose file to take:
+      changed stays. If both changed the same lines, or the same model, picture or sound, nothing
+      happens, and it lists the conflicts. Change the file so that they agree, or say whose file to
+      take:
       --mine <file>     the game's
       --theirs <file>   the one of the new version
 
@@ -190,13 +191,13 @@ fn of_registry(registry: &Registry) -> Result<String, Refused> {
 fn changes(name: &str, plan: &Plan) -> String {
     let copy = format!("blocks/{name}/");
     let lines = plan.edits.iter().filter_map(|edit| match edit {
-        Edit::File { path, .. } if !path.doc().starts_with(&copy) => {
+        Edit::File { path, .. } | Edit::Bytes { path, .. } if !path.doc().starts_with(&copy) => {
             Some(format!("  writes {path}\n"))
         }
         Edit::Remove { path } if !path.doc().starts_with(&copy) => {
             Some(format!("  removes {path}\n"))
         }
-        Edit::File { .. } | Edit::Remove { .. } => None,
+        Edit::File { .. } | Edit::Bytes { .. } | Edit::Remove { .. } => None,
         Edit::Value(change) => {
             let path = change.path();
             let value = match change {
@@ -268,6 +269,9 @@ pub(crate) fn conflicts(name: &str, all: &[Conflict], how: &str) -> String {
         out += &match conflict.line {
             Some(line) => {
                 format!("  {file}, line {line}\n    mine: {mine}\n    theirs: {theirs}\n")
+            }
+            None if conflict.bytes => {
+                format!("  {file}: both changed this file of bytes, which no merge can join\n")
             }
             None if conflict.mine.is_none() && conflict.theirs.is_none() => {
                 format!("  {file}: it is too long to compare\n")

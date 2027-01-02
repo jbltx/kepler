@@ -68,8 +68,14 @@ pub(crate) fn list(root: &Path, start: &str, most: usize) -> Result<Vec<(String,
     Ok(found)
 }
 
-/// A file with at most `most` bytes. It never takes memory for more.
+/// A text file with at most `most` bytes. It never takes memory for more.
 pub(crate) fn read(root: &Path, name: &str, most: usize) -> Result<String, String> {
+    let bytes = read_bytes(root, name, most)?;
+    String::from_utf8(bytes).map_err(|_| format!("{name}: it isn't UTF-8"))
+}
+
+/// The same for a file that holds bytes.
+pub(crate) fn read_bytes(root: &Path, name: &str, most: usize) -> Result<Vec<u8>, String> {
     let fail = |e: std::io::Error| format!("{name}: {e}");
     let mut bytes = vec![];
     let file = File::open(root.join(name)).map_err(fail)?;
@@ -79,5 +85,5 @@ pub(crate) fn read(root: &Path, name: &str, most: usize) -> Result<String, Strin
     if bytes.len() > most {
         return Err(format!("{name}: it has more than {most} bytes"));
     }
-    String::from_utf8(bytes).map_err(|_| format!("{name}: it isn't UTF-8"))
+    Ok(bytes)
 }

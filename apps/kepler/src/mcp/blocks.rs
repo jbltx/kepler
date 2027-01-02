@@ -288,6 +288,13 @@ fn edit(name: &str, plan: &Plan, seen: &Seen) -> Result<Edit, String> {
                     value,
                 }
             }
+            // `Game::through_hub` takes no block with bytes, so this is a file of the copy at most.
+            Step::Bytes { path, .. } => {
+                return Err(format!(
+                    "nothing changed: the hub can't hold {path} yet. Use `kepler block` in the \
+                     game's folder"
+                ));
+            }
             Step::Remove { path } => Change::Remove { path: path.clone() },
             Step::Value(change) => change.clone(),
         });
@@ -298,7 +305,9 @@ fn edit(name: &str, plan: &Plan, seen: &Seen) -> Result<Edit, String> {
         .edits
         .iter()
         .map(|step| match step {
-            Step::File { path, .. } | Step::Remove { path } => path.clone(),
+            Step::File { path, .. } | Step::Bytes { path, .. } | Step::Remove { path } => {
+                path.clone()
+            }
             // The list that it inserts into, which it checked for the entry. Or the place of a new
             // list, which it checked was empty.
             Step::Value(change) => change.writes(),
@@ -645,7 +654,7 @@ mod tests {
                     path: Path::parse(doc).unwrap(),
                     text: "text".into(),
                 }],
-                texts: BTreeMap::new(),
+                ..Plan::default()
             };
             let why = edit("glow", &plan, &seen).unwrap_err();
             assert!(
@@ -662,6 +671,16 @@ mod tests {
             revision: Revision(0),
             several: BTreeSet::new(),
         };
+        // A file of bytes, as in a copy, which the hub can't hold.
+        let plan = Plan {
+            edits: vec![Step::Bytes {
+                path: Path::parse("blocks/glow/models/glow.glb").unwrap(),
+                bytes: b"glTF".to_vec(),
+            }],
+            ..Plan::default()
+        };
+        let why = edit("glow", &plan, &seen).unwrap_err();
+        assert!(why.contains("the hub can't hold"), "{why}");
         // `read` doesn't list these, so a screen that is already there would be replaced.
         for doc in ["ui/hud.json", "input/keys.json", "render/glow.toml"] {
             let plan = Plan {
@@ -669,7 +688,7 @@ mod tests {
                     path: Path::parse(doc).unwrap(),
                     text: "{}".into(),
                 }],
-                texts: BTreeMap::new(),
+                ..Plan::default()
             };
             let why = edit("glow", &plan, &seen).unwrap_err();
             assert!(

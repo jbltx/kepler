@@ -190,6 +190,7 @@ fn a_conflict_changes_nothing_until_somebody_picks_a_side() {
     change(&mut game, "entities/burn.yaml", "# Hot", "# Mine");
     let new = next(&[("entities/burn.yaml", "value: -5", "value: -7")]);
     let conflict = Conflict {
+        bytes: false,
         file: "entities/burn.yaml".into(),
         line: Some(12),
         mine: Some("      value: -9\n".into()),
@@ -218,7 +219,9 @@ fn files_come_and_go() {
     let place = |wanted: &str| {
         let mut edits = done.plan.edits.iter();
         edits.position(|edit| match edit {
-            Edit::File { path, .. } | Edit::Remove { path } => path.doc() == wanted,
+            Edit::File { path, .. } | Edit::Bytes { path, .. } | Edit::Remove { path } => {
+                path.doc() == wanted
+            }
             Edit::Value(_) => false,
         })
     };

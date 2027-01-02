@@ -9,10 +9,11 @@ use std::{
 };
 
 use kepler_content::{Format, Load, MAX_TEXT, Report, check, load};
+use sha2::{Digest, Sha256};
 
 use crate::folder::{self, Kind};
-use crate::manifest::is_allowed;
-use crate::{Block, Plan, Refused};
+use crate::manifest::{is_allowed, is_binary};
+use crate::{Block, MAX_FILE, Plan, Refused};
 
 /// Where the documents of a game are.
 pub(crate) const DOCUMENTS: &str = "entities";
@@ -20,11 +21,13 @@ pub(crate) const DOCUMENTS: &str = "entities";
 pub(crate) const KEPT: &str = "blocks";
 /// Those of [`KINDS`](crate::KINDS), so that a block never replaces a file there, and that of the
 /// copies.
-const FOLDERS: [&str; 9] = [
+const FOLDERS: [&str; 11] = [
     DOCUMENTS,
     "playtests",
     "systems",
     "models",
+    "textures",
+    "sounds",
     "shaders",
     "render",
     "ui",
@@ -42,6 +45,11 @@ pub struct Game {
     pub(crate) files: BTreeMap<String, String>,
     /// Those of all files, also of links and images.
     pub(crate) names: Names,
+    /// Of each file of [`BINARY`](crate::BINARY): its SHA-256, or `None` if it has more bytes than a
+    /// file of a block can have. An update compares them, and nobody needs more of a large model.
+    pub(crate) hashes: BTreeMap<String, Option<String>>,
+    /// The bytes of those in `blocks/`, the copies, which an update reads as the block that came.
+    pub(crate) bytes: BTreeMap<String, Vec<u8>>,
     /// How the hub of the game writes a document, if it is in one. See [`through_hub`](Self::through_hub).
     pub(crate) form: Option<Form>,
 }
@@ -62,7 +70,20 @@ impl Game {
             files,
             names,
             form: None,
+            ..Self::default()
         }
+    }
+
+    /// The same with the files of [`BINARY`](crate::BINARY) apart, as bytes.
+    #[must_use]
+    pub fn with_bytes(files: BTreeMap<String, String>, bytes: BTreeMap<String, Vec<u8>>) -> Self {
+        let mut game = Self::new(files);
+        for (name, bytes) in bytes {
+            let _ = game.names.add(&name);
+            game.hashes.insert(name.clone(), Some(hash(&bytes)));
+            game.bytes.insert(name, bytes);
+        }
+        game
     }
 
     /// A game that changes only through a hub, by its documents as `form` writes them.
@@ -83,6 +104,11 @@ impl Game {
         let Some(form) = self.form else {
             return Ok(block.clone());
         };
+        if let Some(name) = block.bytes.keys().next() {
+            return Err(Refused::one(format!(
+                "{name}: the hub can't hold such a file yet. Use `kepler block` in the game's folder"
+            )));
+        }
         let mut files = block.files.clone();
         let mut problems = vec![];
         for (name, text) in block.added() {
@@ -97,7 +123,7 @@ impl Game {
             }
         }
         Refused::unless(problems, ())?;
-        Block::from_files(files)
+        Block::from_parts(files, block.bytes.clone())
     }
 
     /// Reads the game in a folder. There can be none yet.
@@ -127,8 +153,13 @@ impl Game {
                     continue;
                 }
                 let _ = game.names.add(&name);
-                // An update merges the texts that a block can bring. Others, such as a binary model,
-                // only have to stay where they are.
+                let is_blocks = folder == KEPT || is_allowed(&name);
+                if kind == Kind::File && is_binary(&name) && is_blocks {
+                    game.read_binary(root, &name, folder == KEPT)?;
+                    continue;
+                }
+                // An update merges the texts that a block can bring. Others, such as a picture of
+                // another kind, only have to stay where they are.
                 let is_text = folder == KEPT || Format::of(&name).is_some() || is_allowed(&name);
                 if kind == Kind::File && is_text {
                     let text = folder::read(root, &name, MAX_TEXT).map_err(Refused::one)?;
@@ -137,6 +168,21 @@ impl Game {
             }
         }
         Ok(game)
+    }
+
+    /// Takes the hash of a file of bytes, and the bytes of one in a copy.
+    fn read_binary(&mut self, root: &Path, name: &str, keeps: bool) -> Result<(), Refused> {
+        let size = fs::symlink_metadata(root.join(name)).map_err(|e| Refused::one(e.to_string()));
+        if !keeps && size?.len() > MAX_FILE as u64 {
+            self.hashes.insert(name.into(), None);
+            return Ok(());
+        }
+        let bytes = folder::read_bytes(root, name, MAX_FILE).map_err(Refused::one)?;
+        self.hashes.insert(name.into(), Some(hash(&bytes)));
+        if keeps {
+            self.bytes.insert(name.into(), bytes);
+        }
+        Ok(())
     }
 
     /// Writes what a plan for this game says, all or nothing. `self` is the game that the plan was
@@ -158,14 +204,32 @@ impl Game {
         mut before_each: impl FnMut(&str),
     ) -> Result<(), Refused> {
         Refused::unless(self.changes(Self::read(root)?, plan), ())?;
+        // The old bytes of what it replaces, to take it back. The game kept only their hashes.
+        let mut old_bytes = BTreeMap::new();
+        for name in plan.bytes.keys() {
+            let Some(was) = self.hashes.get(name) else {
+                continue;
+            };
+            let now = folder::read_bytes(root, name, MAX_FILE).ok();
+            match now.filter(|now| Some(hash(now)) == *was) {
+                Some(now) => drop(old_bytes.insert(name.as_str(), now)),
+                None => return Err(Refused::one(format!("{name}: {CHANGED}"))),
+            }
+        }
+        let texts = plan.texts.iter().map(|(name, text)| {
+            let old = self.files.get(name).map(String::as_bytes);
+            (name.as_str(), old, text.as_deref().map(str::as_bytes))
+        });
+        let bytes = plan.bytes.iter().map(|(name, new)| {
+            let old = old_bytes.get(name.as_str()).map(Vec::as_slice);
+            (name.as_str(), old, new.as_deref())
+        });
         let mut folders = vec![];
         let mut done = vec![];
         // First what goes away: a new file can have its name in other letters.
-        let (gone, new): (Vec<_>, Vec<_>) = plan.texts.iter().partition(|(_, new)| new.is_none());
-        for (name, text) in gone.into_iter().chain(new) {
+        let (gone, new): (Vec<_>, Vec<_>) = texts.chain(bytes).partition(|(.., new)| new.is_none());
+        for (name, old, text) in gone.into_iter().chain(new) {
             before_each(name);
-            let old = self.files.get(name).map(String::as_str);
-            let text = text.as_deref();
             let ready = match text {
                 Some(_) => make_folders(root, name, &mut folders),
                 None => Ok(()),
@@ -187,7 +251,18 @@ impl Game {
             }
             return Err(Refused(problems));
         }
-        for (name, _) in plan.texts.iter().filter(|(_, text)| text.is_none()) {
+        let gone = plan
+            .texts
+            .iter()
+            .filter(|(_, text)| text.is_none())
+            .map(|(name, _)| name);
+        let gone = gone.chain(
+            plan.bytes
+                .iter()
+                .filter(|(_, b)| b.is_none())
+                .map(|(name, _)| name),
+        );
+        for name in gone {
             // Folders that are empty now, but not `entities` itself.
             let mut folder = name.as_str();
             while let Some((above, _)) = folder.rsplit_once('/')
@@ -207,14 +282,25 @@ impl Game {
         let changed = all.into_iter();
         let changed = changed.filter(|name| self.files.get(*name) != now.files.get(*name));
         let mut problems: Vec<_> = changed.map(|name| format!("{name}: {CHANGED}")).collect();
-        let (gone, new): (Vec<_>, Vec<_>) = plan.texts.iter().partition(|(_, new)| new.is_none());
+        // Of the files of bytes only those that it writes: no document depends on another one.
+        let changed = plan.bytes.keys();
+        let changed = changed.filter(|name| self.hashes.get(*name) != now.hashes.get(*name));
+        problems.extend(changed.map(|name| format!("{name}: {CHANGED}")));
+        let texts = plan.texts.iter().map(|(name, text)| (name, text.is_none()));
+        let files = texts.chain(
+            plan.bytes
+                .iter()
+                .map(|(name, bytes)| (name, bytes.is_none())),
+        );
+        let (gone, new): (Vec<_>, Vec<_>) = files.partition(|(_, gone)| *gone);
         for (name, _) in gone {
             now.names.remove(name);
         }
         // Links and other files have no text here, but they can be in the way.
         for (name, _) in new {
-            if !self.files.contains_key(name)
-                && !now.files.contains_key(name)
+            let has = |game: &Self| game.files.contains_key(name) || game.hashes.contains_key(name);
+            if !has(self)
+                && !has(&now)
                 && let Err(why) = now.names.add(name)
             {
                 problems.push(why);
@@ -273,7 +359,7 @@ fn make_folders(root: &Path, name: &str, made: &mut Vec<PathBuf>) -> Result<(), 
 
 /// Changes a file from one text to another. `None` is no file. If it isn't as in `old`, somebody else
 /// was there, and it stays as it is.
-fn put(root: &Path, name: &str, old: Option<&str>, new: Option<&str>) -> Result<(), String> {
+fn put(root: &Path, name: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> Result<(), String> {
     match (old, new) {
         (Some(old), Some(new)) => replace(root, name, old, new),
         (None, Some(new)) => create(&root.join(name), new),
@@ -283,13 +369,13 @@ fn put(root: &Path, name: &str, old: Option<&str>, new: Option<&str>) -> Result<
 }
 
 /// Makes a new file with this text, or none. It never touches one that is there.
-fn create(path: &Path, text: &str) -> Result<(), String> {
+fn create(path: &Path, text: &[u8]) -> Result<(), String> {
     let file = OpenOptions::new().write(true).create_new(true).open(path);
     let mut file = file.map_err(|e| match e.kind() {
         ErrorKind::AlreadyExists => format!("{} is already there", path.display()),
         _ => e.to_string(),
     })?;
-    file.write_all(text.as_bytes()).map_err(|e| {
+    file.write_all(text).map_err(|e| {
         drop(file);
         // From here on it is ours, and only a part of it is there.
         let _ = fs::remove_file(path);
@@ -298,7 +384,7 @@ fn create(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Puts another text into a file that has the text `old`, or leaves it as it is.
-fn replace(root: &Path, name: &str, old: &str, text: &str) -> Result<(), String> {
+fn replace(root: &Path, name: &str, old: &[u8], text: &[u8]) -> Result<(), String> {
     // No document ends like this, so nothing reads it.
     let next = root.join(format!("{name}.new"));
     create(&next, text)?;
@@ -311,17 +397,24 @@ fn replace(root: &Path, name: &str, old: &str, text: &str) -> Result<(), String>
 }
 
 /// Removes a file that has this text.
-fn remove(root: &Path, name: &str, text: &str) -> Result<(), String> {
+fn remove(root: &Path, name: &str, text: &[u8]) -> Result<(), String> {
     has(root, name, text)?;
     fs::remove_file(root.join(name)).map_err(|e| e.to_string())
 }
 
 /// # Errors
 /// If a file doesn't have this text, or isn't a file.
-fn has(root: &Path, name: &str, text: &str) -> Result<(), String> {
+fn has(root: &Path, name: &str, text: &[u8]) -> Result<(), String> {
     let is_file = folder::kind(&root.join(name))? == Some(Kind::File);
-    let is_same = is_file && folder::read(root, name, text.len()).is_ok_and(|now| now == text);
+    let is_same =
+        is_file && folder::read_bytes(root, name, text.len()).is_ok_and(|now| now == text);
     is_same.then_some(()).ok_or_else(|| CHANGED.into())
+}
+
+/// The SHA-256 of a file, in hex.
+pub(crate) fn hash(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The names of files, to find two that are one file on macOS and Windows, where case doesn't count.
@@ -426,6 +519,7 @@ mod tests {
         Plan {
             edits: vec![],
             texts,
+            bytes: BTreeMap::new(),
         }
     }
 
@@ -510,6 +604,7 @@ mod tests {
         let plan = Plan {
             edits: vec![],
             texts: names.map(|name| (name.into(), None)).into(),
+            bytes: BTreeMap::new(),
         };
         game.write(root, &plan).unwrap();
         for name in names.iter().chain(&["entities/x/y", "entities/x"]) {

@@ -8,6 +8,7 @@ use saphyr_parser::{Event, Parser};
 
 use crate::folder::{self, Kind};
 use crate::game::Names;
+use crate::manifest::{check_binary, is_binary};
 use crate::{Manifest, Refused};
 
 /// The most files that a block adds.
@@ -27,8 +28,10 @@ const OWN: [&str; 3] = [MANIFEST, KB, "LICENSE"];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub(crate) manifest: Manifest,
-    /// All files with their texts, also `block.toml`.
+    /// All text files with their texts, also `block.toml`.
     pub(crate) files: BTreeMap<String, String>,
+    /// The files of [`BINARY`](crate::BINARY), such as models, pictures and sounds.
+    pub(crate) bytes: BTreeMap<String, Vec<u8>>,
 }
 
 impl Block {
@@ -46,17 +49,23 @@ impl Block {
         let links = links.map(|(name, _)| format!("{name:?} is a link or a device, not a file"));
         Refused::unless(links.collect(), ())?;
 
-        let mut files = BTreeMap::new();
+        let (mut files, mut bytes) = (BTreeMap::new(), BTreeMap::new());
         let mut total = 0;
         for (name, _) in entries.iter().filter(|(_, kind)| *kind == Kind::File) {
-            let text = folder::read(folder, name, MAX_FILE).map_err(Refused::one)?;
-            total += text.len();
+            if is_binary(name) {
+                let read = folder::read_bytes(folder, name, MAX_FILE).map_err(Refused::one)?;
+                total += read.len();
+                bytes.insert(name.clone(), read);
+            } else {
+                let text = folder::read(folder, name, MAX_FILE).map_err(Refused::one)?;
+                total += text.len();
+                files.insert(name.clone(), text);
+            }
             if total > MAX_TOTAL {
                 return Err(too_much());
             }
-            files.insert(name.clone(), text);
         }
-        Self::from_files(files)
+        Self::from_parts(files, bytes)
     }
 
     /// The same for files in memory, by their path in the block.
@@ -64,10 +73,23 @@ impl Block {
     /// # Errors
     /// If they aren't a block that can be used.
     pub fn from_files(files: BTreeMap<String, String>) -> Result<Self, Refused> {
+        Self::from_parts(files, BTreeMap::new())
+    }
+
+    /// The same with the files of [`BINARY`](crate::BINARY) apart, as bytes.
+    ///
+    /// # Errors
+    /// If they aren't a block that can be used.
+    pub fn from_parts(
+        files: BTreeMap<String, String>,
+        bytes: BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, Refused> {
         let manifest = files.get(MANIFEST);
         let manifest = manifest.ok_or_else(|| Refused::one("it has no block.toml"))?;
         let manifest = Manifest::parse(manifest)?;
-        if files.values().map(String::len).sum::<usize>() > MAX_TOTAL {
+        let total = files.values().map(String::len).sum::<usize>()
+            + bytes.values().map(Vec::len).sum::<usize>();
+        if total > MAX_TOTAL {
             return Err(too_much());
         }
 
@@ -81,6 +103,16 @@ impl Block {
             if let Err(why) = names.add(doc) {
                 problems.push(format!("`adds`: {why}"));
             }
+            if is_binary(doc) {
+                match bytes.get(doc) {
+                    None => problems.push(format!("`adds` has {doc}, and there is no such file")),
+                    Some(read) if read.len() > MAX_FILE => {
+                        problems.push(format!("{doc}: it has more than {MAX_FILE} bytes"));
+                    }
+                    Some(read) => problems.extend(check_binary(doc, read)),
+                }
+                continue;
+            }
             match files.get(doc) {
                 None => problems.push(format!("`adds` has {doc}, and there is no such file")),
                 Some(text) if text.len() > MAX_FILE => {
@@ -91,9 +123,21 @@ impl Block {
         }
         let known =
             |name: &str| OWN.contains(&name) || manifest.adds.iter().any(|path| path.doc() == name);
-        let unknown = files.keys().filter(|name| !known(name));
+        let unknown = files.keys().chain(bytes.keys()).filter(|name| !known(name));
         problems.extend(unknown.map(|name| format!("{name:?} isn't in `adds`")));
-        Refused::unless(problems, Self { manifest, files })
+        // From memory a file can come in the wrong map.
+        let wrong = files.keys().filter(|name| is_binary(name) && known(name));
+        problems.extend(wrong.map(|name| format!("{name}: it holds bytes, not text")));
+        let wrong = bytes.keys().filter(|name| !is_binary(name) && known(name));
+        problems.extend(wrong.map(|name| format!("{name}: it holds text, not bytes")));
+        Refused::unless(
+            problems,
+            Self {
+                manifest,
+                files,
+                bytes,
+            },
+        )
     }
 
     #[must_use]
@@ -107,6 +151,12 @@ impl Block {
         files
             .filter(|(name, _)| !OWN.contains(&name.as_str()))
             .map(|(name, text)| (name.as_str(), text.as_str()))
+    }
+
+    /// The same for the files of bytes. All of them go into the game.
+    pub(crate) fn added_bytes(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        let files = self.bytes.iter();
+        files.map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
     }
 }
 

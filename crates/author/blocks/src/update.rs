@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::add::{Plan, check_whole, missing};
-use crate::game::KEPT;
+use crate::game::{KEPT, hash};
+use crate::manifest::is_binary;
 use crate::merge::merge;
 use crate::{Block, Game, Insert, Origin, Refused, Version};
 
@@ -38,9 +39,11 @@ pub struct Conflict {
     pub file: String,
     /// In the game's file. `None` if the conflict is about the whole file.
     pub line: Option<usize>,
-    /// `None` if it isn't there, or is too long to compare.
+    /// `None` if it isn't there, or is too long to compare, or holds bytes.
     pub mine: Option<String>,
     pub theirs: Option<String>,
+    /// Whether it is a file of [`BINARY`](crate::BINARY), which only a [`Side`] can settle.
+    pub bytes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,13 +99,17 @@ pub fn update(
         kept: vec![],
         inserts: vec![],
     };
-    if old.block.files == new.files {
+    if old.block.files == new.files && old.block.bytes == new.bytes {
         return Ok(done);
     }
 
     let before: BTreeMap<_, _> = old.block.added().collect();
     let after: BTreeMap<_, _> = new.added().collect();
-    let files: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+    let old_bytes: BTreeMap<_, _> = old.block.added_bytes().collect();
+    let new_bytes: BTreeMap<_, _> = new.added_bytes().collect();
+    let binaries: BTreeSet<_> = old_bytes.keys().chain(new_bytes.keys()).copied().collect();
+    let mut files: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+    files.extend(&binaries);
     if let Some(file) = sides.keys().find(|file| !files.contains(file.as_str())) {
         return Err(Refused::one(format!("`{name}` has no file {file:?}")).into());
     }
@@ -112,8 +119,51 @@ pub fn update(
     }
     let mut without = old.without.clone();
     let mut texts = BTreeMap::new();
+    let mut bytes = BTreeMap::new();
     let mut conflicts = vec![];
-    for file in files {
+    for file in binaries {
+        let side = sides.get(file);
+        let (base, theirs) = (old_bytes.get(file).copied(), new_bytes.get(file).copied());
+        let [base_hash, theirs_hash] = [base, theirs].map(|bytes| bytes.map(|b| Some(hash(b))));
+        // `Some(None)` is a file too large to be one of a block.
+        let mine = game.hashes.get(file).cloned();
+        if base.is_none()
+            && mine.is_some()
+            && (mine == theirs_hash && side.is_none() || side == Some(&Side::Mine))
+        {
+            without.insert(file.into());
+            done.kept.push(file.into());
+            continue;
+        }
+        if mine == theirs_hash {
+            continue;
+        }
+        if old.without.contains(file) {
+            done.kept.push(file.into());
+            continue;
+        }
+        let take_theirs = match side {
+            _ if base_hash == theirs_hash => false,
+            _ if base_hash == mine => true,
+            Some(side) => *side == Side::Theirs,
+            None => {
+                conflicts.push(Conflict {
+                    file: file.into(),
+                    line: None,
+                    mine: None,
+                    theirs: None,
+                    bytes: true,
+                });
+                continue;
+            }
+        };
+        if take_theirs {
+            bytes.insert(file.to_owned(), theirs.map(<[u8]>::to_vec));
+        } else {
+            done.kept.push(file.into());
+        }
+    }
+    for file in files.into_iter().filter(|file| !is_binary(file)) {
         let (base, theirs) = (before.get(file).copied(), after.get(file).copied());
         let mine = game.files.get(file).map(String::as_str);
         // The game had this file before the block did, so it stays the game's, also with the same text.
@@ -145,12 +195,14 @@ pub fn update(
                         line: None,
                         mine: None,
                         theirs: None,
+                        bytes: false,
                     });
                     conflicts.extend(clashes.into_iter().map(|clash| Conflict {
                         file: file.into(),
                         line: Some(clash.line),
                         mine: Some(clash.mine),
                         theirs: Some(clash.theirs),
+                        bytes: false,
                     }));
                     conflicts.extend(whole);
                     continue;
@@ -162,6 +214,7 @@ pub fn update(
                     line: None,
                     mine: mine.map(str::to_owned),
                     theirs: theirs.map(str::to_owned),
+                    bytes: false,
                 });
                 continue;
             }
@@ -191,7 +244,7 @@ pub fn update(
     });
     Refused::unless(broken.collect(), ())?;
 
-    let new_copy = crate::origin::keep(new, origin, &without, game);
+    let (new_copy, new_copy_bytes) = crate::origin::keep(new, origin, &without, game);
     let copy = format!("{KEPT}/{name}/");
     for file in game.files.keys().filter(|file| file.starts_with(&copy)) {
         if !new_copy.contains_key(file) {
@@ -203,8 +256,18 @@ pub fn update(
             texts.insert(file, Some(text));
         }
     }
+    for file in game.hashes.keys().filter(|file| file.starts_with(&copy)) {
+        if !new_copy_bytes.contains_key(file) {
+            bytes.insert(file.clone(), None);
+        }
+    }
+    for (file, new) in new_copy_bytes {
+        if game.bytes.get(&file) != Some(&new) {
+            bytes.insert(file, Some(new));
+        }
+    }
     let mut whole = game.clone();
-    done.plan = Plan::of_texts(texts, &mut whole)?;
+    done.plan = Plan::of_files(texts, bytes, &mut whole)?;
     let missing = missing(&new.manifest.needs, &whole.reports());
     Refused::unless(missing, ())?;
     check_whole(game, &whole, "with this update")?;

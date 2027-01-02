@@ -6,7 +6,7 @@ use kepler_content::{Document, Format, Kind, MAX_TEXT, Report, Value, check};
 use kepler_protocol::{Path, Place, edit::Change};
 use serde_json::json;
 
-use crate::game::KEPT;
+use crate::game::{KEPT, hash};
 use crate::origin::keep;
 use crate::{Block, Game, Holder, Insert, Needs, Origin, Refused, insert};
 
@@ -27,6 +27,8 @@ pub struct Targets {
 pub enum Edit {
     /// A file with this text, a new one or in place of the old one.
     File { path: Path, text: String },
+    /// The same for a file of [`BINARY`](crate::BINARY), with these bytes.
+    Bytes { path: Path, bytes: Vec<u8> },
     /// No such file anymore.
     Remove { path: Path },
     /// A change inside a document, as the hub takes it.
@@ -40,12 +42,15 @@ pub struct Plan {
     pub edits: Vec<Edit>,
     /// The same as whole files: each one that changes, with its new text. `None` if it goes away.
     pub texts: BTreeMap<String, Option<String>>,
+    /// The same for the files of [`BINARY`](crate::BINARY).
+    pub bytes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl Plan {
-    /// Plans new texts of whole files, and makes the change in `game`.
-    pub(crate) fn of_texts(
+    /// Plans new texts and bytes of whole files, and makes the change in `game`.
+    pub(crate) fn of_files(
         texts: BTreeMap<String, Option<String>>,
+        bytes: BTreeMap<String, Option<Vec<u8>>>,
         game: &mut Game,
     ) -> Result<Self, Refused> {
         let mut problems = vec![];
@@ -84,8 +89,44 @@ impl Plan {
                 text: text.clone(),
             });
         }
+        let (gone, new): (Vec<_>, Vec<_>) = bytes.iter().partition(|(_, bytes)| bytes.is_none());
+        for (file, new) in gone.into_iter().chain(new) {
+            let path = match Path::parse(file) {
+                Ok(path) => path,
+                Err(why) => {
+                    problems.push(why.to_string());
+                    continue;
+                }
+            };
+            let Some(new) = new else {
+                game.names.remove(file);
+                game.hashes.remove(file);
+                game.bytes.remove(file);
+                edits.push(Edit::Remove { path });
+                continue;
+            };
+            if !game.hashes.contains_key(file)
+                && let Err(why) = game.names.add(file)
+            {
+                problems.push(why);
+                continue;
+            }
+            game.hashes.insert(file.clone(), Some(hash(new)));
+            game.bytes.insert(file.clone(), new.clone());
+            edits.push(Edit::Bytes {
+                path,
+                bytes: new.clone(),
+            });
+        }
         problems.extend(game.too_many());
-        Refused::unless(problems, Self { edits, texts })
+        Refused::unless(
+            problems,
+            Self {
+                edits,
+                texts,
+                bytes,
+            },
+        )
     }
 }
 
@@ -108,23 +149,36 @@ pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Resul
     let before = game.reports();
     let mut problems = missing(&block.manifest.needs, &before);
 
-    let has = |file: &String| block.added().any(|(name, _)| name == file);
+    let has = |file: &String| {
+        block.added().any(|(name, _)| name == file) || block.bytes.contains_key(file)
+    };
     let unknown = into.without.iter().filter(|file| !has(file));
     problems.extend(unknown.map(|file| format!("`{name}` has no file {file:?}")));
     let own = block
         .added()
         .filter(|(file, _)| !into.without.contains(*file));
     let own = own.map(|(file, text)| (file.to_owned(), text.to_owned()));
+    let own_bytes = block.added_bytes();
+    let own_bytes = own_bytes.filter(|(file, _)| !into.without.contains(*file));
+    let own_bytes = own_bytes.map(|(file, bytes)| (file.to_owned(), bytes.to_owned()));
+    let (copy, copy_bytes) = keep(block, origin, &into.without, game);
     let mut names = game.names.clone();
     let mut texts = BTreeMap::new();
-    for (file, text) in own.chain(keep(block, origin, &into.without, game)) {
+    for (file, text) in own.chain(copy) {
         match names.add(&file) {
             Ok(()) => drop(texts.insert(file, Some(text))),
             Err(why) => problems.push(why),
         }
     }
+    let mut bytes = BTreeMap::new();
+    for (file, new) in own_bytes.chain(copy_bytes) {
+        match names.add(&file) {
+            Ok(()) => drop(bytes.insert(file, Some(new))),
+            Err(why) => problems.push(why),
+        }
+    }
     let mut after = game.clone();
-    let mut plan = Plan::of_texts(texts, &mut after).unwrap_or_else(|Refused(more)| {
+    let mut plan = Plan::of_files(texts, bytes, &mut after).unwrap_or_else(|Refused(more)| {
         problems.extend(more);
         Plan::default()
     });

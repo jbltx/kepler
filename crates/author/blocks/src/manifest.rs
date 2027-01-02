@@ -27,18 +27,44 @@ const MAX_PARTS: usize = 64;
 const MAX_WORD: usize = 64;
 
 /// The folders of a block, and the ends of the files that each one may hold. Each kind is text that
-/// Kepler reads as data, or code that only the cook step builds and the sandbox runs. A path in
-/// `systems/` is also `<crate>/Cargo.toml` or `<crate>/src/...rs`, see [`is_allowed`].
-pub const KINDS: [(&str, &[&str]); 8] = [
+/// Kepler reads as data, code that only the cook step builds and the sandbox runs, or one of the
+/// binary files of [`BINARY`]. A path in `systems/` is also `<crate>/Cargo.toml` or
+/// `<crate>/src/...rs`, see [`is_allowed`].
+pub const KINDS: [(&str, &[&str]); 10] = [
     ("entities/", &[".yaml", ".yml", ".json"]),
     ("playtests/", &[".json"]),
     ("systems/", &[".toml", ".rs"]),
-    ("models/", &[".gltf"]),
+    // A `.gltf` can name pictures beside it.
+    ("models/", &[".gltf", ".glb", ".png", ".jpg"]),
+    ("textures/", &[".png", ".jpg"]),
+    ("sounds/", &[".wav", ".ogg"]),
     ("shaders/", &[".wgsl"]),
     ("render/", &[".toml", ".wgsl"]),
     ("ui/", &[".json"]),
     ("input/", &[".toml", ".json"]),
 ];
+
+/// The ends of the files that are bytes and not text, with the bytes that each one starts with.
+/// An update takes such a file whole from one side: it can't merge them.
+pub const BINARY: [(&str, &[u8]); 5] = [
+    (".glb", b"glTF"),
+    (".png", b"\x89PNG\r\n\x1a\n"),
+    (".jpg", &[0xFF, 0xD8, 0xFF]),
+    (".wav", b"RIFF"),
+    (".ogg", b"OggS"),
+];
+
+/// Whether a file of a block holds bytes and not text.
+pub(crate) fn is_binary(doc: &str) -> bool {
+    BINARY.iter().any(|(end, _)| doc.ends_with(end))
+}
+
+/// Why these bytes can't be the file that `doc` names by its end.
+pub(crate) fn check_binary(doc: &str, bytes: &[u8]) -> Option<String> {
+    let (end, start) = BINARY.iter().find(|(end, _)| doc.ends_with(end))?;
+    let is_wave = *end != ".wav" || bytes.get(8..12) == Some(b"WAVE");
+    (!bytes.starts_with(start) || !is_wave).then(|| format!("{doc}: it isn't a {} file", &end[1..]))
+}
 
 /// What a block says about itself.
 ///

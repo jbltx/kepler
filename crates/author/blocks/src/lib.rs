@@ -10,12 +10,17 @@
 //!   entities/     UGAS documents
 //!   playtests/    scripts that show that it works
 //!   systems/      `kepler-sdk` crates, each with the systems that `block.toml` names
-//!   models/       glTF models
+//!   models/       glTF models, also as bytes in a `.glb`
+//!   textures/     pictures
+//!   sounds/       sounds
 //!   shaders/      WGSL
 //!   render/       render and post stages
 //!   ui/           screens
 //!   input/        input documents
 //! ```
+//!
+//! Models, pictures and sounds are bytes, see [`BINARY`]. An update takes such a file whole from the
+//! side that changed it.
 //!
 //! A [`Registry`] has such folders, and [`Block::read`] takes one. [`add`] says what a block changes
 //! in a [`Game`], and [`update`] what a newer version of it does. Only [`Game::write`] changes files.
@@ -43,8 +48,8 @@ pub use add::{Edit, Plan, Targets, add};
 pub use block::{Block, MAX_FILE, MAX_FILES, MAX_TOTAL};
 pub use game::{Form, Game};
 pub use manifest::{
-    Holder, Insert, KINDS, MAX_INSERTS, MAX_MANIFEST, MAX_SYSTEMS, Manifest, Needs, Parts, System,
-    Version,
+    BINARY, Holder, Insert, KINDS, MAX_INSERTS, MAX_MANIFEST, MAX_SYSTEMS, Manifest, Needs, Parts,
+    System, Version,
 };
 pub use origin::{Kept, Origin};
 pub use registry::Registry;
