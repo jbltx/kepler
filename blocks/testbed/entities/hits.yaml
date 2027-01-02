@@ -1,0 +1,215 @@
+# The hits block in the testbed. `Tap` carries set 1, which adds 1 to Size, or 100 to a unit that
+# guards. `Shove` carries set 2, which pushes at 3 m/s and holds the one hit with MoveStop for 6
+# ticks, and its shapes touch no more while it holds. Both carry their set for the whole move: the shapes touch only while it is active.
+kind: TagRegistry
+tags:
+  - tag: Move.Tap
+    description: The unit does the testbed's Tap
+    allowMultiple: false
+  - tag: Move.Shove
+    description: The unit does the testbed's Shove
+    allowMultiple: false
+---
+kind: GameplayEffect
+name: TapHits
+durationPolicy: Infinite
+modifiers:
+  - attribute: HitSet
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayEffect
+name: ShoveHits
+durationPolicy: Infinite
+modifiers:
+  - attribute: HitSet
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 2.0
+  - attribute: HitPush
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 3.0
+---
+kind: GameplayEffect
+name: Fling
+durationPolicy: Infinite
+modifiers:
+  - attribute: HitSet
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 2.0
+  - attribute: HitPush
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 900.0
+---
+kind: GameplayEffect
+name: HalfSet
+durationPolicy: Infinite
+modifiers:
+  - attribute: HitSet
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 1.5
+---
+kind: GameplayEffect
+name: Hit1Effect
+durationPolicy: Instant
+modifiers:
+  - attribute: Size
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayEffect
+name: Hit1GuardedEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: Size
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 100.0
+---
+kind: GameplayEffect
+name: Hit2Effect
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 0.1  # 6 ticks
+grantedTags:
+  - MoveStop
+# Its shapes touch no more: two that hit each other in one tick still both take it.
+modifiers:
+  - attribute: HitSet
+    operation: Override
+    magnitude:
+      type: ScalableFloat
+      value: 0.0
+---
+kind: GameplayEffect
+name: Hit2GuardedEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: Size
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 100.0
+---
+kind: GameplayEffect
+name: Guarding
+durationPolicy: Infinite
+grantedTags:
+  - HitGuard
+---
+# 2 ticks of wind-up, 3 active and 2 of recovery.
+kind: GameplayAbility
+name: Tap
+abilityTags:
+  - Move.Tap
+activationOwnedTags:
+  - Move.Tap
+blockAbilitiesWithTags:
+  - Move
+activationBlockedTags:
+  - MoveStop
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: TapHits
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveWindUpEffect
+  - type: WaitDelay
+    params:
+      duration: 0.033334  # 2 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveWindUpEffect
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveActiveEffect
+  - type: WaitDelay
+    params:
+      duration: 0.05  # 3 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveActiveEffect
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveRecoveryEffect
+  - type: WaitDelay
+    params:
+      duration: 0.033334  # 2 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveRecoveryEffect
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: TapHits
+---
+# 1 tick of wind-up, 4 active and 4 of recovery.
+kind: GameplayAbility
+name: Shove
+abilityTags:
+  - Move.Shove
+activationOwnedTags:
+  - Move.Shove
+blockAbilitiesWithTags:
+  - Move
+activationBlockedTags:
+  - MoveStop
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: ShoveHits
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveWindUpEffect
+  - type: WaitDelay
+    params:
+      duration: 0.016667  # 1 tick
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveWindUpEffect
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveActiveEffect
+  - type: WaitDelay
+    params:
+      duration: 0.066667  # 4 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveActiveEffect
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveRecoveryEffect
+  - type: WaitDelay
+    params:
+      duration: 0.066667  # 4 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveRecoveryEffect
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: ShoveHits
+---
+kind: Controller
+name: Striker
+attributeSets:
+  - name: ThingSet
+  - name: HitsAttributeSet
+abilities:
+  - abilityClass: Tap
+  - abilityClass: Shove
+  - abilityClass: MoveStopAbility

@@ -4,6 +4,7 @@ name = "testbed"
 documents = [
     "entities",
     "blocks/chase/entities",
+    "blocks/hits/entities",
     "blocks/minds/entities",
     "blocks/moves/entities",
     "blocks/perception/entities",
@@ -15,6 +16,7 @@ documents = [
 # chase reads it last.
 # The reach right after the chase, which writes whom each agent reaches.
 # The rounds after those: a unit that goes down in this tick is out of the next one's perception.
+# The hits before the moves: a hit that gives MoveStop stops the move in its tick.
 # The moves after them: a move stops in the tick its unit got MoveStop.
 tick = [
     "perception/Perception",
@@ -23,6 +25,7 @@ tick = [
     "reach/Reach",
     "walk/Walk",
     "rounds/Rounds",
+    "hits/Hits",
     "moves/Moves",
 ]
 
@@ -31,6 +34,12 @@ name = "chase"
 path = "blocks/chase"
 code = "blocks/chase/systems/chase/Cargo.toml"
 systems = ["Chase"]
+
+[[blocks]]
+name = "hits"
+path = "blocks/hits"
+code = "blocks/hits/systems/hits/Cargo.toml"
+systems = ["Hits"]
 
 [[blocks]]
 name = "minds"
@@ -193,3 +202,39 @@ placement = "walker-3"
 shape = "sphere"
 radius = 0.4
 motion = "dynamic"
+
+[[bodies]]
+placement = "striker"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "static"
+
+[[bodies]]
+placement = "struck"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "turned"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "static"
+
+[[bodies]]
+placement = "beside"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "left"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "static"
+
+[[bodies]]
+placement = "right"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "static"

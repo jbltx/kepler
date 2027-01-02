@@ -336,6 +336,28 @@ placements:
     instanceId: mover
     position: [0, 0.4, 60]
     playerIndex: 0
+  # Far from the others, for the hits: a striker with one to hit ahead, one turned to face +X with
+  # one beside it, and two that face each other.
+  - controller: Striker
+    instanceId: striker
+    position: [0, 0.4, 120]
+  - controller: Mark
+    instanceId: struck
+    position: [0, 0.4, 121.2]
+  - controller: Striker
+    instanceId: turned
+    position: [10, 0.4, 120]
+    rotation: [0, 0.70710678, 0, 0.70710678]
+  - controller: Mark
+    instanceId: beside
+    position: [11.2, 0.4, 120]
+  - controller: Striker
+    instanceId: left
+    position: [20, 0.4, 120]
+  - controller: Striker
+    instanceId: right
+    position: [20, 0.4, 121.5]
+    rotation: [0, 1, 0, 0]
 regions:
   - name: Hearth
     shape: Box
