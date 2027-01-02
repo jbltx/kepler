@@ -128,6 +128,8 @@ struct Linked {
     path: PathBuf,
     /// Its name in the generated crate, a Rust name unlike any package name: unique per folder.
     alias: String,
+    /// The [`fingerprint`] of its folder, which names this code in the header of a replay.
+    source: u64,
 }
 
 /// The script crate of each block of `project` with systems, in the project's order.
@@ -155,16 +157,18 @@ fn linked(folder: &Path, project: &kepler_project::Project) -> Result<Vec<Linked
             .ok_or_else(|| format!("{}: no [package] name", manifest.display()))?;
         let path = std::fs::canonicalize(manifest.parent().unwrap_or(Path::new(".")))
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        let next = Linked::new(&block.name, package, path, &blocks);
+        let source = fingerprint(&path)?;
+        let next = Linked::new(&block.name, package, path, source, &blocks);
         blocks.push(next);
     }
     Ok(blocks)
 }
 
 impl Linked {
-    /// The block `block` with the script crate `package` in `path`, after `blocks`: the same
-    /// alias as a block of `blocks` with that crate, else a new one.
-    fn new(block: &str, package: String, path: PathBuf, blocks: &[Linked]) -> Self {
+    /// The block `block` with the script crate `package` in `path`, whose fingerprint is
+    /// `source`, after `blocks`: the same alias as a block of `blocks` with that crate, else a new
+    /// one.
+    fn new(block: &str, package: String, path: PathBuf, source: u64, blocks: &[Linked]) -> Self {
         let alias = blocks
             .iter()
             .find(|b| b.path == path)
@@ -174,8 +178,58 @@ impl Linked {
             package,
             path,
             alias,
+            source,
         }
     }
+}
+
+/// A fingerprint of the script crate in `folder`: of the path and the bytes of each file in it,
+/// but for its `target` folder. Other code gives another, and the same code in another folder the
+/// same. A link is taken for the path it names, so a loop of links ends.
+fn fingerprint(folder: &Path) -> Result<u64, String> {
+    use sha2::Digest as _;
+    fn walk(folder: &Path, relative: &str, hasher: &mut sha2::Sha256) -> Result<(), String> {
+        let failed = |e: std::io::Error| format!("{}: {e}", folder.display());
+        let mut entries = std::fs::read_dir(folder)
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if relative.is_empty() && name == "target" {
+                continue;
+            }
+            let path = entry.path();
+            let inner = format!("{relative}{name}");
+            let kind = entry.file_type().map_err(failed)?;
+            let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+            // Each part says its kind and length, so that no two trees give the same bytes.
+            let mut part = |kind: u8, bytes: &[u8]| {
+                hasher.update([kind]);
+                hasher.update((inner.len() as u64).to_le_bytes());
+                hasher.update(inner.as_bytes());
+                hasher.update((bytes.len() as u64).to_le_bytes());
+                hasher.update(bytes);
+            };
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).map_err(failed)?;
+                part(b'l', target.as_os_str().as_encoded_bytes());
+            } else if kind.is_dir() {
+                part(b'd', &[]);
+                walk(&path, &format!("{inner}/"), hasher)?;
+            } else {
+                part(b'f', &std::fs::read(&path).map_err(failed)?);
+            }
+        }
+        Ok(())
+    }
+    let mut hasher = sha2::Sha256::new();
+    walk(folder, "", &mut hasher)?;
+    let digest = hasher.finalize();
+    let mut first = [0; 8];
+    first.copy_from_slice(&digest[..8]);
+    Ok(u64::from_le_bytes(first))
 }
 
 /// A dependency name for `package` that no crate of `blocks` has. It is a Rust name and never a
@@ -486,7 +540,11 @@ fn main_rs(blocks: &[Linked]) -> String {
          const NATIVES: kepler_player::Natives = &[\n",
     );
     for block in blocks {
-        let _ = writeln!(text, "    ({:?}, {}::SCRIPT),", block.block, block.alias);
+        let _ = writeln!(
+            text,
+            "    ({:?}, {}::SCRIPT, {:#018x}),",
+            block.block, block.alias, block.source
+        );
     }
     text.push_str(
         "];\n\nfn main() -> std::process::ExitCode {\n    kepler_player::run_native(NATIVES)\n}\n",
@@ -726,13 +784,15 @@ mod tests {
                 package: "kepler-runtime-test-drift".into(),
                 path: std::fs::canonicalize(folder.join(DRIFT)).unwrap(),
                 alias: "block_kepler_runtime_test_drift".into(),
+                source: fingerprint(&folder.join(DRIFT)).unwrap(),
             }]
         );
         let main = main_rs(&blocks);
-        assert!(
-            main.contains("(\"drift\", block_kepler_runtime_test_drift::SCRIPT),"),
-            "{main}"
+        let line = format!(
+            "(\"drift\", block_kepler_runtime_test_drift::SCRIPT, {:#018x}),",
+            blocks[0].source
         );
+        assert!(main.contains(&line), "{main}");
         assert!(
             main.contains("kepler_player::run_native(NATIVES)"),
             "{main}"
@@ -743,6 +803,37 @@ mod tests {
         let keys: Vec<&str> = dependencies.keys().map(String::as_str).collect();
         assert_eq!(keys, ["kepler-player", "block_kepler_runtime_test_drift"]);
         assert!(table.contains_key("workspace"), "{manifest}");
+    }
+
+    /// The same code gives the same fingerprint in another folder and beside a build; a changed
+    /// system, a new file or a renamed one gives another.
+    #[test]
+    fn a_fingerprint_tells_code_apart() {
+        let first = neutral("fingerprint-a");
+        let second = neutral("fingerprint-b");
+        let (one, other) = (first.join(DRIFT), second.join(DRIFT));
+        let print = |folder: &Path| fingerprint(folder).unwrap();
+        assert_eq!(print(&one), print(&other));
+        std::fs::create_dir_all(other.join("target/release")).unwrap();
+        std::fs::write(other.join("target/release/drift"), "built").unwrap();
+        assert_eq!(print(&one), print(&other));
+
+        let system = other.join("src/drift.rs");
+        let text = std::fs::read_to_string(&system).unwrap();
+        std::fs::write(&system, format!("{text}\n// changed\n")).unwrap();
+        assert_ne!(print(&one), print(&other));
+        std::fs::write(&system, &text).unwrap();
+        assert_eq!(print(&one), print(&other));
+
+        std::fs::write(other.join("src/new.rs"), "").unwrap();
+        assert_ne!(print(&one), print(&other));
+        std::fs::rename(other.join("src/new.rs"), other.join("src/old.rs")).unwrap();
+        let renamed = print(&other);
+        std::fs::write(one.join("src/new.rs"), "").unwrap();
+        assert_ne!(print(&one), renamed);
+        for folder in [&first, &second] {
+            std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+        }
     }
 
     /// A native build needs the script crate: a block that brings only a wasm file can't link.
@@ -782,7 +873,7 @@ mod tests {
             ("f", "type", "/y/type"),
             ("g", "block_moves", "/y/block"),
         ] {
-            let linked = Linked::new(block, package.into(), path.into(), &blocks);
+            let linked = Linked::new(block, package.into(), path.into(), 0, &blocks);
             blocks.push(linked);
         }
         let manifest = manifest("game", Path::new("/engine"), &blocks);
@@ -812,13 +903,13 @@ mod tests {
         );
         let main = main_rs(&blocks);
         for line in [
-            "(\"a\", block_moves::SCRIPT),",
-            "(\"b\", block_moves::SCRIPT),",
-            "(\"c\", block_more_moves::SCRIPT),",
-            "(\"d\", block_more_moves_2::SCRIPT),",
-            "(\"e\", block_kepler_player::SCRIPT),",
-            "(\"f\", block_type::SCRIPT),",
-            "(\"g\", block_block_moves::SCRIPT),",
+            "(\"a\", block_moves::SCRIPT, 0x0000000000000000),",
+            "(\"b\", block_moves::SCRIPT, 0x0000000000000000),",
+            "(\"c\", block_more_moves::SCRIPT, 0x0000000000000000),",
+            "(\"d\", block_more_moves_2::SCRIPT, 0x0000000000000000),",
+            "(\"e\", block_kepler_player::SCRIPT, 0x0000000000000000),",
+            "(\"f\", block_type::SCRIPT, 0x0000000000000000),",
+            "(\"g\", block_block_moves::SCRIPT, 0x0000000000000000),",
         ] {
             assert!(main.contains(line), "{line}\n{main}");
         }

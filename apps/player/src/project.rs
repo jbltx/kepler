@@ -25,8 +25,9 @@ use std::path::{Path, PathBuf};
 pub type Scripts = Box<dyn Fn() -> Result<BTreeMap<String, (Script, u64)>, String>>;
 
 /// The systems of a project's blocks as native code, by block: what `kepler build` links into the
-/// player of a project.
-pub type Natives = &'static [(&'static str, kepler_sdk::Script)];
+/// player of a project. Each comes with a fingerprint of its source, which names the code in the
+/// header of a replay, so that a replay of other code is refused.
+pub type Natives = &'static [(&'static str, kepler_sdk::Script, u64)];
 
 /// The flag of an outcome that is for the player of this show.
 const MINE: &str = "session.outcome.mine";
@@ -434,7 +435,8 @@ pub fn open_native(
     let project = loaded(folder)?;
     let mut linked = BTreeMap::new();
     for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
-        let Some((_, script)) = natives.iter().find(|(name, _)| *name == block.name) else {
+        let Some((_, script, source)) = natives.iter().find(|(name, ..)| *name == block.name)
+        else {
             return Err(format!(
                 "the block `{}` has systems, but its code isn't linked into this player: run \
                  `kepler build` again",
@@ -442,8 +444,8 @@ pub fn open_native(
             ));
         };
         // The header of a replay names the code by this hash: native code has no bytes to hash,
-        // so the name of its block stands for it.
-        let hash = xxhash_rust::xxh3::xxh3_64(format!("native:{}", block.name).as_bytes());
+        // so the fingerprint of its source stands for them.
+        let hash = xxhash_rust::xxh3::xxh3_64(format!("native:{source:016x}").as_bytes());
         linked.insert(block.name.clone(), (*script, hash));
     }
     let scripts: Scripts = Box::new(move || {
@@ -1280,11 +1282,27 @@ mod tests {
         assert!(said.contains("hud.json"), "{said}");
     }
 
+    /// The header of a replay names native code by the fingerprint of its source: other source
+    /// gives another header, the same source the same one.
+    #[test]
+    fn a_replay_tells_versions_of_native_code_apart() {
+        const FIRST: Natives = &[("drift", kepler_runtime_test_drift::SCRIPT, 1)];
+        const AGAIN: Natives = &[("drift", kepler_runtime_test_drift::SCRIPT, 1)];
+        const CHANGED: Natives = &[("drift", kepler_runtime_test_drift::SCRIPT, 2)];
+        let project = copy("native-header", "blocks/drift/drift.wasm");
+        let header = |natives| {
+            let (mut show, _, _) = open_native(&project, SEED, natives).unwrap();
+            show.start().runtime().header()
+        };
+        assert_eq!(header(FIRST), header(AGAIN));
+        assert_ne!(header(FIRST).scripts, header(CHANGED).scripts);
+    }
+
     /// A native build plays the same game as the wasm sandbox: the same hash at each tick, over a
     /// few thousand ticks and with a player's input.
     #[test]
     fn native_code_plays_with_the_bits_of_the_cooked_code() {
-        const NATIVES: Natives = &[("drift", kepler_runtime_test_drift::SCRIPT)];
+        const NATIVES: Natives = &[("drift", kepler_runtime_test_drift::SCRIPT, 1)];
         let source = folder().join("blocks/drift/systems/drift/Cargo.toml");
         let cache = std::env::temp_dir().join("kepler-player-cook-drift");
         let wasm = cooked(&source, &cache, "drift").unwrap();
