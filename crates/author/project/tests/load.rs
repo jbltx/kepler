@@ -950,32 +950,28 @@ fn with_region(root: &Path, region: &str) {
     fs::write(path, format!("{text}\n{region}---\n{tags}\n")).unwrap();
 }
 
-/// The runtime doesn't read a region's filter yet (#954). A project with one must not load, or its
-/// region would apply its effects to whoever is inside, even one that the filter leaves out.
+/// A project keeps the filter of a region, which the runtime honours.
 #[test]
-fn a_region_with_a_filter_is_refused() {
+fn a_region_keeps_its_filter() {
     let root = std::env::temp_dir().join(format!("kepler-project-{}-region", std::process::id()));
     if root.exists() {
         fs::remove_dir_all(&root).unwrap();
     }
     copy(&example(), &root);
-    with_region(&root, "");
+    with_region(
+        &root,
+        "    filter: {requireTags: [Zone.In], excludeTags: [Zone.Kept]}\n",
+    );
     let result = load(&root);
     fs::remove_dir_all(&root).unwrap();
     let project = result.unwrap_or_else(|problems| panic!("{:#?}", shown(&problems)));
-    assert_eq!(project.game.scenes[0].regions.len(), 1);
-
-    for filter in ["requireTags", "excludeTags"] {
-        let problems = broken(filter, |root| {
-            with_region(root, &format!("    filter: {{{filter}: [Zone.Kept]}}\n"));
-        });
-        let problems = shown(&problems);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(
-            problems[0].starts_with("entities/mover.yaml: document 3 /regions/0/filter: "),
-            "{problems:?}"
-        );
-    }
+    let [region] = project.game.scenes[0].regions.as_slice() else {
+        panic!("{:?}", project.game.scenes[0].regions);
+    };
+    assert_eq!(
+        (region.require_tags.len(), region.exclude_tags.len()),
+        (1, 1)
+    );
 }
 
 /// Each file under `folder`, by its path from `root` with `/` in between.
