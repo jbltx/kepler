@@ -22,4 +22,5 @@ kepler-runtime-test-drift = { path = "../crates/sim/runtime/tests/project/blocks
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-test-engine = { path = "tests/engine" }
 kepler-test-mischief = { path = "tests/mischief" }
+kepler-test-runtime = { path = "tests/runtime" }
 wat = "1.264.0"

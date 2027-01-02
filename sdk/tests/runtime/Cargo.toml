@@ -1,0 +1,23 @@
+[package]
+name = "kepler-test-runtime"
+description = "Runs the real runtime on a project in memory, natively and in a browser, and writes down its state hashes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-content = { workspace = true }
+kepler-project = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-runtime = { path = "../../../crates/sim/runtime" }
+kepler-script = { workspace = true, features = ["wasm"] }
+kepler-ugas = { workspace = true }

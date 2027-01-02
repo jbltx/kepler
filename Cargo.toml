@@ -18,6 +18,7 @@ members = [
     "sdk/examples/nearest",
     "sdk/tests/engine",
     "sdk/tests/mischief",
+    "sdk/tests/runtime",
     "xtask",
 ]
 

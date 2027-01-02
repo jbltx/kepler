@@ -2297,6 +2297,7 @@ dependencies = [
  "kepler-script",
  "kepler-test-engine",
  "kepler-test-mischief",
+ "kepler-test-runtime",
  "wat",
 ]
 
@@ -2340,6 +2341,18 @@ name = "kepler-test-mischief"
 version = "0.0.0"
 dependencies = [
  "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-test-runtime"
+version = "0.0.0"
+dependencies = [
+ "kepler-content",
+ "kepler-project",
+ "kepler-replay",
+ "kepler-runtime",
+ "kepler-script",
+ "kepler-ugas",
 ]
 
 [[package]]
