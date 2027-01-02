@@ -404,6 +404,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_snapshot_goes_on_in_its_own_playtest() {
+        let mut first = Playtests::new();
+        // Into the second playtest.
+        for _ in 0..first.timelines[0].ticks + 30 {
+            first.tick().unwrap();
+        }
+        let saved = first.save().unwrap();
+        let mut second = Playtests::new();
+        second.load(&saved).unwrap();
+        assert_eq!(second.at, 1);
+        assert_eq!(second.world().tick(), 30);
+        assert_eq!(second.world_mut().hash(), first.world_mut().hash());
+        for _ in 0..30 {
+            assert_eq!(second.tick().unwrap(), first.tick().unwrap());
+        }
+
+        // No such playtest, and no whole number of one.
+        let mut unknown = saved.clone();
+        unknown[..4].copy_from_slice(&99_u32.to_le_bytes());
+        for bad in [&unknown[..], &saved[..3]] {
+            let refused = second.load(bad).unwrap_err();
+            assert!(matches!(refused, Error::NotASnapshot), "{refused}");
+        }
+    }
+
     /// A scene in which nothing happens would compare nothing.
     #[test]
     fn everything_happens_in_the_arena() {
