@@ -705,4 +705,264 @@ loops = true
         assert_eq!(character.roles, want);
         assert_eq!(character.gait(1.0, 1.0), states.get("stroll"));
     }
+
+    /// The test model as a file to change: its JSON and its binary chunk.
+    struct Glb {
+        json: serde_json::Value,
+        bin: Vec<u8>,
+    }
+
+    impl Glb {
+        /// [`TEST_FIGURE`], with its lower bone named [`HIPS`], as a humanoid's root bone is.
+        fn hipped() -> Self {
+            let word = |at: usize| {
+                let bytes: [u8; 4] = TEST_FIGURE[at..at + 4].try_into().unwrap();
+                u32::from_le_bytes(bytes) as usize
+            };
+            let text = word(12);
+            let json: &[u8] = &TEST_FIGURE[20..20 + text];
+            let mut json: serde_json::Value = serde_json::from_slice(json).unwrap();
+            let bin = 20 + text;
+            let bin = TEST_FIGURE[bin + 8..bin + 8 + word(bin)].to_vec();
+            json["nodes"][1]["name"] = HIPS.into();
+            Self { json, bin }
+        }
+
+        /// Adds `bytes` as a buffer view, and gives its index.
+        fn view(&mut self, bytes: &[u8]) -> usize {
+            while !self.bin.len().is_multiple_of(4) {
+                self.bin.push(0);
+            }
+            let views = self.json["bufferViews"].as_array_mut().unwrap();
+            views.push(serde_json::json!({
+                "buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()
+            }));
+            self.bin.extend(bytes);
+            views.len() - 1
+        }
+
+        /// Adds an accessor of floats, and gives its index.
+        fn floats(&mut self, values: &[f32], kind: &str, count: usize) -> usize {
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let view = self.view(&bytes);
+            let mut accessor = serde_json::json!({
+                "bufferView": view, "componentType": 5126, "count": count, "type": kind
+            });
+            if kind == "SCALAR" {
+                let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+                let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                accessor["min"] = serde_json::json!([min]);
+                accessor["max"] = serde_json::json!([max]);
+            }
+            let accessors = self.json["accessors"].as_array_mut().unwrap();
+            accessors.push(accessor);
+            accessors.len() - 1
+        }
+
+        /// One clip, `step`, that moves the hips along X through `xs` at `times`, in seconds.
+        fn stepping(mut self, times: &[f32], xs: &[f32]) -> Self {
+            let input = self.floats(times, "SCALAR", times.len());
+            let values: Vec<f32> = xs.iter().flat_map(|&x| [x, 0.0, 0.0]).collect();
+            let output = self.floats(&values, "VEC3", xs.len());
+            self.json["animations"] = serde_json::json!([{
+                "name": "step",
+                "channels": [{ "sampler": 0, "target": { "node": 1, "path": "translation" } }],
+                "samplers": [{ "input": input, "output": output, "interpolation": "LINEAR" }],
+            }]);
+            self
+        }
+
+        fn model(mut self) -> Model {
+            while !self.bin.len().is_multiple_of(4) {
+                self.bin.push(0);
+            }
+            self.json["buffers"] = serde_json::json!([{ "byteLength": self.bin.len() }]);
+            let mut text = serde_json::to_vec(&self.json).unwrap();
+            while !text.len().is_multiple_of(4) {
+                text.push(b' ');
+            }
+            let word = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+            let mut glb = vec![];
+            glb.extend(b"glTF");
+            glb.extend(2u32.to_le_bytes());
+            glb.extend(word(12 + 8 + text.len() + 8 + self.bin.len()));
+            glb.extend(word(text.len()));
+            glb.extend(b"JSON");
+            glb.extend(text);
+            glb.extend(word(self.bin.len()));
+            glb.extend(b"BIN\0");
+            glb.extend(self.bin);
+            Model::from_glb(&glb).unwrap()
+        }
+    }
+
+    /// The test model with its lower bone as the hips, and these states beside its own `idle`.
+    fn hipped(states: &str) -> (Character, States) {
+        let states = States::new(&format!(
+            "rest = \"idle\"\n[[state]]\nname = \"idle\"\nclips = [\"idle\"]\nloops = true\n{states}"
+        ))
+        .unwrap();
+        let character = Character::of_model(Glb::hipped().model(), None, &states).unwrap();
+        (character, states)
+    }
+
+    /// Where the hips are at `seconds` of clip `clip`.
+    fn hips_at(model: &Model, clip: usize, seconds: f32) -> Vec3 {
+        let hips = (model.nodes.iter()).position(|n| n.name.as_deref() == Some(HIPS));
+        model.pose(Some(clip), seconds).locals[hips.unwrap()].translation
+    }
+
+    /// The game says where a character is, so a clip added in place doesn't carry it away: the
+    /// hips stay where the clip starts them. Added otherwise, the same clip moves them a metre.
+    #[test]
+    fn in_place_keeps_the_hips_where_the_clip_starts_them() {
+        let from = Glb::hipped()
+            .stepping(&[0.0, 0.5, 1.0], &[0.3, 0.8, 1.3])
+            .model();
+        let states = "[[state]]\nname = \"shove\"\nclips = [\"shove\"]\n";
+        for (in_place, moved) in [(true, 0.0), (false, 1.0)] {
+            let (character, states) = hipped(states);
+            let character = character
+                .with_clip_of("shove", &from, None, in_place)
+                .unwrap();
+            let clip = character.clips.get(states.get("shove").unwrap()).unwrap();
+            let seconds = character.model.clips[clip].seconds;
+            let (start, end) = (
+                hips_at(&character.model, clip, 0.0),
+                hips_at(&character.model, clip, seconds),
+            );
+            assert!((start.x - 0.3).abs() < 1e-5, "{in_place}: {start:?}");
+            assert!(
+                (end.x - start.x - moved).abs() < 1e-5,
+                "{in_place}: {start:?} {end:?}"
+            );
+            assert!((end.z - start.z).abs() < 1e-5);
+        }
+    }
+
+    /// Down, the game puts the model on the ragdoll's pelvis, so the clip of the role `on-origin`
+    /// keeps the hips on the standing origin, even where it starts them elsewhere.
+    #[test]
+    fn on_origin_keeps_the_hips_on_the_origin() {
+        let from = Glb::hipped()
+            .stepping(&[0.0, 0.5, 1.0], &[0.3, 1.0, 2.0])
+            .model();
+        let states = "[[state]]\nname = \"slump\"\nclips = [\"slump\"]\nrole = \"on-origin\"\n\
+                      [[state]]\nname = \"shove\"\nclips = [\"shove\"]\n";
+        let (character, states) = hipped(states);
+        let character = character.with_clip_of("slump", &from, None, false).unwrap();
+        let character = character.with_clip_of("shove", &from, None, false).unwrap();
+        let clip = |name| character.clips.get(states.get(name).unwrap()).unwrap();
+        let model = &character.model;
+        for step in 0..=10u8 {
+            let at = hips_at(model, clip("slump"), f32::from(step) / 10.0);
+            assert!(at.x.abs() < 1e-5 && at.z.abs() < 1e-5, "{step}: {at:?}");
+        }
+        // Another role's clip goes where it goes.
+        assert!((hips_at(model, clip("shove"), 1.0).x - 2.0).abs() < 1e-5);
+    }
+
+    /// Unity AI's clips start at 1/15 s. A walk that kept that held its first pose there each time
+    /// round, so it starts at its first key. Another clip keeps its time.
+    #[test]
+    fn a_walk_starts_at_its_first_key() {
+        let late = Glb::hipped()
+            .stepping(&[1.0 / 15.0, 0.5, 1.0], &[0.0, 0.0, 0.0])
+            .model();
+        let states = "[[state]]\nname = \"stroll\"\nclips = [\"stroll\"]\nloops = true\nrole = \"walk\"\n\
+                      [[state]]\nname = \"shove\"\nclips = [\"shove\"]\n";
+        let (character, states) = hipped(states);
+        let character = character
+            .with_clip_of("stroll", &late, None, false)
+            .unwrap();
+        let character = character.with_clip_of("shove", &late, None, false).unwrap();
+        let first = |name| {
+            let clip =
+                &character.model.clips[character.clips.get(states.get(name).unwrap()).unwrap()];
+            let times = clip.channels.iter().map(|c| c.times[0]);
+            (times.fold(f32::INFINITY, f32::min), clip.seconds)
+        };
+        let (start, seconds) = first("stroll");
+        assert_eq!(start, 0.0);
+        assert!((seconds - 14.0 / 15.0).abs() < 1e-5, "{seconds}");
+        assert!((first("shove").0 - 1.0 / 15.0).abs() < 1e-6);
+    }
+
+    /// glTF's metallic-roughness picture reaches the renderer with the figure, and its factors,
+    /// which default to 1.
+    #[test]
+    fn the_metallic_roughness_picture_reaches_the_figure() {
+        let mut out = vec![];
+        let mut encoder = png::Encoder::new(&mut out, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[0, 64, 255, 255, 0, 200, 0, 255])
+            .unwrap();
+        writer.finish().unwrap();
+        let mut glb = Glb::hipped();
+        let count = glb.json["accessors"][0]["count"].as_u64().unwrap() as usize;
+        let uvs = glb.floats(&vec![0.5; 2 * count], "VEC2", count);
+        let image = glb.view(&out);
+        glb.json["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = uvs.into();
+        glb.json["images"] = serde_json::json!([{ "bufferView": image, "mimeType": "image/png" }]);
+        glb.json["textures"] = serde_json::json!([{ "source": 0 }]);
+        glb.json["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+            serde_json::json!({ "index": 0 });
+        let states =
+            States::new("rest = \"idle\"\n[[state]]\nname = \"idle\"\nclips = [\"idle\"]\n")
+                .unwrap();
+        let character = Arc::new(Character::of_model(glb.model(), None, &states).unwrap());
+        let picture = (character.model.parts[0].textures.metallic_roughness.clone())
+            .map(|m| texture(m.image));
+        assert!(picture.is_some());
+        let posed = Posed {
+            animator: Animator::new(states.rest(), 0),
+            character,
+            tick: 1,
+            stretch: PLAIN,
+            scale: 1.0,
+            offset: Vec3::ZERO,
+            ik: Ik::default(),
+        };
+        let figure = &posed.figures(Transform::default(), 1.0)[0];
+        assert_eq!(figure.material, kepler_render::Material::metal(1.0));
+        assert_eq!(figure.surface, picture);
+    }
+
+    /// A marker file beside an extra clip gives that clip its markers, and leaves the others'.
+    #[test]
+    fn a_marker_file_beside_an_extra_clip_changes_its_markers() {
+        let text = r#"{ "markers": [{ "name": "head", "bone": "upper",
+            "constraint": { "kind": "look", "target": "foe", "axis": [0, 0, 1] },
+            "windows": [[0, 0.5]] }] }"#;
+        let from = Model::from_glb(TEST_FIGURE).unwrap();
+        let states = "[[state]]\nname = \"extra\"\nclips = [\"extra\"]\n";
+        let names = |markers: Option<&str>| {
+            let (character, states) = hipped(states);
+            let character = character
+                .with_clip_of("extra", &from, markers, false)
+                .unwrap();
+            let extra = character.clips.get(states.get("extra").unwrap()).unwrap();
+            let of = |clip: usize| -> Vec<String> {
+                (character.model.clips[clip].markers.iter())
+                    .map(|m| m.name.clone())
+                    .collect()
+            };
+            (of(extra), (0..extra).map(of).collect::<Vec<_>>())
+        };
+        let (plain, others) = names(None);
+        let (marked, others_marked) = names(Some(text));
+        assert!(!plain.contains(&"head".to_owned()), "{plain:?}");
+        assert!(marked.contains(&"head".to_owned()), "{marked:?}");
+        assert_eq!(others, others_marked);
+        // A marker file that names no bone of the model is refused.
+        let (character, _) = hipped(states);
+        let wrong = r#"{ "markers": [{ "name": "a", "bone": "Tail" }] }"#;
+        let said = character
+            .with_clip_of("extra", &from, Some(wrong), false)
+            .unwrap_err();
+        assert!(said.contains("no bone Tail"), "{said}");
+    }
 }
