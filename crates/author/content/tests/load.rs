@@ -509,12 +509,6 @@ fn what_the_engine_cannot_do_is_an_error() {
             "/tasks/0/type",
         ),
         (
-            ability(
-                "tasks: [{type: ApplyEffectToTarget, params: {effectClass: LavaBurnEffect, requireTags: [State.Alive]}}]",
-            ),
-            "/tasks/0/params/requireTags",
-        ),
-        (
             controller("attributeSets: [VitalStatsSet]\nstartupEffects: [LavaBurnEffect]"),
             "/startupEffects",
         ),
@@ -928,6 +922,25 @@ tasks:
         ..AbilityDef::default()
     };
     assert_eq!(ability, Some(&expected));
+}
+
+/// UGAS §10.8: a target can need tags, and may not have others.
+#[test]
+fn a_target_is_filtered_by_its_tags() {
+    let params = "{effectClass: LavaBurnEffect, maxRange: 4, affiliation: Hostile, requireTags: [State.Alive], excludeTags: [State.Dead, State.Casting]}";
+    let text = format!(
+        "kind: Ability\nname: GA_X\ntasks: [{{type: ApplyEffectToTarget, params: {params}}}]\n"
+    );
+    let definitions = example_with("x.yaml", &text).game.unwrap().definitions;
+    let ability = definitions.abilities.iter().find(|a| a.name == "GA_X");
+    let expected = Task::ApplyEffectToTagged {
+        effect: EffectId::of("LavaBurnEffect"),
+        max_range: Some(4.0),
+        affiliation: Some(Affiliation::Hostile),
+        require: vec![TagId::of("State.Alive")],
+        exclude: vec![TagId::of("State.Dead"), TagId::of("State.Casting")],
+    };
+    assert_eq!(ability.unwrap().tasks, [expected]);
 }
 
 #[test]

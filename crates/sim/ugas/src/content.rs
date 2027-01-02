@@ -481,6 +481,18 @@ pub enum Task {
         /// `None` takes the target of the ability.
         affiliation: Option<Affiliation>,
     },
+    /// [`ApplyEffectToTarget`](Self::ApplyEffectToTarget) that also looks at the tags of a target
+    /// (UGAS §10.8). Whom the tags drop is no candidate: the nearest of the others is hit, and a
+    /// target that the activation names and the tags drop is hit by nothing.
+    ApplyEffectToTagged {
+        effect: EffectId,
+        max_range: Option<f64>,
+        affiliation: Option<Affiliation>,
+        /// The target has all of these tags, or one below each.
+        require: Vec<TagId>,
+        /// The target has none of these tags, nor one below them.
+        exclude: Vec<TagId>,
+    },
     /// Something to see or hear, such as `PlayMontage`. The simulation only sends an event. Any type
     /// that isn't in UGAS's list of these makes the ability unusable: nobody would run it.
     Presentation(String),
@@ -600,12 +612,16 @@ impl AbilityDef {
                 Task::WaitDelay(seconds) if !(seconds.is_finite() && *seconds >= 0.0) => {
                     return Err("a wait is finite and not negative");
                 }
-                Task::ApplyEffectToTarget { max_range, .. } if !is_range(*max_range) => {
+                Task::ApplyEffectToTarget { max_range, .. }
+                | Task::ApplyEffectToTagged { max_range, .. }
+                    if !is_range(*max_range) =>
+                {
                     return Err("a range is finite and not negative");
                 }
                 Task::ApplyEffectToOwner(effect)
                 | Task::RemoveEffectFromOwner(effect)
                 | Task::ApplyEffectToTarget { effect, .. }
+                | Task::ApplyEffectToTagged { effect, .. }
                     if !effects.contains_key(effect) =>
                 {
                     return Err("the effect of a task doesn't exist");

@@ -874,6 +874,68 @@ fn the_nearest_target_is_somewhere() {
     assert_eq!(yard.healths(), [60.0, 35.0]);
 }
 
+/// UGAS §10.8: the tags drop a candidate before the nearest one is picked.
+#[test]
+fn the_tags_of_a_target_say_who_is_hit() {
+    // What the first, nearer dummy and the second one hold, and who is hit with each filter.
+    let (none, glass, thin) = (&[][..], &["Made.Glass"][..], &["Made.Glass.Thin"][..]);
+    let cases = [
+        // Of what is excluded: the nearer one is skipped, for a tag below it too.
+        (none, none, none, glass, [35.0, 60.0]),
+        (glass, none, none, glass, [60.0, 35.0]),
+        (thin, none, none, glass, [60.0, 35.0]),
+        (glass, none, none, thin, [35.0, 60.0]),
+        (glass, glass, none, glass, [60.0, 60.0]),
+        // Of what is required.
+        (none, none, glass, none, [60.0, 60.0]),
+        (none, glass, glass, none, [60.0, 35.0]),
+        (none, thin, glass, none, [60.0, 35.0]),
+        (glass, thin, thin, none, [60.0, 35.0]),
+        // Of both.
+        (thin, glass, glass, thin, [60.0, 35.0]),
+    ];
+    let hold = |yard: &mut Yard, dummy: usize, tags: &[&str]| {
+        for tag in tags {
+            yard.hit(yard.dummies[dummy], tag);
+        }
+    };
+    for (first, second, require, exclude, healths) in cases {
+        let ids = |tags: &[&str]| tags.iter().map(|tag| TagId::of(tag)).collect();
+        let poke = AbilityDef {
+            name: "Poke".into(),
+            tasks: vec![Task::ApplyEffectToTagged {
+                effect: EffectId::of("SimpleDamageEffect"),
+                max_range: None,
+                affiliation: Some(Affiliation::Hostile),
+                require: ids(require),
+                exclude: ids(exclude),
+            }],
+            ..AbilityDef::default()
+        };
+        let effects = ["Made.Glass", "Made.Glass.Thin"].map(|tag| lasting(tag, 9.0, tag));
+        let mut yard = with(effects.to_vec(), vec![poke]);
+        for (dummy, x) in yard.dummies.into_iter().zip([1.0, 2.0]) {
+            let position = [x, 0.0, 0.0];
+            yard.world.insert(dummy, Anchor { position });
+        }
+        hold(&mut yard, 0, first);
+        hold(&mut yard, 1, second);
+        yard.cast("Poke").unwrap();
+        let case = format!("{first:?} {second:?}, {require:?} without {exclude:?}");
+        assert_eq!(yard.healths(), healths, "{case}");
+
+        // A named target is the only candidate: if its tags drop it, nobody is hit instead.
+        let before = yard.healths();
+        yard.cast_at("Poke", yard.dummies[0]).unwrap();
+        let hit = if healths[0] == 35.0 { 25.0 } else { 0.0 };
+        assert_eq!(
+            yard.healths(),
+            [before[0] - hit, before[1]],
+            "{case}, named"
+        );
+    }
+}
+
 /// UGAS §17.2.
 #[test]
 fn an_affiliation_says_who_is_hit() {
@@ -1043,7 +1105,16 @@ fn an_ability_that_cannot_work_is_not_granted() {
         max_range: Some(f64::INFINITY),
         affiliation: None,
     };
+    let tagged = |effect, max_range| Task::ApplyEffectToTagged {
+        effect: EffectId::of(effect),
+        max_range,
+        affiliation: None,
+        require: vec![],
+        exclude: vec![TagId::of("State")],
+    };
     let bad = [
+        task(tagged("SimpleDamageEffect", Some(-1.0))),
+        task(tagged("Nothing", None)),
         cost(id("Nothing")),
         cost(id("Sword")),
         cost(id("Purge")),

@@ -339,11 +339,29 @@ impl Converter {
             "WaitDelay" => params.number("duration").map(Task::WaitDelay),
             "ApplyEffectToOwner" => effect.map(Task::ApplyEffectToOwner),
             "RemoveEffectFromOwner" => effect.map(Task::RemoveEffectFromOwner),
-            _ => effect.map(|effect| Task::ApplyEffectToTarget {
-                effect,
-                max_range: params.number("maxRange"),
-                affiliation: affiliation(&mut params, "affiliation"),
-            }),
+            _ => {
+                let max_range = params.number("maxRange");
+                let affiliation = affiliation(&mut params, "affiliation");
+                let require = tag_ids(&mut params, "requireTags");
+                let exclude = tag_ids(&mut params, "excludeTags");
+                effect.map(|effect| {
+                    if require.is_empty() && exclude.is_empty() {
+                        Task::ApplyEffectToTarget {
+                            effect,
+                            max_range,
+                            affiliation,
+                        }
+                    } else {
+                        Task::ApplyEffectToTagged {
+                            effect,
+                            max_range,
+                            affiliation,
+                            require,
+                            exclude,
+                        }
+                    }
+                })
+            }
         };
         params.finish(found);
         task

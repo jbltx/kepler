@@ -19,11 +19,19 @@ use crate::controller::{Activation, Controller, Grant, GrantHandle, Handle, Sour
 use crate::runtime::{EffectSpec, EventKind, Rejected, Runtime};
 use crate::trace::{AppliedBy, Noted};
 use crate::validation::{AttemptId, Outcome};
-use crate::{AbilityId, EffectId, InputId, Time};
+use crate::{AbilityId, EffectId, InputId, TagId, Time};
 use kepler_ecs::{Component, Entity, World};
 use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+
+/// Who can be the target of a task, besides the range (UGAS §10.8).
+#[derive(Clone, Copy)]
+struct Filter<'a> {
+    affiliation: Affiliation,
+    require: &'a [TagId],
+    exclude: &'a [TagId],
+}
 
 /// Where an entity is, to find targets and measure ranges. The game sets it before the tick, from its
 /// physics or its transforms. Without one, only an ability without a range can hit the entity, and
@@ -347,8 +355,30 @@ impl Runtime<'_> {
                 } => {
                     let affiliation = affiliation.or(ability.target).unwrap_or_default();
                     let range = limit(max_range.or(ability.max_range));
-                    if let Some(target) = self.select(owner, activation.target, affiliation, range)
-                    {
+                    let filter = Filter {
+                        affiliation,
+                        require: &[],
+                        exclude: &[],
+                    };
+                    if let Some(target) = self.select(owner, activation.target, filter, range) {
+                        self.apply_for(owner, &activation, target, *effect);
+                        changed.push(target);
+                    }
+                }
+                Task::ApplyEffectToTagged {
+                    effect,
+                    max_range,
+                    affiliation,
+                    require,
+                    exclude,
+                } => {
+                    let range = limit(max_range.or(ability.max_range));
+                    let filter = Filter {
+                        affiliation: affiliation.or(ability.target).unwrap_or_default(),
+                        require,
+                        exclude,
+                    };
+                    if let Some(target) = self.select(owner, activation.target, filter, range) {
                         self.apply_for(owner, &activation, target, *effect);
                         changed.push(target);
                     }
@@ -503,11 +533,13 @@ impl Runtime<'_> {
         &self,
         owner: Entity,
         named: Option<Entity>,
-        affiliation: Affiliation,
+        filter: Filter<'_>,
         range: Option<f64>,
     ) -> Option<Entity> {
         let is_possible = |target: &Entity| {
-            self.fits(owner, *target, affiliation) && self.is_in_range(owner, *target, range)
+            self.fits(owner, *target, filter.affiliation)
+                && self.has_tags_of(*target, filter)
+                && self.is_in_range(owner, *target, range)
         };
         if named.is_some() {
             return named.filter(is_possible);
@@ -528,6 +560,15 @@ impl Runtime<'_> {
             }
         }
         nearest.map(|(.., target)| target)
+    }
+
+    /// Whether the tags that the target has now pass the filter.
+    fn has_tags_of(&self, target: Entity, filter: Filter<'_>) -> bool {
+        let Some(gc) = self.controllers.get(target) else {
+            return false;
+        };
+        let has = |tag: &TagId| gc.tag_count(&self.content, *tag, true) > 0;
+        filter.require.iter().all(has) && !filter.exclude.iter().any(has)
     }
 
     /// `false` if the target has no controller, whatever the affiliation.

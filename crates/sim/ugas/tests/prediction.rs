@@ -367,6 +367,21 @@ fn content() -> Arc<Content> {
             vec![Task::ApplyEffectToOwner(EffectId::of("Plague"))],
         ),
         ability("Jinx", "BoltCost", None, vec![to_target("Doom")]),
+        ability(
+            "Pick",
+            "BoltCost",
+            None,
+            vec![
+                wait(0.2),
+                Task::ApplyEffectToTagged {
+                    effect: EffectId::of("Drain"),
+                    max_range: None,
+                    affiliation: None,
+                    require: vec![],
+                    exclude: vec![TagId::of("State.Sign")],
+                },
+            ],
+        ),
         AbilityDef {
             owned_tags: vec![Tag::new("State.Snuff")],
             ..ability(
@@ -1068,7 +1083,7 @@ fn what_this_runtime_cant_predict_goes_to_the_authority() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
     // An overlay is made when the node applies: a task after a wait would need one later.
-    for ability in ["Lob", "Volley"] {
+    for ability in ["Lob", "Volley", "Pick"] {
         let submission = client.predict(ability);
         assert_eq!(
             submission.predicted,
@@ -1077,7 +1092,7 @@ fn what_this_runtime_cant_predict_goes_to_the_authority() {
         );
     }
     assert_eq!(client.energy(), 100.0);
-    assert_eq!(client.status().pending, [1, 2]);
+    assert_eq!(client.status().pending, [1, 2, 3]);
     assert!(client.status().journal.is_empty());
 }
 
