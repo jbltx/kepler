@@ -582,7 +582,7 @@ mod tests {
         let crates = [
             ("kepler-scenes", "/w/gates/scenes/"),
             ("kepler-spatial", "/w/crates/sim/spatial/"),
-            ("kepler-arena", "/w/games/arena/"),
+            ("kepler-sample", "/w/games/sample/"),
         ]
         .map(|(name, folder)| Crate {
             name: name.into(),
@@ -598,7 +598,7 @@ mod tests {
                 30,
             ),
             file(
-                "/w/gates/scenes/src/../../../games/arena/examples/arena_digest.rs",
+                "/w/gates/scenes/src/../../../games/sample/examples/sample_digest.rs",
                 1,
                 20,
             ),
@@ -610,16 +610,16 @@ mod tests {
                 4,
             ),
             file("/w/crates/sim/spatial/src/shared.rs", 4, 4),
-            file("/w/games/arena/src/lib.rs", 1, 2),
-            // Arena's tests include its build script, whose `main` only cargo runs.
-            file("/w/games/arena/tests/../build.rs", 5, 20),
+            file("/w/games/sample/src/lib.rs", 1, 2),
+            // The sample's tests include its build script, whose `main` only cargo runs.
+            file("/w/games/sample/tests/../build.rs", 5, 20),
             // A folder whose name only starts like a crate's.
-            file("/w/games/arena-old/src/lib.rs", 0, 50),
+            file("/w/games/sample-old/src/lib.rs", 0, 50),
         ]
         .concat();
         let now = per_crate(&report, &crates).unwrap();
         let expected: Values = [
-            ("kepler-arena".to_owned(), 50.0),
+            ("kepler-sample".to_owned(), 50.0),
             ("kepler-scenes".to_owned(), 90.0),
             ("kepler-spatial".to_owned(), 87.5),
         ]
