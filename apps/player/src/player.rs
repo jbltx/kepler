@@ -479,6 +479,7 @@ impl<S: Show> Player<S> {
                 self.others.snapshot(tick, places);
             }
             self.forget_before(tick);
+            self.show.confirmed(&mut self.game, tick);
             return Ok(());
         }
         // Where each part of the own character was predicted, to show it there after the

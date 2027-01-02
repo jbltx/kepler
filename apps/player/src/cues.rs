@@ -54,13 +54,21 @@ fn key(event: &Event) -> Option<Key> {
     })
 }
 
-/// The cue events of the last [`WINDOW`] ticks of a run, each with its tick, in order. It isn't
-/// state: a game writes it down after each tick, and a tick that runs again replaces what it had.
+/// The cue events of the last [`WINDOW`] ticks of a run, in order. It isn't state: a game writes it
+/// down after each tick, and a tick that runs again replaces what it had.
 #[derive(Clone, Default)]
-pub struct Log(Vec<(u64, Event)>);
+pub struct Log(Vec<Entry>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Entry {
+    tick: u64,
+    event: Event,
+    /// Whether the run that counts had it too, such as a server's. Else it can be a wrong guess.
+    is_sure: bool,
+}
 
 impl Log {
-    /// After a tick, and after a load of a state that this run didn't make.
+    /// After a tick of this run.
     pub fn record(&mut self, world: &World) {
         let tick = world.tick();
         // UGAS keeps the events from the start of the last tick on. One right at the start can be
@@ -68,18 +76,69 @@ impl Log {
         let before = tick.saturating_sub(1);
         let start = Time::from_ticks(before);
         let oldest = tick.saturating_sub(WINDOW);
-        self.0
-            .retain(|(tick, event)| *tick >= oldest && event.at < start);
+        let is_kept = |entry: &Entry| entry.event.at < start;
+        let (kept, again): (Vec<_>, Vec<_>) = self.0.iter().partition(|entry| is_kept(entry));
+        self.0 = kept;
+        self.0.retain(|entry| entry.tick >= oldest);
         let events = world.resource::<kepler_ugas::Events>();
         let cues = events.as_slice().iter().filter(|e| key(e).is_some());
-        self.0
-            .extend(cues.map(|e| (if e.at <= start { before } else { tick }, *e)));
+        self.0.extend(cues.map(|event| Entry {
+            tick: if event.at <= start { before } else { tick },
+            event: *event,
+            is_sure: again.iter().any(|old| old.is_sure && old.event == *event),
+        }));
+    }
+
+    /// After a load of a state of the run that counts, which this one only guesses. It has the
+    /// events of its own tick alone. But what an entity shows in it must follow from the last `Add`
+    /// or `Remove` of the cue, and what it showed before that from the one before. A guessed `Add`
+    /// that doesn't fit never happened. Of an entity that is gone nobody can say.
+    pub fn loaded(&mut self, world: &World) {
+        self.record(world);
+        let mut shows: BTreeMap<(Entity, TagId), Option<bool>> = BTreeMap::new();
+        let start = Time::from_ticks(world.tick().saturating_sub(1));
+        let mut fits = vec![];
+        for entry in self.0.iter().rev() {
+            let Some(key) = key(&entry.event).filter(|key| key.kind != CueKind::Execute) else {
+                fits.push(true);
+                continue;
+            };
+            let is_on = (shows.entry((key.target, key.tag))).or_insert_with(|| {
+                let view = kepler_ugas::view(world, key.target)?;
+                Some(view.active_cues().iter().any(|cue| cue.tag == key.tag))
+            });
+            let is_add = key.kind == CueKind::Add;
+            let is_right = entry.is_sure || entry.event.at >= start;
+            let fit = is_right || is_on.is_none_or(|is_on| is_on == is_add);
+            if fit {
+                *is_on = is_on.map(|_| !is_add);
+            }
+            fits.push(fit);
+        }
+        let mut fits = fits.into_iter().rev();
+        self.0.retain(|_| fits.next().expect("one for each"));
+        for entry in &mut self.0 {
+            entry.is_sure = true;
+        }
+    }
+
+    /// The run that counts had the state of this run at the end of `tick`, so there was no wrong
+    /// guess up to there.
+    pub fn confirmed(&mut self, tick: u64) {
+        // One right at the end can be of the next tick.
+        let end = Time::from_ticks(tick);
+        for entry in self.0.iter_mut().filter(|entry| entry.event.at < end) {
+            entry.is_sure = true;
+        }
     }
 
     /// What began in each tick, in order. The end of a cue isn't here: [`Cues`] sees in the world
     /// what goes on.
     fn cues(&self) -> impl Iterator<Item = (u64, Key)> {
-        let cues = self.0.iter().filter_map(|(tick, e)| Some((*tick, key(e)?)));
+        let cues = self
+            .0
+            .iter()
+            .filter_map(|entry| Some((entry.tick, key(&entry.event)?)));
         cues.filter(|(_, key)| key.kind != CueKind::Remove)
     }
 }
@@ -91,7 +150,7 @@ pub struct Cues {
     told: BTreeMap<u64, Vec<(Key, u64)>>,
     /// The cues that go on, as the person knows them: as many as entities show, however long ago
     /// they began.
-    on: BTreeMap<(Entity, TagId), Cue>,
+    on: BTreeMap<(Entity, TagId, EffectId), Cue>,
     next: u64,
     news: Vec<Told>,
     /// Whether another run than before shows: what began before now is nothing new.
@@ -160,11 +219,12 @@ impl Cues {
         }
     }
 
-    /// A cue that goes on starts once an entity shows it, and ends once it doesn't, or is gone. What
+    /// A cue that goes on starts once an entity shows it, and ends once it doesn't, or is gone. The
+    /// same tag of another effect is another cue: it can have a sound of its own. What
     /// entities show is state, so this is right after any jump, also when nobody saw the events.
     fn goes_on(&mut self, log: &Log, world: &World, placed: &[Entity]) {
         let of_log = log.cues().map(|(_, key)| key.target);
-        let known = self.on.keys().map(|(entity, _)| *entity);
+        let known = self.on.keys().map(|(entity, ..)| *entity);
         let entities: BTreeSet<Entity> =
             of_log.chain(known).chain(placed.iter().copied()).collect();
         let mut before = std::mem::take(&mut self.on);
@@ -173,7 +233,7 @@ impl Cues {
                 continue;
             };
             for active in view.active_cues() {
-                let of = (entity, active.tag);
+                let of = (entity, active.tag, active.effect);
                 let cue = before.remove(&of).or_else(|| {
                     let cue = cue(world, entity, (active.effect, active.tag), Kind::Add)?;
                     self.tell_on(cue.clone());
@@ -182,7 +242,8 @@ impl Cues {
                 self.on.extend(cue.map(|cue| (of, cue)));
             }
         }
-        // The ends come last: a loop that only goes over to another entity doesn't stop in between.
+        // The ends come last: a loop that only goes over to another entity or effect doesn't stop in
+        // between.
         for cue in before.into_values() {
             self.tell_on(Cue {
                 kind: Kind::Remove,
@@ -270,6 +331,11 @@ durationPolicy: HasDuration
 duration:
   type: ScalableFloat
   value: 0.05
+gameplayCues: [GameplayCue.Field.Glow]
+---
+kind: GameplayEffect
+name: Shining
+durationPolicy: Infinite
 gameplayCues: [GameplayCue.Field.Glow]
 ---
 kind: GameplayAbility
@@ -381,7 +447,7 @@ tasks:
                     game.log()
                         .0
                         .iter()
-                        .all(|(t, _)| t + WINDOW >= player.ticks())
+                        .all(|entry| entry.tick + WINDOW >= player.ticks())
                 );
                 let told = &player.show().cues().told;
                 assert!(told.len() as u64 <= WINDOW + 1);
@@ -526,6 +592,130 @@ tasks:
                 assert!(watcher.0.cues().on.is_empty());
             }
         }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The pilot of a new run, who can hum.
+    fn start(folder: &std::path::Path) -> (crate::project::ProjectShow, Played) {
+        let mut show = show_of(folder);
+        let mut game = show.start();
+        let seat = kepler_runtime::Seat {
+            seat: 0,
+            role: Some("pilot".into()),
+        };
+        game.input(&Input::Seat(seat)).unwrap();
+        show.see(&game);
+        (show, game)
+    }
+
+    fn run(show: &mut crate::project::ProjectShow, game: &mut Played, is_held: bool, ticks: u32) {
+        game.input(&hum(is_held)[0]).unwrap();
+        for _ in 0..ticks {
+            game.tick().unwrap();
+            show.see(game);
+        }
+    }
+
+    /// The glow starts only in the guess, and the next state that comes is several ticks later.
+    /// That its start never happened follows from what the entity shows, unless it ended since, the
+    /// entity is gone, or the server had it too.
+    #[test]
+    fn a_guessed_start_is_taken_back_by_a_later_state() {
+        let folder = humming("hum-start");
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Case {
+            Wrong,
+            EndedInLog,
+            Gone,
+            Confirmed,
+            Loaded,
+        }
+        for case in [
+            Case::Wrong,
+            Case::EndedInLog,
+            Case::Gone,
+            Case::Confirmed,
+            Case::Loaded,
+        ] {
+            let (mut show, mut game) = start(&folder);
+            let (mut theirs, mut host) = start(&folder);
+            run(&mut show, &mut game, false, 5);
+            run(&mut show, &mut game, true, 2);
+            match case {
+                Case::EndedInLog => run(&mut show, &mut game, false, 10),
+                Case::Confirmed => show.confirmed(&mut game, 7),
+                Case::Loaded => show.loaded(&mut game),
+                Case::Wrong | Case::Gone => {}
+            }
+            let mut ear = Ear::default();
+            ear.hear(show.heard());
+            let adds = |ear: &Ear| ear.0.values().filter(|c| c.kind == Kind::Add).count();
+            assert_eq!(adds(&ear), 1);
+            if case == Case::Gone {
+                let thing = host.runtime().entity("thing-1").unwrap();
+                host.world_mut().despawn(thing);
+            }
+            run(&mut theirs, &mut host, false, 20);
+            let state = host.world().save().unwrap();
+            game.world_mut().load(&state).unwrap();
+            show.loaded(&mut game);
+            show.see(&game);
+            ear.hear(show.heard());
+            assert_eq!(adds(&ear), usize::from(case != Case::Wrong), "{case:?}");
+            assert_eq!(ear.1, usize::from(case == Case::Wrong), "{case:?}");
+            assert_eq!(ear.2, [], "{case:?}: no loop goes on");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A correction gives the entity the cue from another effect, which can have a sound of its own.
+    /// If both have the same one, it goes on without a break.
+    #[test]
+    fn a_loop_of_another_effect_is_another_loop() {
+        use kepler_audio::{Action, Sounds, Voices};
+        let folder = humming("hum-other");
+        let (mut show, mut game) = start(&folder);
+        let (mut theirs, mut host) = start(&folder);
+        run(&mut show, &mut game, true, 7);
+        let mut ear = Ear::default();
+        let mut news = show.heard();
+        ear.hear(news.clone());
+        assert_eq!(ear.2[0].effect, "Glowing");
+        let thing = host.runtime().entity("thing-1").unwrap();
+        let shining = kepler_ugas::EffectSpec::new(EffectId::of("Shining"));
+        kepler_ugas::apply(host.world_mut(), thing, shining).unwrap();
+        run(&mut theirs, &mut host, false, 7);
+        let state = host.world().save().unwrap();
+        game.world_mut().load(&state).unwrap();
+        show.loaded(&mut game);
+        show.see(&game);
+        let change = show.heard();
+        ear.hear(change.clone());
+        assert_eq!(ear.2.len(), 1);
+        assert_eq!(ear.2[0].effect, "Shining");
+
+        news.extend(change);
+        let acts = |sounds: &str| {
+            let mut voices = Voices::new(Sounds::new(sounds).unwrap());
+            let loops = news.iter().filter(|told| told.how == How::GoesOn);
+            let acts = loops.filter_map(|told| voices.cue(&told.cue));
+            let name = |act| match act {
+                Action::Play(sound) => format!("play {}", sound.file),
+                Action::Start(sound) => format!("start {}", sound.file),
+                Action::Stop(sound) => format!("stop {}", sound.file),
+            };
+            acts.map(name).collect::<Vec<_>>()
+        };
+        let entry = |more: &str| {
+            format!(
+                "[[sound]]\ntag = \"GameplayCue.Field.Glow\"\nplaceholder = \"drone\"\n\
+                 looping = true\n{more}\n"
+            )
+        };
+        assert_eq!(acts(&entry("file = \"a.wav\"")), ["start a.wav"]);
+        let each = entry("file = \"a.wav\"\neffect = \"Glowing\"")
+            + &entry("file = \"b.wav\"\neffect = \"Shining\"");
+        assert_eq!(acts(&each), ["start a.wav", "start b.wav", "stop a.wav"]);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

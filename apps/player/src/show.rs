@@ -57,6 +57,9 @@ pub trait Show {
     /// The game took a state that it didn't run to itself, such as a server's snapshot.
     fn loaded(&self, _game: &mut Self::Game) {}
 
+    /// The server had the state that the game ran to itself at the end of `tick`.
+    fn confirmed(&self, _game: &mut Self::Game, _tick: u64) {}
+
     /// Whether the game shows a new round that started since the last [`see`](Self::see), for a
     /// player that gets states without the inputs that made them.
     fn is_new_round(&self, _game: &Self::Game) -> bool {

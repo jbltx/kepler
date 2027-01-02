@@ -735,7 +735,11 @@ impl Show for ProjectShow {
     }
 
     fn loaded(&self, game: &mut Played) {
-        game.log.record(game.runtime.world());
+        game.log.loaded(game.runtime.world());
+    }
+
+    fn confirmed(&self, game: &mut Played, tick: u64) {
+        game.log.confirmed(tick);
     }
 
     fn heard(&mut self) -> Vec<Told> {
