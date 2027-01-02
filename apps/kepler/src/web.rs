@@ -128,26 +128,35 @@ fn presented(files: &Watched, folder: &Path, project: &Project) -> Result<(), St
         let table: toml::Table = toml::from_str(sounds).map_err(|e| format!("the sounds: {e}"))?;
         let sounds = table.get("sound").and_then(toml::Value::as_array);
         for sound in sounds.into_iter().flatten() {
-            // One that isn't there yet plays its placeholder.
-            if let Some(file) = sound.get("file").and_then(toml::Value::as_str) {
-                let _ = files.entry(&folder.join(file));
+            let Some(file) = sound.get("file").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let path = folder.join(file);
+            match files.read_whole(&path, MOST_BYTES) {
+                // One that isn't there yet plays its placeholder.
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(&path, &e)),
+                _ => {}
             }
         }
     }
     if let Some(render) = &project.presentation.render {
         let stages = folder.join(render).with_file_name("stages");
-        let mut folders = vec![stages];
+        // As `apps/player/src/look.rs` reads them: not every project has stages of its own, a
+        // link isn't followed, and a file beside the folders of the stages is none of theirs.
+        let mut folders = vec![];
+        if Disk.entry(&stages).ok() == Some(Entry::Folder) {
+            folders.push(stages.clone());
+        }
         while let Some(at) = folders.pop() {
-            // Not every project has stages of its own.
-            for (name, kind) in files.list(&at).unwrap_or_default() {
+            for (name, kind) in files.list(&at).map_err(|e| failed(&at, &e))? {
                 let path = at.join(&name);
                 if name.starts_with('.') {
                     continue;
                 }
                 match kind {
                     Entry::Folder => folders.push(path),
-                    Entry::File => drop(files.entry(&path)),
-                    Entry::Link | Entry::Other => {}
+                    Entry::File if at != stages => drop(files.entry(&path)),
+                    Entry::File | Entry::Link | Entry::Other => {}
                 }
             }
         }
@@ -230,6 +239,8 @@ mod tests {
             temp.write("render/post.toml", "");
             temp.write("render/stages/mine/stage.toml", "");
             temp.write("render/stages/.DS_Store", "");
+            // The player reads only what is in the folder of a stage.
+            temp.write("render/stages/notes.txt", "secret");
             temp.write("models/draft.blend", "");
             temp.write("textures/README.md", "");
             for secret in [
@@ -284,6 +295,22 @@ mod tests {
         assert!(kepler_project::load_in(&memory, Path::new("")).is_ok());
     }
 
+    /// The player ignores it too.
+    #[cfg(unix)]
+    #[test]
+    fn a_stages_folder_that_is_a_link_gives_nothing() {
+        let project = Temp::new("linked");
+        let stages = project.0.join("render/stages");
+        fs::rename(&stages, project.0.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(project.0.join("elsewhere"), &stages).unwrap();
+        let code = Folder::read(&project.0).map_err(|e| e.1).unwrap();
+        let files = files(&project.0, &code).map_err(|e| e.1).unwrap();
+        assert!(
+            files.keys().all(|name| !name.contains("stage")),
+            "{files:?}"
+        );
+    }
+
     #[test]
     fn a_hidden_file_or_one_outside_is_refused() {
         let project = Temp::new("hidden");
@@ -306,6 +333,11 @@ mod tests {
             std::os::unix::fs::symlink(project.0.join(".kepler"), project.0.join("sounds/more"))
                 .unwrap();
             let said = sounds("more/hub.json");
+            assert!(said.contains("symbolic link"), "{said}");
+            // The player would play it, so the page can't just go without.
+            std::os::unix::fs::symlink(project.0.join(".env"), project.0.join("sounds/b.wav"))
+                .unwrap();
+            let said = sounds("b.wav");
             assert!(said.contains("symbolic link"), "{said}");
         }
     }
