@@ -12,7 +12,7 @@ mod paths;
 mod tables;
 
 pub use look::{
-    Axis, Camera, Control, Drawn, Extra, Faces, Figure, Mark, OWN, Shows, Turns, figure_of,
+    Axis, Camera, Control, Drawn, Extra, Faces, Figure, Frame, Mark, OWN, Shows, Turns, figure_of,
 };
 
 use file::{BodyEntry, File, MotionName, ShapeName, StartEntry, Taker};

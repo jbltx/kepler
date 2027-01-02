@@ -1,8 +1,8 @@
 //! The neutral example project loads, and each broken copy of it is refused with its file and field.
 
 use kepler_project::{
-    Axis, Body, Control, Drawn, Extra, Faces, Figure, MAX_BODIES, Motion, Problem, Project, Role,
-    Shape, Step, SystemRef, Turns, figure_of, load,
+    Axis, Body, Control, Drawn, Extra, Faces, Figure, Frame, MAX_BODIES, Motion, Problem, Project,
+    Role, Shape, Step, SystemRef, Turns, figure_of, load,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -572,6 +572,90 @@ fn a_role_names_a_camera_of_the_project() {
         [
             "project.toml: roles[0].camera: no camera is named behind: name one of \
              presentation.cameras or of a block's cameras.toml, or leave it out for the first"
+        ]
+    );
+}
+
+/// A camera can keep several entities in the picture: a controller counts each that it drives.
+#[test]
+fn a_camera_frames_several_entities() {
+    let project = changed("camera-frame", |root| {
+        let path = root.join("cameras.toml");
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str(
+            "\n[[camera]]\nname = \"all\"\nframe = [\"mover-1\", \"Mover\"]\nposition = [0, 5, -8]\n\
+             distance = [3, 40]\nmargin = 0.5\n\n[[camera]]\nname = \"plain\"\nframe = [\"Mover\"]\n\
+             position = [0, 0, -1]\n",
+        );
+        fs::write(path, text).unwrap();
+    })
+    .unwrap();
+    assert_eq!(project.cameras[0].frame, None, "it follows one");
+    let frame = |i: usize| project.cameras[i].frame.clone().unwrap();
+    assert_eq!(
+        frame(1),
+        Frame {
+            names: vec!["mover-1".into(), "Mover".into()],
+            distance: [3.0, 40.0],
+            margin: 0.5,
+        }
+    );
+    assert_eq!(
+        (frame(2).distance, frame(2).margin),
+        ([2.0, 50.0], 1.0),
+        "by default"
+    );
+}
+
+#[test]
+fn a_framing_camera_names_real_entities_and_a_way() {
+    let camera = |name, new| refused_in(name, "cameras.toml", "follow = \"mover-1\"", new);
+    assert_eq!(
+        camera("frame-unknown", "frame = [\"mover-1\", \"mover-2\"]"),
+        [
+            "cameras.toml: camera[0].frame[1]: no placement instance or controller is named \
+             mover-2: name one"
+        ]
+    );
+    assert_eq!(
+        camera("frame-follow", "follow = \"mover-1\"\nframe = [\"Mover\"]"),
+        [
+            "cameras.toml: camera[0].frame: a camera follows one entity or frames several, not \
+             both: leave out follow or frame"
+        ]
+    );
+    assert_eq!(
+        camera("frame-alone", "distance = [1, 2]\nmargin = 1"),
+        [
+            "cameras.toml: camera[0].distance: only a camera that frames something has one: add \
+             frame, or leave it out",
+            "cameras.toml: camera[0].margin: only a camera that frames something has one: add \
+             frame, or leave it out",
+        ]
+    );
+    assert_eq!(
+        camera(
+            "frame-numbers",
+            "frame = [\"Mover\"]\ndistance = [5, 2]\nmargin = -1"
+        ),
+        [
+            "cameras.toml: camera[0].distance: is [5, 2], but must be the nearest and the farthest: \
+             finite, more than 0, the nearest first",
+            "cameras.toml: camera[0].margin: is -1, but must be 0 or more",
+        ]
+    );
+    assert_eq!(
+        refused_in(
+            "frame-way",
+            "cameras.toml",
+            "follow = \"mover-1\"\nposition = [0, 2, -6]",
+            "frame = [\"Mover\"]\ndistance = [0, inf]"
+        ),
+        [
+            "cameras.toml: camera[0].position: is the way the camera looks at what it frames \
+             from, so it can't be [0, 0, 0]",
+            "cameras.toml: camera[0].distance: is [0, inf], but must be the nearest and the \
+             farthest: finite, more than 0, the nearest first",
         ]
     );
 }

@@ -169,6 +169,12 @@ impl Controls<Played> for Drive {
         self.turned = turned;
     }
 
+    fn frame(&mut self, points: &[Vec3], elapsed: Duration) {
+        if let Some(rig) = &mut self.rig {
+            rig.frame(points, elapsed);
+        }
+    }
+
     fn drive(&mut self, elapsed: Duration) {
         let router = &self.router;
         if let Some(rig) = &mut self.rig {
@@ -301,6 +307,7 @@ bindings:
             project.cameras.push(Camera {
                 name: "watch".into(),
                 follow: Some("thing-1".into()),
+                frame: None,
                 position: [0.0, 6.0, -10.0],
                 rotation: [0.0, -25.0, 0.0],
                 turns: kepler_project::Turns::All,
@@ -947,6 +954,7 @@ bindings:
         let camera = |name: &str, follow: &str| Camera {
             name: name.into(),
             follow: Some(follow.into()),
+            frame: None,
             position: [0.0, 6.0, -10.0],
             rotation: [0.0, -25.0, 0.0],
             turns: kepler_project::Turns::All,

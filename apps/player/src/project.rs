@@ -407,6 +407,22 @@ impl ProjectShow {
         runtime.entity(instance)
     }
 
+    /// The entities that the camera of the seat frames: each placement whose instance or
+    /// controller it names, in the order of the scenes. Empty for a camera that doesn't frame.
+    fn framed(&self, runtime: &Runtime) -> BTreeSet<Entity> {
+        let Some(frame) = self.camera().and_then(|c| c.frame.as_ref()) else {
+            return BTreeSet::new();
+        };
+        let placements = (self.project.game.scenes.iter()).flat_map(|scene| &scene.placements);
+        placements
+            .zip(runtime.placements())
+            .filter(|(p, _)| {
+                (frame.names.iter()).any(|n| p.instance.as_ref() == Some(n) || p.controller == *n)
+            })
+            .map(|(_, &entity)| entity)
+            .collect()
+    }
+
     /// The role of the seat, or the first role without one from a server. `None` for a role that
     /// the project lacks.
     fn seat_role(&self) -> Option<&Role> {
@@ -845,6 +861,10 @@ impl Show for ProjectShow {
             }
         }
         self.mark(runtime, &mut seen);
+        let framed = self.framed(runtime);
+        for one in &mut seen {
+            one.framed = one.key.1 == 0 && framed.contains(&one.key.0);
+        }
         if let Some(models) = &self.models {
             seen.extend(region::seen(&self.project, models, runtime.world().tick()));
         }
@@ -1398,6 +1418,7 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
         show.project.cameras.push(kepler_project::Camera {
             name: "watch".into(),
             follow: Some("thing-2".into()),
+            frame: None,
             position: [0.0, 6.0, -10.0],
             rotation: [0.0; 3],
             turns: kepler_project::Turns::All,
@@ -1426,6 +1447,7 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
         show.project.cameras.push(kepler_project::Camera {
             name: "watch".into(),
             follow: Some("thing-2".into()),
+            frame: None,
             position: [0.0, 6.0, -10.0],
             rotation: [0.0; 3],
             turns: kepler_project::Turns::All,
@@ -1441,6 +1463,52 @@ points: [{in: 1, out: 2}, {in: 2, out: 1}]
         assert_eq!(focus[0].key.0, thing_2);
         assert_eq!(focus[0].thing.at.position, Vec3::new(2.0, 0.0, 0.0));
         assert_eq!(show.places(&runtime)[&thing_2], Vec3::new(2.0, 0.0, 0.0));
+    }
+
+    /// A camera that frames a controller keeps each entity that it drives in the picture, and one
+    /// that frames an instance only that one. The player hands their places to the camera.
+    #[test]
+    fn the_camera_frames_what_its_rig_names() {
+        use crate::{player::Player, show::Controls};
+        let framing = |names: &[&str]| kepler_project::Camera {
+            name: "all".into(),
+            follow: None,
+            frame: Some(kepler_project::Frame {
+                names: names.iter().map(|n| (*n).to_owned()).collect(),
+                distance: [2.0, 100.0],
+                margin: 1.0,
+            }),
+            position: [0.0, 6.0, -10.0],
+            rotation: [0.0; 3],
+            turns: kepler_project::Turns::All,
+            zoom: 1.0,
+            controls: vec![],
+        };
+        let framed = |names: &[&str]| {
+            let mut show = show(false);
+            show.project.cameras.push(framing(names));
+            let mut runtime = show.start();
+            runtime.tick().unwrap();
+            let seen = show.see(&runtime);
+            let framed = seen.iter().filter(|s| s.framed).map(|s| s.key.0);
+            let names = ["thing-1", "thing-2", "floor"];
+            let runtime = runtime.runtime();
+            let name = |e| names.into_iter().find(|n| runtime.entity(n) == Some(e));
+            framed.map(|e| name(e).unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(framed(&["Thing"]), ["thing-1", "thing-2", "floor"]);
+        assert_eq!(framed(&["thing-2", "floor"]), ["thing-2", "floor"]);
+        assert_eq!(framed(&[]), Vec::<&str>::new());
+        let mut show = show(false);
+        show.project.cameras.push(framing(&["thing-1", "thing-2"]));
+        let mut drive = crate::drive::Drive::new(&show.project);
+        let player = Player::new(show);
+        let picture = player.picture();
+        assert_eq!(picture.framed.len(), 2, "{picture:?}");
+        picture.aim(&mut drive, std::time::Duration::MAX);
+        let (a, b) = (picture.framed[0], picture.framed[1]);
+        let view = drive.view();
+        assert!((view.target - a.lerp(b, 0.5)).length() < 1e-4, "{view:?}");
     }
 
     /// `open` reads the project, then the code of its blocks, and says what keeps it from starting.

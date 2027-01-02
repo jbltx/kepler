@@ -423,6 +423,25 @@ max = 2
 
 Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`, or `"own"`: the [own entity](#screens) of the seat that looks through the camera. So two seats of one role each follow their own entity with one camera. A project whose placement instance or controller is named `own` can't have such a camera: rename it. For who watches, a camera that follows `"own"` follows what the first role controls. `turns` says how much of the turn of what it follows the camera's offset and facing take: `all` of it, only the `heading`, its turn about the up axis, so that the camera stays level behind a body that rolls, or `none`. Only a camera with `follow` can have `heading` or `none`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
 
+### A camera that frames several
+
+Instead of following one entity, a camera can keep several in the picture, such as two that face each other or a whole team.
+
+```toml
+[[camera]]
+name = "both"
+frame = ["mover-1", "Mover"]      # placement instances and controllers; a controller counts each it drives
+position = [0, 4, -10]            # the way from their middle to the camera; its length doesn't count
+distance = [4, 30]                # the nearest and the farthest from their middle; [2, 50] if left out
+margin = 1                        # how far around each one still shows; 1 if left out
+```
+
+The camera looks at the middle of those that are drawn now, the middle of the box around them, from the way of `position`. It moves back until each one, with `margin` around it, fits in the height of the picture, so a wide window shows more at the sides. It never goes nearer than the first `distance` or farther than the second. A yaw control orbits it about the middle, `x`, `y` and `z` change the way, and `zoom` narrows the picture, so the camera moves back to fit them still. It moves by time, not by frame, about two thirds of the way in 0.4 seconds, so one that leaves or comes back doesn't make it jump. While none is there, it stays where it is. Each view has its own camera: two people who look through one such camera each see it from their own window.
+
+A camera has either `follow` or `frame`, not both. `distance` and `margin` need `frame`, and `position` can't be `[0, 0, 0]`. The nearest distance is more than 0 and not more than the farthest; the margin is 0 or more.
+
+To take a picture of it, put such a camera first in a project's `cameras.toml`, then `cargo run --release -p kepler-player -- --frames 120 --screenshot after.png <project folder>`.
+
 ## A block's own tables
 
 A block's folder can hold its own `sounds.toml`, `states.toml`, `figures.toml` and `cameras.toml`, in the same form as the project's. Each path in them is relative to the block's folder, so a block's figure draws a model of the block, and its sound plays a file of the block. A block's model needs no place in `presentation.models`.
@@ -451,6 +470,7 @@ figures.toml: figure[0].extra[1].model: models/push.glb isn't there
 states.toml: state[0].when.tags[0]: no tag is named State.Flying
 cameras.toml: camera[0].control[0].action: no InputAction is named Peek
 cameras.toml: camera[1].follow: "own" is the entity of the seat, but a placement instance or controller is named own too: rename it
+cameras.toml: camera[2].frame[1]: no placement instance or controller is named mover-9: name one
 ```
 
 What needs the blocks' code is checked when the game starts:

@@ -63,10 +63,7 @@ pub fn play<S: Show>(
         ticks.push(start.elapsed());
         let start = Instant::now();
         let picture = player.picture();
-        if let Some(focus) = picture.focus {
-            controls.follow(focus, Duration::from_secs(1) / 60);
-            controls.turn(picture.turned);
-        }
+        picture.aim(&mut controls, Duration::from_secs(1) / 60);
         controls.drive(Duration::from_secs(1) / 60);
         let frame = canvas.frame();
         renderer.draw_with_figures(

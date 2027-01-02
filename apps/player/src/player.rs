@@ -5,7 +5,7 @@ use crate::{
     clock::Clock,
     join::Server,
     live::{Link, Live, Then},
-    show::{Seen, Show},
+    show::{Controls, Seen, Show},
 };
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
@@ -98,11 +98,25 @@ pub struct Picture {
     pub focus: Option<Vec3>,
     /// How what the camera looks at is turned.
     pub turned: Quat,
+    /// Where each one that the camera keeps in the picture is drawn.
+    pub framed: Vec<Vec3>,
     /// UI in the world, at points of the world.
     pub tags: Vec<kepler_ui::Tag>,
     /// Where each entity is drawn, by [`Entity::to_bits`](kepler_ecs::Entity::to_bits), for the
     /// sounds that a cue plays from it. See [`kepler_audio::Cue::from`].
     pub emitters: BTreeMap<u64, [f32; 3]>,
+}
+
+impl Picture {
+    /// The camera of `controls` goes on for `elapsed` to what the picture shows: it follows the
+    /// focus, turns as that does, and keeps in the picture what it frames.
+    pub fn aim<G: Game>(&self, controls: &mut impl Controls<G>, elapsed: Duration) {
+        if let Some(focus) = self.focus {
+            controls.follow(focus, elapsed);
+            controls.turn(self.turned);
+        }
+        controls.frame(&self.framed, elapsed);
+    }
 }
 
 impl<S: Show> Player<S> {
@@ -843,6 +857,9 @@ impl<S: Show> Player<S> {
             if seen.is_focus {
                 picture.focus = Some(thing.at.position);
                 picture.turned = thing.at.rotation;
+            }
+            if seen.framed {
+                picture.framed.push(thing.at.position);
             }
             picture
                 .tags

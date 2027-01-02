@@ -122,6 +122,8 @@ pub struct Seen {
     pub thing: Thing,
     /// The camera follows this one.
     pub is_focus: bool,
+    /// The camera keeps this one in the picture, with the others that it frames.
+    pub framed: bool,
     /// A model that takes the place of the shape of `thing`, at its place.
     pub figure: Option<Posed>,
     /// UI that follows it in the world, such as its name or what it says. [`Tag::at`] is from the
@@ -135,6 +137,7 @@ impl Seen {
             key: (entity, part),
             thing,
             is_focus: false,
+            framed: false,
             figure: None,
             tags: vec![],
         }
@@ -150,6 +153,10 @@ pub trait Controls<G: Game> {
 
     /// How what the camera follows is turned now. A camera that turns with it reads it.
     fn turn(&mut self, _turned: Quat) {}
+
+    /// A camera that keeps several in the picture goes on to where these points all fit. After a
+    /// long time it's there. Without points it stays where it is.
+    fn frame(&mut self, _points: &[Vec3], _elapsed: Duration) {}
 
     /// The controls of the camera act for the time of one frame, whether or not it follows
     /// something. Apart from [`follow`](Self::follow), so that a camera put in place at once at a

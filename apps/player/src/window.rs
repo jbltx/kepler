@@ -189,11 +189,7 @@ fn run(future: impl Future<Output = ()>) {
 
 /// Puts the camera where it wants to be, without the way to there.
 pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>) {
-    let picture = player.picture();
-    if let Some(focus) = picture.focus {
-        controls.follow(focus, Duration::MAX);
-        controls.turn(picture.turned);
-    }
+    player.picture().aim(controls, Duration::MAX);
 }
 
 /// Hands the controls the seat that the server gave, once it gave it or another one. `seated` is
@@ -413,10 +409,7 @@ impl Open {
             self.frames += 1;
         }
         let picture = player.picture();
-        if let Some(focus) = picture.focus {
-            controls.follow(focus, elapsed.unwrap_or_default());
-            controls.turn(picture.turned);
-        }
+        picture.aim(controls, elapsed.unwrap_or_default());
         controls.drive(elapsed.unwrap_or_default());
         self.settings.apply(&mut self.renderer, &self.gpu, post);
         self.renderer.draw_with_figures(

@@ -92,9 +92,7 @@ impl Bench {
             player.step()?;
         }
         let picture = player.picture();
-        if let Some(focus) = picture.focus {
-            controls.follow(focus, std::time::Duration::from_secs(2));
-        }
+        picture.aim(&mut controls, std::time::Duration::from_secs(2));
         Ok(Self {
             canvas: Canvas::new(gpu, SIZE),
             renderer: Renderer::new(gpu, Canvas::FORMAT),

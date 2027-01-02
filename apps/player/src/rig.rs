@@ -3,12 +3,17 @@
 //! that the rig gives that action.
 
 use kepler_math::{Quat, Vec3};
-use kepler_project::{Axis, Camera, Turns};
+use kepler_project::{Axis, Camera, Frame, Turns};
 use kepler_render::View;
 use std::time::Duration;
 
 /// Between the top and the bottom of the picture at zoom 1, in radians.
 const ANGLE: f32 = 0.8;
+
+/// Each time this many seconds pass, a framing camera goes about two thirds of the way to where
+/// all that it frames fit. Slower than following one, so that one that leaves or comes back
+/// doesn't jerk the picture.
+const FRAMING: f32 = 0.4;
 
 /// In the order of [`Axis`].
 const AXES: [Axis; 7] = [
@@ -35,6 +40,9 @@ pub struct Rig {
     wanted: [f32; 7],
     /// Where each axis is now: on the way to `wanted`, as the smoothing of its control says.
     shown: [f32; 7],
+    /// For a camera that frames several: the middle it looks at and how far back it is, on the
+    /// way to where all fit. `None` until it saw one of them.
+    framed: Option<(Vec3, f32)>,
 }
 
 impl Rig {
@@ -44,6 +52,7 @@ impl Rig {
             camera,
             wanted: start,
             shown: start,
+            framed: None,
         }
     }
 
@@ -104,12 +113,56 @@ impl Rig {
         self.shown = self.wanted;
     }
 
+    /// A camera that frames several goes on for `elapsed` to where all of `points` fit, the same
+    /// way at any frame rate. Without points it stays where it is, so that it doesn't jump while
+    /// none of them is there. Other cameras ignore it.
+    pub fn frame(&mut self, points: &[Vec3], elapsed: Duration) {
+        let Some(frame) = &self.camera.frame else {
+            return;
+        };
+        let way = self.way();
+        let zoom = self.shown[index(Axis::Zoom)];
+        let Some((middle, distance)) = fit(points, way, tangent(zoom), frame) else {
+            return;
+        };
+        self.framed = Some(match self.framed {
+            None => (middle, distance),
+            Some((was, back)) => {
+                let left = (-elapsed.as_secs_f32() / FRAMING).exp();
+                (middle.lerp(was, left), distance + (back - distance) * left)
+            }
+        });
+    }
+
+    /// From the middle of what the camera frames toward the camera: its `position`, moved by the
+    /// controls of `x`, `y` and `z`, and orbited about the up axis by a turn of yaw.
+    fn way(&self) -> Vec3 {
+        let [x, y, z, yaw, ..] = self.shown;
+        let orbit = Quat::from_axis_angle(Vec3::Y, (yaw - self.camera.rotation[0]).to_radians());
+        // The loader refuses a way of [0, 0, 0]; a control can still lead there.
+        orbit
+            .rotate(Vec3::new(x, y, z))
+            .normalized()
+            .unwrap_or(Vec3::new(0.0, 0.0, -1.0))
+    }
+
     /// What the camera sees, with `focus` where what it follows is now and `turned` how that is
     /// turned. With `follow`, the position is from what it follows and turns as that does, as
     /// much as the camera's `turns` says, and a turn of yaw from the start orbits the rig around
     /// it. Without `follow`, the camera stays where it is put, `focus` and `turned` count for
-    /// nothing, and yaw only turns where it looks. The picture has no roll yet.
+    /// nothing, and yaw only turns where it looks. A camera that frames several looks at their
+    /// middle, as [`frame`](Self::frame) last put it, and `focus` and `turned` count for nothing.
+    /// The picture has no roll yet.
     pub fn view(&self, focus: Vec3, turned: Quat) -> View {
+        if let Some(frame) = &self.camera.frame {
+            let (middle, distance) = self.framed.unwrap_or((Vec3::ZERO, frame.distance[0]));
+            return view(
+                middle + self.way() * distance,
+                middle,
+                distance,
+                self.shown[6],
+            );
+        }
         let [x, y, z, yaw, pitch, _roll, zoom] = self.shown;
         let turned = match self.camera.turns {
             Turns::All => turned,
@@ -128,16 +181,52 @@ impl Rig {
             (Vec3::ZERO, offset, look)
         };
         let distance = (origin - eye).length().max(1.0);
-        let zoom = if zoom > 0.0 { zoom } else { 1.0 };
-        View {
-            eye,
-            target: eye + facing.rotate(Vec3::Z) * distance,
-            angle: 2.0 * ((ANGLE * 0.5).tan() / zoom).atan(),
-            to_sun: Vec3::new(-0.5, 1.0, 0.35),
-            shadows: 10.0 + distance * 0.5,
-            sight: 60.0 + distance * 2.0,
-        }
+        view(eye, eye + facing.rotate(Vec3::Z) * distance, distance, zoom)
     }
+}
+
+/// The view from `eye` to `target`, `distance` away from what it shows.
+fn view(eye: Vec3, target: Vec3, distance: f32, zoom: f32) -> View {
+    View {
+        eye,
+        target,
+        angle: 2.0 * tangent(zoom).atan(),
+        to_sun: Vec3::new(-0.5, 1.0, 0.35),
+        shadows: 10.0 + distance * 0.5,
+        sight: 60.0 + distance * 2.0,
+    }
+}
+
+/// The tangent of half the angle between the top and the bottom of the picture at `zoom`.
+fn tangent(zoom: f32) -> f32 {
+    let zoom = if zoom > 0.0 { zoom } else { 1.0 };
+    (ANGLE * 0.5).tan() / zoom
+}
+
+/// The middle of `points` and how far from it, along `way`, a camera whose picture spans
+/// `tangent` up and down from its middle sees each of them with the frame's margin around. Fitted
+/// to the height of the picture, so a wide window shows more at the sides. `None` without points.
+fn fit(points: &[Vec3], way: Vec3, tangent: f32, frame: &Frame) -> Option<(Vec3, f32)> {
+    let first = *points.first()?;
+    let (low, high) = points.iter().fold((first, first), |(low, high), p| {
+        (
+            Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z)),
+            Vec3::new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z)),
+        )
+    });
+    let middle = low.lerp(high, 0.5);
+    let ahead = -way;
+    // Looking straight down or up, the sides of the picture lie along x.
+    let side = Vec3::Y.cross(ahead).normalized().unwrap_or(Vec3::X);
+    let up = ahead.cross(side);
+    let [near, far] = frame.distance;
+    let distance = points.iter().fold(near, |distance, p| {
+        let from = *p - middle;
+        let across = from.dot(side).abs().max(from.dot(up).abs());
+        // One farther away than the middle needs less distance; one nearer needs more.
+        distance.max((across + frame.margin) / tangent - from.dot(ahead))
+    });
+    Some((middle, distance.min(far)))
 }
 
 /// Where a value at `shown` is after `seconds`, on its way to a wanted value that starts at `from`
@@ -177,6 +266,7 @@ mod tests {
         Camera {
             name: "follow".into(),
             follow: Some("driven".into()),
+            frame: None,
             position: [0.0, 6.0, -10.0],
             rotation: [0.0, -25.0, 0.0],
             turns: Turns::All,
@@ -372,5 +462,152 @@ mod tests {
         }
         assert!((rig.value(Axis::Zoom) - 1.9).abs() < 1e-3);
         assert!(rig.view(Vec3::ZERO, Quat::IDENTITY).angle < wide);
+    }
+
+    fn framing(distance: [f32; 2], margin: f32) -> Camera {
+        let mut camera = camera(0.0, None, None);
+        camera.follow = None;
+        camera.rotation = [0.0, 0.0, 0.0];
+        camera.frame = Some(Frame {
+            names: vec!["Mover".into()],
+            distance,
+            margin,
+        });
+        camera
+    }
+
+    /// How far off the middle of the picture `point` is seen, in tangents of the angle from the
+    /// way the view looks: up to half the [`ANGLE`] fits in its height.
+    fn off_middle(view: &View, point: Vec3) -> f32 {
+        let ahead = (view.target - view.eye).normalized().unwrap();
+        let from = point - view.eye;
+        let depth = from.dot(ahead);
+        assert!(depth > 0.0, "{point:?} is behind {view:?}");
+        (from - ahead * depth).length() / depth
+    }
+
+    #[test]
+    fn a_framing_camera_looks_at_the_middle_and_moves_back_until_all_fit() {
+        let mut rig = Rig::new(framing([2.0, 100.0], 1.0));
+        let points = [
+            Vec3::new(-6.0, 0.0, 0.0),
+            Vec3::new(6.0, 0.0, 2.0),
+            Vec3::new(0.0, 3.0, -2.0),
+        ];
+        rig.frame(&points, Duration::MAX);
+        let view = rig.view(Vec3::new(50.0, 0.0, 0.0), Quat::IDENTITY);
+        let middle = Vec3::new(0.0, 1.5, 0.0);
+        assert!((view.target - middle).length() < 1e-4, "{view:?}");
+        // From the way of its position, [0, 6, -10].
+        let way = (view.eye - middle).normalized().unwrap();
+        let wanted = Vec3::new(0.0, 6.0, -10.0).normalized().unwrap();
+        assert!((way - wanted).length() < 1e-4, "{way:?}");
+        let most = (ANGLE * 0.5).tan();
+        let offs: Vec<f32> = points.iter().map(|p| off_middle(&view, *p)).collect();
+        assert!(offs.iter().all(|off| *off < most), "{offs:?}");
+        // Not farther than it needs: the widest one is near the edge.
+        assert!(offs.iter().any(|off| *off > most * 0.75), "{offs:?}");
+        // Zoomed in twice, it goes back to fit them still.
+        let back = (view.eye - view.target).length();
+        rig.shown[index(Axis::Zoom)] = 2.0;
+        rig.frame(&points, Duration::MAX);
+        let zoomed = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!(
+            (zoomed.eye - zoomed.target).length() > back * 1.8,
+            "{zoomed:?}"
+        );
+    }
+
+    #[test]
+    fn a_framing_camera_stays_between_its_nearest_and_farthest() {
+        let mut rig = Rig::new(framing([4.0, 20.0], 0.5));
+        let back = |rig: &Rig| {
+            let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+            (view.eye - view.target).length()
+        };
+        assert!(
+            (back(&rig) - 4.0).abs() < 1e-4,
+            "at the nearest before it saw any"
+        );
+        rig.frame(&[Vec3::new(1.0, 2.0, 3.0)], Duration::MAX);
+        assert!(
+            (back(&rig) - 4.0).abs() < 1e-4,
+            "one alone is seen from the nearest"
+        );
+        let far = [Vec3::new(-500.0, 0.0, 0.0), Vec3::new(500.0, 0.0, 0.0)];
+        rig.frame(&far, Duration::MAX);
+        assert!((back(&rig) - 20.0).abs() < 1e-4, "never farther");
+        // Straight above, the sides are along x.
+        let mut camera = framing([1.0, 100.0], 0.0);
+        camera.position = [0.0, 10.0, 0.0];
+        let mut above = Rig::new(camera);
+        let wide = [Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)];
+        above.frame(&wide, Duration::MAX);
+        let view = above.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!((view.eye - Vec3::new(0.0, 10.0 / (ANGLE * 0.5).tan(), 0.0)).length() < 1e-3);
+    }
+
+    /// The way there takes the same time at any frame rate, and when one of them leaves the
+    /// picture doesn't jump: without any it stays.
+    #[test]
+    fn a_framing_camera_moves_by_time_and_doesnt_jump() {
+        let two = [Vec3::new(-8.0, 0.0, 0.0), Vec3::new(8.0, 0.0, 0.0)];
+        let one = [Vec3::new(8.0, 0.0, 0.0)];
+        let mut fast = Rig::new(framing([2.0, 100.0], 1.0));
+        let mut slow = fast.clone();
+        fast.frame(&two, Duration::MAX);
+        slow.frame(&two, Duration::MAX);
+        let before = fast.view(Vec3::ZERO, Quat::IDENTITY);
+        // The first one leaves.
+        fast.frame(&one, FRAME);
+        let step = fast.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!((step.target - before.target).length() < 0.3, "{step:?}");
+        assert!((step.eye - before.eye).length() < 1.0, "{step:?}");
+        for _ in 0..39 {
+            fast.frame(&one, FRAME);
+        }
+        slow.frame(&one, Duration::from_millis(400));
+        let (f, s) = (
+            fast.view(Vec3::ZERO, Quat::IDENTITY),
+            slow.view(Vec3::ZERO, Quat::IDENTITY),
+        );
+        assert!((f.eye - s.eye).length() < 1e-3, "{f:?} {s:?}");
+        // About two thirds of the way to the one left, after FRAMING.
+        assert!(
+            (s.target.x - 8.0 * (1.0 - (-1f32).exp())).abs() < 1e-3,
+            "{s:?}"
+        );
+        // None is there: it stays.
+        slow.frame(&[], Duration::from_secs(5));
+        assert_eq!(slow.view(Vec3::ZERO, Quat::IDENTITY), s);
+        // It comes back: on its way again, from where it was.
+        slow.frame(&two, FRAME);
+        let back = slow.view(Vec3::ZERO, Quat::IDENTITY);
+        assert!((back.target - s.target).length() < 0.3, "{back:?}");
+    }
+
+    #[test]
+    fn yaw_orbits_a_framing_camera_and_other_cameras_frame_nothing() {
+        let mut framed = framing([2.0, 100.0], 1.0);
+        framed.position = [0.0, 0.0, -1.0];
+        let mut rig = Rig::new(framed);
+        let points = [Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, 12.0)];
+        rig.frame(&points, Duration::MAX);
+        for _ in 0..100 {
+            rig.drive(look(1.0), FRAME);
+        }
+        // A quarter turn: from -x now, at the same distance.
+        rig.frame(&points, Duration::MAX);
+        let view = rig.view(Vec3::ZERO, Quat::IDENTITY);
+        let from = view.eye - view.target;
+        assert!(from.x < 0.0 && from.z.abs() < 1e-3, "{view:?}");
+        let mut follows = Rig::new(camera(0.0, None, None));
+        let before = follows.view(Vec3::new(1.0, 1.0, 1.0), Quat::IDENTITY);
+        follows.frame(&points, Duration::MAX);
+        assert_eq!(
+            follows.view(Vec3::new(1.0, 1.0, 1.0), Quat::IDENTITY),
+            before
+        );
+        assert_eq!(follows.framed, None);
     }
 }

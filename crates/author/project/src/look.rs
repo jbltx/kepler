@@ -121,8 +121,10 @@ pub struct Camera {
     /// A placement instance or a controller that the camera goes along with, or [`OWN`] for the
     /// entity of the seat. `None` for a camera that stays where it is put.
     pub follow: Option<String>,
+    /// The entities that the camera keeps in the picture, instead of following one.
+    pub frame: Option<Frame>,
     /// Where it is at the start: from the origin without `follow`, else from what it follows,
-    /// turned as that is.
+    /// turned as that is. With `frame`, only its way from the middle of what it frames counts.
     pub position: [f32; 3],
     /// Yaw, pitch and roll at the start, in degrees.
     pub rotation: [f32; 3],
@@ -140,6 +142,18 @@ impl Camera {
     pub fn follows_own(&self) -> bool {
         self.follow.as_deref() == Some(OWN)
     }
+}
+
+/// What a camera keeps in the picture: it looks at their middle, from the way of its `position`,
+/// and moves back until all fit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// Placement instances and controllers. A controller counts each entity that it drives.
+    pub names: Vec<String>,
+    /// The nearest and the farthest the camera goes from their middle.
+    pub distance: [f32; 2],
+    /// How far around each one the picture still shows, in the units of the world.
+    pub margin: f32,
 }
 
 /// How much of the turn of what a camera follows the camera takes.
@@ -282,6 +296,10 @@ struct CamerasFile {
 struct CameraEntry {
     name: String,
     follow: Option<String>,
+    #[serde(default)]
+    frame: Vec<String>,
+    distance: Option<[f32; 2]>,
+    margin: Option<f32>,
     #[serde(default)]
     position: [f32; 3],
     #[serde(default)]
@@ -743,6 +761,79 @@ fn check_figures<'n>(
     found
 }
 
+/// The nearest and the farthest a framing camera goes, and the margin, without `distance` and
+/// `margin`.
+const DISTANCE: [f32; 2] = [2.0, 50.0];
+const MARGIN: f32 = 1.0;
+
+/// The [`Frame`] of a camera, if it frames anything, with what is wrong with its fields.
+fn check_frame(
+    entry: &CameraEntry,
+    field: &str,
+    names: &Names<'_>,
+    add: &mut impl FnMut(String, String),
+) -> Option<Frame> {
+    if entry.frame.is_empty() {
+        for (key, set) in [
+            ("distance", entry.distance.is_some()),
+            ("margin", entry.margin.is_some()),
+        ] {
+            if set {
+                add(
+                    format!("{field}.{key}"),
+                    "only a camera that frames something has one: add frame, or leave it out"
+                        .into(),
+                );
+            }
+        }
+        return None;
+    }
+    if entry.follow.is_some() {
+        add(
+            format!("{field}.frame"),
+            "a camera follows one entity or frames several, not both: leave out follow or frame"
+                .into(),
+        );
+    }
+    for (i, name) in entry.frame.iter().enumerate() {
+        if !names.entities.contains(name.as_str()) {
+            add(
+                format!("{field}.frame[{i}]"),
+                format!("no placement instance or controller is named {name}: name one"),
+            );
+        }
+    }
+    if entry.position == [0.0; 3] {
+        add(
+            format!("{field}.position"),
+            "is the way the camera looks at what it frames from, so it can't be [0, 0, 0]".into(),
+        );
+    }
+    let distance = entry.distance.unwrap_or(DISTANCE);
+    let [near, far] = distance;
+    if !(near.is_finite() && far.is_finite() && near > 0.0 && near <= far) {
+        add(
+            format!("{field}.distance"),
+            format!(
+                "is [{near}, {far}], but must be the nearest and the farthest: finite, more than 0, \
+                 the nearest first"
+            ),
+        );
+    }
+    let margin = entry.margin.unwrap_or(MARGIN);
+    if !(margin.is_finite() && margin >= 0.0) {
+        add(
+            format!("{field}.margin"),
+            format!("is {margin}, but must be 0 or more"),
+        );
+    }
+    Some(Frame {
+        names: entry.frame.clone(),
+        distance,
+        margin,
+    })
+}
+
 fn check_cameras<'n>(
     file: &str,
     cameras: &'n CamerasFile,
@@ -789,6 +880,7 @@ fn check_cameras<'n>(
                 ),
             );
         }
+        let frame = check_frame(entry, &field, names, &mut add);
         if entry.follow.is_none() && entry.turns != Turns::All {
             add(
                 format!("{field}.turns"),
@@ -855,6 +947,7 @@ fn check_cameras<'n>(
         found.push(Camera {
             name: entry.name.clone(),
             follow: entry.follow.clone(),
+            frame,
             position: entry.position,
             rotation: entry.rotation,
             turns: entry.turns,
