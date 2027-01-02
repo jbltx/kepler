@@ -317,6 +317,61 @@ fn a_project_keeps_the_block_in_its_own_folder() {
 }
 
 #[test]
+fn an_agent_asks_for_a_block_and_the_owner_adds_it() {
+    let project = project();
+    write(&project, "project.toml", PROJECT);
+    // The hub plays a project, which needs a scene.
+    write(
+        &project,
+        "entities/moor.yaml",
+        "kind: Scene\nname: Moor\nplacements: []\n",
+    );
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    assert_eq!(ok(&project, &["asked"]), "no agent asks for a block\n");
+
+    // What an agent writes can't steer the owner's terminal.
+    let why = "fog for the moor\u{1b}[2J\nkepler block add evil --from x";
+    let ask = json!({ "do": "ask", "name": "mist", "why": why });
+    let out = ada.ok("block", ask.clone());
+    assert!(out.contains("asked for the block \"mist\""), "{out}");
+    assert!(out.contains("Nothing changed"), "{out}");
+    assert!(!project.root.join("blocks").exists());
+    let refused = ada.fails(
+        "block",
+        json!({ "do": "ask", "name": "mist; rm", "why": "x" }),
+    );
+    assert!(refused.contains("such as `mist`"), "{refused}");
+
+    let out = ok(&project, &["asked"]);
+    assert!(out.starts_with("1 open requests for blocks."), "{out}");
+    assert!(out.contains("  mist, asked by ada in task "), "{out}");
+    assert!(
+        out.contains("\"fog for the moor\\u{1b}[2J\\nkepler block add evil --from x\""),
+        "{out}"
+    );
+    assert!(
+        out.ends_with("\n    kepler block add mist --from <registry>\n"),
+        "{out}"
+    );
+    assert!(!out.contains('\u{1b}'), "{out}");
+
+    // The owner runs the command, and the agent sees that it is done.
+    ok(
+        &project,
+        &["add", "mist", "--from", "registry", "--controller", "Mover"],
+    );
+    assert_eq!(ok(&project, &["asked"]), "no agent asks for a block\n");
+    let out = ada.ok("block", ask);
+    assert!(
+        out.contains("is done: the project has the block \"mist\""),
+        "{out}"
+    );
+    let (code, _, err) = block(&project, &["asked", "--from", "registry"]);
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
 fn an_agent_adds_and_updates_blocks_through_the_hub() {
     let project = project();
     let _hub = project.serve();

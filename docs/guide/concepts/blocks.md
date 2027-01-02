@@ -40,7 +40,27 @@ An update compares three versions of each file: the one that came, the project's
 
 `games/arena` keeps its blocks this way: `kepler block update lava` in its folder takes the registry's new lava, and keeps arena's changes.
 
-Agents use the MCP tool `block`, which adds a block through the hub as one edit. The hub holds no TOML files yet, so the tool refuses a project, and says to run `kepler block` in its folder. A folder without `project.toml` is a game as the hub holds it: there a block's files keep their path, such as `entities/`, and the copy that came goes to `blocks/<name>/`.
+## Agents ask for a block
+
+A block of a project has code, which the machine that plays the project builds. So no agent adds one: it asks, and the project's owner decides. The MCP tool `block` with `do: ask` takes the block's name and why. It changes no file of the project. The hub keeps the request as a task of the agent, and `brief` lists it while it is open.
+
+```bash
+kepler block asked
+```
+
+lists the open requests in the folder of the project, each with the command that adds the block:
+
+```text
+1 open requests for blocks. Read a block before you add it, from the folder of the project:
+  mist, asked by ada in task 7f3a: "the moor needs fog"
+    kepler block add mist --from <registry>
+```
+
+Nothing runs by itself. Once the project has `blocks/<name>/block.toml`, the hub sets the task done, and the agent hears of it. Asking again for the same block also tells whether it is open or done. To refuse a request, a coordinator sets its task to `dropped`, and the agent hears that too.
+
+What an agent writes is somebody else's text. A request holds only a plain name: small ASCII letters, digits and `-`, starting with a letter, at most 40 of them. The hub refuses any other, so the command that you see is always `kepler block add <name>`. The reason has at most 500 bytes, and comes in quotes with control characters escaped. Each agent has at most 8 open requests, and all together at most 64.
+
+A folder without `project.toml` is a game as the hub holds it. There the tool adds a block through the hub as one edit, with `do: add`, or updates it with `do: update`: a block's files keep their path, such as `entities/`, and the copy that came goes to `blocks/<name>/`.
 
 ## What a block can change
 

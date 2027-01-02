@@ -6,7 +6,8 @@ use kepler_blocks::{
     Block, Conflict, Edit, Game, NotUpdated, Plan, Refused, Registry, Side, Targets, Update, add,
     update,
 };
-use kepler_protocol::edit::Change;
+use kepler_hub::asked_blocks;
+use kepler_protocol::{edit::Change, hub::Task};
 use lexopt::{Arg, Parser, ValueExt};
 
 use crate::play::{DONE, FAILED, Failure, exit, wrong};
@@ -16,6 +17,11 @@ const USAGE: &str = "usage: kepler block <command>, in the folder of a project
 
   list [--from <registry>]
       shows the blocks of the project, or those of a registry
+
+  asked
+      shows the blocks that agents asked for through the hub, each with the command that adds it.
+      Nothing runs by itself: read the block first. Once the project has it, the hub tells the
+      agent. To refuse one, a coordinator sets its task to `dropped`
 
   add <name> --from <registry> [--controller <name>] [--scene <name>] [--without <file>]...
       copies a block into the project's blocks/<name>/, and adds it to project.toml: its
@@ -55,6 +61,7 @@ pub fn run(mut args: Parser) -> ExitCode {
 enum Command {
     Help,
     List(Option<String>),
+    Asked,
     Add(String, String, Targets),
     Update(String, Option<String>, BTreeMap<String, Side>),
 }
@@ -85,6 +92,8 @@ fn parse(args: &mut Parser) -> Result<Command, Failure> {
         (["update", name], from) => Ok(Command::Update((*name).into(), from, sides)),
         _ if !sides.is_empty() => Err(wrong("only `update` has --mine and --theirs")),
         (["list"], from) => Ok(Command::List(from)),
+        (["asked"], None) => Ok(Command::Asked),
+        (["asked"], Some(_)) => Err(wrong("`asked` has no --from")),
         (["add" | "update", ..], _) => Err(wrong("this needs the name of one block")),
         _ => Err(wrong("there is no such command")),
     }
@@ -115,6 +124,12 @@ fn answer(command: Command) -> Result<u8, Failure> {
     match command {
         Command::Help => println!("{USAGE}"),
         Command::List(None) => say(&of_game(&game()?))?,
+        Command::Asked => {
+            game()?;
+            say(&of_asked(
+                &asked_blocks(root).map_err(|why| Failure(FAILED, why))?,
+            ))?;
+        }
         Command::List(Some(from)) => {
             let registry = open(&from)?;
             say(&of_registry(&registry).map_err(|why| refused(&why))?)?;
@@ -179,6 +194,29 @@ fn of_game(game: &Game) -> String {
         Err(why) => format!("{}: {why}\n", quote(name)),
     });
     lines.collect()
+}
+
+/// The open requests, each with the command to run. The names are plain, as the hub and
+/// [`asked_blocks`] check, so no text of an agent is part of a command.
+fn of_asked(asked: &[Task]) -> String {
+    if asked.is_empty() {
+        return "no agent asks for a block\n".into();
+    }
+    let mut out = format!(
+        "{} open requests for blocks. Read a block before you add it, from the folder of the \
+         project:\n",
+        asked.len()
+    );
+    for task in asked {
+        let block = task.block.as_deref().unwrap_or_default();
+        let why = quote(&task.title.untrusted_text);
+        out += &format!(
+            "  {block}, asked by {} in task {}: {why}\n",
+            task.by, task.id
+        );
+        out += &format!("    kepler block add {block} --from <registry>\n");
+    }
+    out
 }
 
 fn of_registry(registry: &Registry) -> Result<String, Refused> {

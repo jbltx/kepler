@@ -211,6 +211,7 @@ pub fn describe_reply(
         ),
         Reply::Said { thread } => writeln!(out, "said in thread {thread}"),
         Reply::TaskAdded { task } => writeln!(out, "task {task}"),
+        Reply::BlockAsked { task } => writeln!(out, "{}", describe_asked(task)),
         Reply::Decided { decision } => writeln!(out, "decision {decision}"),
         Reply::Played {
             revision,
@@ -420,6 +421,16 @@ fn describe_brief(out: &mut String, brief: &Brief) {
 }
 
 pub fn describe_task(task: &Task) -> String {
+    if let Some(block) = &task.block {
+        return format!(
+            "{} by {}, {}: asks for the block {}, why: {}",
+            task.id,
+            task.by,
+            describe_state(&task.state),
+            quote(block),
+            quote(&task.title.untrusted_text)
+        );
+    }
     format!(
         "{} by {}, {}: {}, done when {}",
         task.id,
@@ -428,6 +439,24 @@ pub fn describe_task(task: &Task) -> String {
         quote(&task.title.untrusted_text),
         quote(&task.done_when.untrusted_text)
     )
+}
+
+/// What came of a request for a block.
+fn describe_asked(task: &Task) -> String {
+    let block = quote(task.block.as_deref().unwrap_or_default());
+    let id = &task.id;
+    match &task.state {
+        TaskState::Done => format!(
+            "task {id} is done: the project has the block {block}. Read its KB.md in its folder in \
+             blocks/ before you use it"
+        ),
+        TaskState::Dropped => format!("task {id}: the block {block} was refused"),
+        TaskState::Open | TaskState::Taken(_) => format!(
+            "task {id}: asked for the block {block}. Nothing changed: the project's owner has to \
+             add it with `kepler block add`, or refuses it. You hear when it is done or refused, \
+             and `brief` lists it until then"
+        ),
+    }
 }
 
 fn describe_state(state: &TaskState) -> String {

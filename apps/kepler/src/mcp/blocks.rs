@@ -67,8 +67,8 @@ pub fn not_a_project(folder: &Folder) -> Result<(), String> {
     }
     Err(format!(
         "nothing changed: this game is a project, which keeps a block in blocks/<name>/ and names \
-         it in {PROJECT}. The hub can't hold TOML files yet, so run `kepler block add` or \
-         `kepler block update` in the project's folder"
+         it in {PROJECT}. Ask its owner for the block: call `block` with `do: ask`, its \
+         `name` and `why`. The owner adds it with `kepler block add`"
     ))
 }
 

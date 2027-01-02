@@ -307,12 +307,13 @@ pub fn list() -> Value {
         ),
         tool(
             "block",
-            "Adds a block such as `mist` as one edit, or updates it, keeping the game's changes. `controller` and `scene` pick where its entries go, `without` skips files, `mine` and `theirs` settle clashes.",
+            "In a project (a game with project.toml), `ask` asks its owner for a block such as `mist`, and says `why`. Nothing changes: the owner adds it. Asking again tells whether it is done. In a game without project.toml, `add` adds a block as one edit, or `update` updates it, keeping the game's changes. `controller` and `scene` pick where its entries go, `without` skips files, `mine` and `theirs` settle clashes.",
             false,
             &["do", "name"],
             json!({
-                "do": { "enum": ["add", "update"] },
+                "do": { "enum": ["ask", "add", "update"] },
                 "name": string,
+                "why": text("For `ask`: what the block is for, for the owner."),
                 "from": text("Its registry: a folder or a git address."),
                 "controller": string,
                 "scene": string,
@@ -461,6 +462,10 @@ struct Audit {
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", deny_unknown_fields)]
 enum BlockCall {
+    Ask {
+        name: String,
+        why: Text,
+    },
     Add {
         name: String,
         from: String,
@@ -632,6 +637,7 @@ fn say(say: Say) -> Result<Tool, String> {
 
 fn block(call: BlockCall) -> Result<Tool, String> {
     let (name, from, mine, theirs) = match call {
+        BlockCall::Ask { name, why } => return Ok(Tool::Ask(Request::AskBlock { name, why })),
         BlockCall::Add {
             name,
             from,
