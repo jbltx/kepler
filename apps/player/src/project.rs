@@ -693,12 +693,6 @@ impl Show for ProjectShow {
         self.role = role.map(str::to_owned);
     }
 
-    /// The runtime forgets the actions after each tick. [`Played`] sends them again, and so must a
-    /// player of a server's run.
-    fn forgets_inputs(&self) -> bool {
-        true
-    }
-
     fn forget(&mut self) {
         self.animators.clear();
         self.heard.clear();

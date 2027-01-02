@@ -17,14 +17,6 @@ pub trait Server<I> {
     /// tick that they went to, if they went.
     fn send(&mut self, inputs: Vec<I>, tick: Option<u64>) -> Option<u64>;
 
-    /// To the server for `tick` itself, as what the person holds then, though an input already
-    /// went to a later tick. The server of a project takes the last input of a tick, so the player
-    /// can send held keys ahead, and send a key that changes again for each tick it sent them for.
-    /// Returns the tick that they went to, if they went.
-    fn hold(&mut self, inputs: Vec<I>, tick: u64) -> Option<u64> {
-        self.send(inputs, Some(tick))
-    }
-
     /// The state of the newest snapshot that came since the last call, if one did.
     fn newest(&mut self) -> Option<Vec<u8>>;
 
@@ -277,16 +269,6 @@ impl<T: Closes> Remote<T> {
         self.queue(inputs, tick, now)
     }
 
-    /// As [`Server::hold`], at the client's time `now`. It doesn't move
-    /// [`last_tick`](Self::last_tick): the player sends a change again for each later tick that
-    /// held keys went to, so the server never ends on a press after its release.
-    fn hold_at<I: Serialize>(&mut self, inputs: &[I], tick: u64, now: Time) -> Option<u64> {
-        if self.watches || self.client.clock().is_none() {
-            return None;
-        }
-        self.queue(inputs, tick, now)
-    }
-
     /// Queues `inputs` for `tick`, and sends what the server doesn't have yet.
     fn queue<I: Serialize>(&mut self, inputs: &[I], tick: u64, now: Time) -> Option<u64> {
         for input in inputs {
@@ -383,11 +365,6 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
     fn send(&mut self, inputs: Vec<I>, tick: Option<u64>) -> Option<u64> {
         let now = self.now();
         self.send_for(&inputs, tick, now)
-    }
-
-    fn hold(&mut self, inputs: Vec<I>, tick: u64) -> Option<u64> {
-        let now = self.now();
-        self.hold_at(&inputs, tick, now)
     }
 
     fn newest(&mut self) -> Option<Vec<u8>> {
@@ -1070,54 +1047,6 @@ pub(crate) mod tests {
         }
         assert_eq!(queued.len(), 2, "{queued:?}");
         assert!(queued[1] >= queued[0], "the release went first: {queued:?}");
-    }
-
-    /// Held keys go to the tick they are for, though a press already went to a later one, and
-    /// they don't hold back the next press or release.
-    #[test]
-    fn held_keys_go_to_their_own_tick() {
-        let network = Rc::new(RefCell::new(Network::symmetric(701, Impairments::NONE)));
-        let mut theirs = Sim(network.clone(), Side::A);
-        let header = Header {
-            build: 0,
-            content: 0,
-            scripts: 0,
-            seed: 0,
-        };
-        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
-        let player = host.connect();
-        let mut remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
-        assert_eq!(remote.hold_at(&[ball()], 5, 0), None, "not welcomed yet");
-        let mut sent = None;
-        let mut queued = vec![];
-        let mut due = 0;
-        for t in (0..SECOND).step_by(1000) {
-            network.borrow_mut().advance_to(t);
-            if t >= due {
-                due += TICK;
-                for note in host.receive(player, &mut theirs, t).unwrap() {
-                    if let Note::Queued { tick, .. } = note {
-                        queued.push(tick);
-                    }
-                }
-                host.tick(t).unwrap();
-                if host.players().next().is_some() {
-                    host.send(player, &mut theirs).unwrap();
-                }
-            }
-            remote.newest_at(t);
-            if t == SECOND / 2 {
-                let press = remote.send_at(&[ball()], t).expect("welcomed");
-                let held = remote.hold_at(&[ball()], press + 20, t);
-                let earlier = remote.hold_at(&[ball()], press + 10, t);
-                let release = remote.send_at(&[ball()], t).unwrap();
-                sent = Some((press, held, earlier, release));
-            }
-        }
-        let (press, held, earlier, release) = sent.unwrap();
-        assert_eq!((held, earlier), (Some(press + 20), Some(press + 10)));
-        assert!(release < press + 10, "the held keys held the release back");
-        assert_eq!(queued, [press, press + 20, press + 10, release]);
     }
 
     /// The player says that it waits for the driver while the server says it watches.

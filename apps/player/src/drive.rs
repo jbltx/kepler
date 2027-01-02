@@ -386,12 +386,11 @@ bindings:
         }
     }
 
-    /// The server's runtime forgets the actions after each tick, as the player's does, so a key
-    /// held on a joined project goes to the server for each tick, also for those between two
-    /// frames, until it goes up: the last input of each tick is what the person held then. Frames
-    /// come unevenly, such as one of three ticks after one of one.
+    /// The server of a project holds each player's last actions until the next, so a key held on
+    /// a joined project goes to the server once when it goes down and once when it goes up, however
+    /// unevenly frames come, such as one of three ticks after one of one.
     #[test]
-    fn a_held_key_goes_to_the_server_for_each_tick() {
+    fn a_key_goes_to_the_server_once_for_each_change() {
         const TICK: Duration = Duration::from_micros(16_667);
         let project = project(false);
         let mut drive = Drive::new(&project);
@@ -412,36 +411,19 @@ bindings:
         );
         drive.seat(1, "pilot");
         player.input(drive.key("Key.K", true));
-        let frames = [1, 0, 1, 3, 1, 6, 2, 1];
-        for ticks in frames {
+        for ticks in [1, 0, 1, 3, 1, 6, 2, 1] {
             player.hold(drive.held());
             *server.ahead.borrow_mut() += u64::from(ticks);
             player.advance(TICK * ticks).unwrap();
         }
-        let last = 3 + frames.iter().sum::<u32>();
-        let sent = server.sent.borrow().clone();
-        for tick in 3..=u64::from(last) {
-            let actions = sent
-                .get(&tick)
-                .unwrap_or_else(|| panic!("nothing for tick {tick}"));
-            let last = actions.last().unwrap();
-            assert_eq!(last.player, 1);
-            assert_eq!(last.values["Push"], 1.0, "tick {tick}");
-        }
-        let released = drive.key("Key.K", false);
-        player.input(released);
+        player.input(drive.key("Key.K", false));
         player.hold(drive.held());
-        let before = server.sent.borrow().len();
         *server.ahead.borrow_mut() += 5;
         player.advance(TICK * 5).unwrap();
-        let sent = server.sent.borrow().clone();
-        assert_eq!(sent.len(), before, "nothing is held");
-        let up = *server.ahead.borrow() - 5;
-        assert!(sent.keys().any(|tick| *tick > up), "the keys went ahead");
-        for (tick, actions) in sent.range(up..) {
-            let last = actions.last().unwrap();
-            assert_eq!(last.values["Push"], 0.0, "K went up before tick {tick}");
-        }
+        let sent: Vec<Actions> = server.sent.borrow().values().flatten().cloned().collect();
+        let pushes: Vec<f64> = sent.iter().map(|actions| actions.values["Push"]).collect();
+        assert_eq!(pushes, [1.0, 0.0], "{sent:?}");
+        assert!(sent.iter().all(|actions| actions.player == 1), "{sent:?}");
     }
 
     /// A key held while the server's answer comes was captured for player 0. The seat comes in the
