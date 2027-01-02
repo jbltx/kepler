@@ -53,7 +53,8 @@ fn nearest(tick: &Tick, seeker: Entity) -> Option<[f64; 2]> {
         let to = tick.pose(other).position;
         let [x, y, z] = [0, 1, 2].map(|i| to[i] - from[i]);
         let distance = math::sqrt(x * x + y * y + z * z);
-        if best.is_some_and(|(nearest, _)| nearest <= distance) {
+        // The sphere also finds a body whose middle is outside it.
+        if distance > SIGHT || best.is_some_and(|(nearest, _)| nearest <= distance) {
             continue;
         }
         let along = math::sqrt(x * x + z * z);
