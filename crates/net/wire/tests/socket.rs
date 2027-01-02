@@ -608,6 +608,42 @@ fn empty_messages_fill_the_queue_too() {
     });
 }
 
+/// Readers that wait for room in a full queue end when the game leaves, on each kind of stream.
+/// Each step waits for its event, so the readers wait at the same place on every run.
+#[test]
+fn readers_that_wait_for_room_end_with_the_connection() {
+    const MOST: usize = 1 << 20;
+    const PIECE: usize = 16 * 1024;
+    const EACH: usize = 60_000;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    // The ordered reader then keeps room for its next read, and waits for bytes.
+    client.send(Channel::Ordered, vec![1]).unwrap();
+    until("the first ordered message", || {
+        server.wait(LOOK);
+        server.receive().is_some()
+    });
+    until("the reader waiting", || server.queued() == PIECE);
+    // More than the queue holds. A message's reader takes room for the largest message before it
+    // reads, and the room goes to the readers in turn: the one that waits for it holds what is
+    // free, so the whole queue counts as taken.
+    for _ in 0..20 {
+        client.send(Channel::Message, vec![2; EACH]).unwrap();
+    }
+    until("a message's reader waiting", || server.queued() == MOST);
+    // The ordered reader reads this, and then waits for room behind the message's reader.
+    client.send(Channel::Ordered, vec![3]).unwrap();
+    until("the second ordered message", || {
+        server.wait(LOOK);
+        server.receive().is_some_and(|r| r.bytes == [3])
+    });
+    drop(server);
+    until("the close", || {
+        client.wait(LOOK);
+        client.is_closed()
+    });
+}
+
 /// What the other side doesn't read stays counted as unsent, past what QUIC's windows hold, so
 /// that a relay can tell a slow receiver. It goes back to 0 once the other side reads.
 #[test]
@@ -745,6 +781,13 @@ fn streams_that_break_are_dropped() {
         let mut large = raw.open_uni().await.unwrap().await.unwrap();
         // The server stops it, so the write may fail.
         let _ = large.write_all(&vec![1; (1 << 16) + 1]).await;
+        // Before the test ends, so that the stop runs on every run.
+        let stopped = tokio::time::timeout(DEADLINE, large.stopped()).await;
+        let stopped = stopped.expect("the server never stops what is too large");
+        assert!(
+            matches!(stopped, wtransport::error::StreamWriteError::Stopped(_)),
+            "{stopped:?}"
+        );
         let mut fine = raw.open_uni().await.unwrap().await.unwrap();
         fine.write_all(b"fine").await.unwrap();
         fine.finish().await.unwrap();
