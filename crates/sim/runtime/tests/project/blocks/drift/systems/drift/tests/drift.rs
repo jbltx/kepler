@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
-use kepler_script::{Ask, Error, Gameplay, Play, Script, Space, SystemHost, Values};
+use kepler_script::{Ask, Error, Gameplay, Play, Script, Space, SystemHost, Table, Values};
 
 struct Host(Vec<BTreeMap<String, f64>>, Pcg32);
 
@@ -212,4 +212,24 @@ fn strikes_each_other_body_and_warms_the_striker_where_it_starts() {
     );
     // Only where it started.
     assert_eq!(bits(&world.part::<Values>("t.warmed").0), [a]);
+}
+
+#[test]
+fn counts_by_the_pace_of_each() {
+    let mut script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+    let mut world = World::new();
+    for name in ["drift_pace", "drift_count"] {
+        world.add_part(name, Table::default());
+    }
+    let [paced, still] = [(); 2].map(|()| world.spawn());
+    world
+        .part_mut::<Table>("drift_pace")
+        .insert(paced, vec![1.5]);
+    let mut host = Host(vec![], Pcg32::new(1, 1));
+    for _ in 0..2 {
+        script.run_system("Pace", &mut world, &mut host).unwrap();
+    }
+    let counts = world.part::<Table>("drift_count");
+    assert_eq!(counts.get(paced), Some(&[3.0][..]));
+    assert_eq!(counts.get(still), None);
 }

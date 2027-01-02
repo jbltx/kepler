@@ -4,6 +4,7 @@ use crate::{MAX_PROJECT_FILE, PROJECT_FILE, Problem};
 use kepler_content::{Entry, Files};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::path::Path;
 use toml::de::{DeTable, DeValue};
 
@@ -25,6 +26,16 @@ pub(crate) struct File {
     pub roles: Vec<RoleEntry>,
     #[serde(default)]
     pub bodies: Vec<BodyEntry>,
+    #[serde(default)]
+    pub starts: Vec<StartEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StartEntry {
+    pub scene: String,
+    pub placement: String,
+    pub components: BTreeMap<String, Vec<f64>>,
 }
 
 #[derive(Deserialize)]

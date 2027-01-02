@@ -8,6 +8,8 @@
 //! - Its world holds a rigid body for each body of the project, at its placement, and a region
 //!   for each region of each scene. A region applies its effects through UGAS to who enters, and
 //!   takes them back from who leaves.
+//! - A placement starts with the components that the project's `starts` give it, before the first
+//!   tick. They are components that systems of its blocks declare, which read them as any other.
 //! - Each tick runs UGAS, the physics, the regions, then the systems of the project's blocks, in
 //!   the order of its `tick`. A `tick` that names `ugas`, `physics` or `regions` puts that step
 //!   there instead.
@@ -46,6 +48,7 @@ mod roles;
 mod scene;
 mod session;
 mod space;
+mod starts;
 
 pub use roles::{Seats, Taker};
 pub use session::{OUTCOME, Outcome, RESETS, Session};
@@ -191,6 +194,9 @@ pub enum Error {
     Body(String),
     /// Physics can't ask about the shape of a region of a scene.
     Region(String),
+    /// A placement can't start with what the project gives it: the file, the scene, the placement
+    /// and why.
+    Start(String),
 }
 
 impl fmt::Display for Error {
@@ -217,6 +223,7 @@ impl fmt::Display for Error {
             Self::Ugas(why) => write!(f, "UGAS refused the project: {why}"),
             Self::Body(why) => write!(f, "a body can't be simulated: {why}"),
             Self::Region(why) => write!(f, "a region can't be used: {why}"),
+            Self::Start(why) => f.write_str(why),
         }
     }
 }
@@ -493,6 +500,8 @@ impl Runtime {
             // can't match.
             content = roles_hash(content, &roles);
         }
+        let starts = starts::resolve(project, &entities)?;
+        content = starts::hash(content, &starts);
         // Each part that a system declares, once, before the first tick. All are checked first,
         // since the world panics on a name it already has.
         let mut parts: BTreeMap<&str, &Access> = BTreeMap::new();
@@ -528,6 +537,7 @@ impl Runtime {
         for access in parts.into_values() {
             add_part(&mut world, access);
         }
+        starts::write(&starts, &mut world)?;
 
         Ok(Self {
             name: project.name.clone(),

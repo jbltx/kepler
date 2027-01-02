@@ -1,0 +1,14 @@
+# A neutral project for the runtime's test of components that placements start with. It has no Rust of
+# its own: the test adds the drift block, whose system `Pace` reads `drift_pace`.
+name = "starts"
+documents = ["entities"]
+
+[[starts]]
+scene = "Row"
+placement = "slow"
+components = { drift_pace = [0.5] }
+
+[[starts]]
+scene = "Row"
+placement = "fast"
+components = { drift_pace = [2], drift_count = [10] }

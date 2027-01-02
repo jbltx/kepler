@@ -12,7 +12,7 @@ use kepler_project::{Project, Step};
 use kepler_replay::{Game, Recorder, play};
 use kepler_rollback::Pads;
 use kepler_runtime::{Actions, Error, Outcome, Runtime, Seats, Session, Taker};
-use kepler_script::{Engine, Script};
+use kepler_script::{Engine, Script, Table};
 use kepler_server::{Player, Rules};
 use kepler_ugas::AttributeId;
 
@@ -322,7 +322,7 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     let cooked = cook.cook(&manifest).unwrap();
     assert_eq!(
         cooked.names,
-        ["Drift", "Score", "Shun", "Strike", "Twice", "Warm"]
+        ["Drift", "Pace", "Score", "Shun", "Strike", "Twice", "Warm"]
     );
     let code = cook.store().get(cooked.hash).unwrap().unwrap();
     let hash = u64::from_le_bytes(cooked.hash.0[..8].try_into().unwrap());
@@ -371,22 +371,155 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert!(struck.take_failures().is_empty());
     assert_eq!(struck_speeds(&struck), [2.0, 2.0, 1.0]);
     assert_eq!(hashes, strike(&mut start(&striking())));
+
+    // The example of #1024: `Pace` reads components that the project gives its placements.
+    let mut paced = wasm(&pacing());
+    let mut native = start(&pacing());
+    assert_eq!(
+        paced.world().hash().unwrap(),
+        native.world().hash().unwrap()
+    );
+    let hashes = strike(&mut paced);
+    assert!(paced.take_failures().is_empty());
+    assert_eq!(counted(&paced, "fast"), Some(vec![10.0 + 2.0 * 40.0]));
+    assert_eq!(hashes, strike(&mut native));
 }
 
 /// The project of `tests/strike`, with `Strike` of the drift block as its only system.
 fn striking() -> Project {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/strike");
+    with_one_system("tests/strike", "Strike")
+}
+
+/// The project of `tests/starts`, with `Pace` of the drift block as its only system.
+fn pacing() -> Project {
+    with_one_system("tests/starts", "Pace")
+}
+
+fn with_one_system(folder: &str, system: &str) -> Project {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
     let mut project =
         kepler_project::load(&folder).unwrap_or_else(|problems| panic!("{problems:#?}"));
     let mut drift = loaded().blocks;
-    drift[0].systems = vec!["Strike".into()];
+    drift[0].systems = vec![system.into()];
     project.blocks = drift;
     project.tick = vec![kepler_project::SystemRef {
         block: "drift".into(),
-        system: "Strike".into(),
+        system: system.into(),
     }];
     project.order.push(Step::System(0));
     project
+}
+
+fn component(runtime: &Runtime, name: &str, instance: &str) -> Option<Vec<f64>> {
+    let entity = runtime.entity(instance).unwrap();
+    let table = runtime.world().part::<Table>(name);
+    table.get(entity).map(<[f64]>::to_vec)
+}
+
+fn counted(runtime: &Runtime, instance: &str) -> Option<Vec<f64>> {
+    component(runtime, "drift_count", instance)
+}
+
+/// Makes one number of one component all that the first entry holds.
+fn give(starts: &mut [kepler_project::Start], name: &str, number: f64) {
+    starts[0].components = BTreeMap::from([(name.into(), vec![number])]);
+}
+
+#[test]
+fn a_placement_starts_with_the_components_of_the_project() {
+    let mut runtime = start(&pacing());
+    // Before the first tick.
+    assert_eq!(component(&runtime, "drift_pace", "slow"), Some(vec![0.5]));
+    assert_eq!(component(&runtime, "drift_pace", "fast"), Some(vec![2.0]));
+    assert_eq!(component(&runtime, "drift_pace", "still"), None);
+    assert_eq!(counted(&runtime, "fast"), Some(vec![10.0]));
+    runtime.tick().unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    assert_eq!(counted(&runtime, "slow"), Some(vec![1.0]));
+    assert_eq!(counted(&runtime, "fast"), Some(vec![14.0]));
+    assert_eq!(counted(&runtime, "still"), None);
+}
+
+#[test]
+fn the_header_holds_what_placements_start_with() {
+    let changed = |change: fn(&mut Vec<kepler_project::Start>)| {
+        let mut project = pacing();
+        change(&mut project.starts);
+        let runtime = start(&project);
+        (runtime.header().content, runtime.world().hash().unwrap())
+    };
+    let first = changed(|_| {});
+    for other in [
+        changed(|starts| give(starts, "drift_pace", 0.25)),
+        changed(|starts| starts[0].placement = "still".into()),
+        changed(|starts| give(starts, "drift_count", 0.5)),
+        changed(Vec::clear),
+    ] {
+        assert_ne!(first.0, other.0);
+        assert_ne!(first.1, other.1);
+    }
+    // The order of the file changes nothing in the world, and neither does the sign of a zero.
+    assert_eq!(first, changed(|starts| starts.swap(0, 1)));
+    assert_eq!(
+        changed(|starts| give(starts, "drift_pace", 0.0)),
+        changed(|starts| give(starts, "drift_pace", -0.0))
+    );
+    // Nothing to start with is the same as no entry.
+    let mut empty = pacing();
+    empty.starts.iter_mut().for_each(|s| s.components.clear());
+    assert_eq!(changed(Vec::clear).0, start(&empty).header().content);
+}
+
+#[test]
+fn a_start_that_the_world_cant_take_is_refused_with_its_placement() {
+    let refused = |mut project: Project, change: fn(&mut Vec<kepler_project::Start>)| {
+        change(&mut project.starts);
+        let script = Script::native(kepler_runtime_test_drift::SCRIPT).unwrap();
+        let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
+        let Err(Error::Start(why)) = Runtime::new(&project, scripts, SEED) else {
+            panic!("the project runs");
+        };
+        why
+    };
+    let slow = "project.toml: starts: scene Row, placement slow: ";
+    for name in ["drift_speed", "ugas.clock", "world"] {
+        let mut project = pacing();
+        give(&mut project.starts, name, 1.0);
+        assert_eq!(
+            refused(project, |_| {}),
+            format!("{slow}no system of a block declares a component {name}")
+        );
+    }
+    for number in [f64::NAN, f64::INFINITY] {
+        let mut project = pacing();
+        give(&mut project.starts, "drift_pace", number);
+        assert_eq!(
+            refused(project, |_| {}),
+            format!("{slow}drift_pace holds a number that isn't finite")
+        );
+    }
+    let mut project = with_one_system("tests/starts", "Drift");
+    give(&mut project.starts, "drift.offset", 1.0);
+    assert_eq!(
+        refused(project, |_| {}),
+        format!("{slow}drift.offset is a resource of a block, not a component")
+    );
+    assert_eq!(
+        refused(pacing(), |starts| starts[1].placement = "slow".into()),
+        format!("{slow}has its components already")
+    );
+    for (scene, placement) in [("Row", "gone"), ("Column", "slow")] {
+        let mut project = pacing();
+        project.starts[0].scene = scene.into();
+        project.starts[0].placement = placement.into();
+        assert_eq!(
+            refused(project, |_| {}),
+            format!(
+                "project.toml: starts: scene {scene}, placement {placement}: there is no such placement"
+            )
+        );
+    }
 }
 
 /// Ticks, and the hash after each tick.

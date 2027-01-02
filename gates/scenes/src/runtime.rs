@@ -94,6 +94,7 @@ pub fn project() -> Project {
                 [0.0; 3],
             ),
         ],
+        starts: vec![],
         presentation: Presentation::default(),
         roles: vec![],
         figures: vec![],

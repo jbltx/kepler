@@ -13,9 +13,9 @@ mod tables;
 
 pub use look::{Axis, Camera, Control, Drawn, Figure, Turns, figure_of};
 
-use file::{BodyEntry, File, MotionName, ShapeName, Taker};
+use file::{BodyEntry, File, MotionName, ShapeName, StartEntry, Taker};
 use kepler_content::{Disk, Files, Game, Kind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +44,9 @@ pub struct Project {
     pub order: Vec<Step>,
     /// The rigid bodies of placements, in the order of the file.
     pub bodies: Vec<Body>,
+    /// The components that placements start with, in the order of the file. Each placement is here
+    /// at most once.
+    pub starts: Vec<Start>,
     pub presentation: Presentation,
     /// In the order of the file: a newcomer gets the first role that still has a seat.
     pub roles: Vec<Role>,
@@ -134,6 +137,18 @@ pub enum Motion {
     Static,
     /// Falls, and is pushed.
     Dynamic,
+}
+
+/// The components of the project's blocks that one placement has when the game starts. Whether a
+/// block declares them is for the engine to say, which has the blocks' code.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    /// The name of a scene.
+    pub scene: String,
+    /// The instance name of a placement of that scene.
+    pub placement: String,
+    /// The numbers of each component, each finite.
+    pub components: BTreeMap<String, Vec<f64>>,
 }
 
 /// What shows the game and plays its sounds. Every path is relative to the project and exists.
@@ -351,6 +366,7 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
     };
     let roles = roles(&file, &game, &mut problems);
     let bodies = bodies(&file.bodies, &game, &mut problems);
+    let starts = starts(file.starts, &game, &mut problems);
     let (figures, cameras) = seen(look, &game, &mut problems);
     if !problems.0.is_empty() {
         return Err(problems.0);
@@ -363,6 +379,7 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
         tick,
         order,
         bodies,
+        starts,
         presentation,
         roles,
         figures,
@@ -658,6 +675,57 @@ fn bodies(entries: &[BodyEntry], game: &Game, problems: &mut Problems) -> Vec<Bo
         }
     }
     bodies
+}
+
+/// Checks the placements and the numbers of `starts`.
+fn starts(entries: Vec<StartEntry>, game: &Game, problems: &mut Problems) -> Vec<Start> {
+    let mut seen = BTreeSet::new();
+    let mut starts = Vec::new();
+    for (i, entry) in entries.into_iter().enumerate() {
+        let field = format!("starts[{i}]");
+        let StartEntry {
+            scene,
+            placement,
+            components,
+        } = entry;
+        match game.scenes.iter().find(|s| s.name == scene) {
+            None => problems.add(
+                format!("{field}.scene"),
+                format!("no scene is named {scene}"),
+            ),
+            Some(found) => {
+                let mut instances = found
+                    .placements
+                    .iter()
+                    .filter_map(|p| p.instance.as_deref());
+                if !instances.any(|instance| instance == placement) {
+                    problems.add(
+                        format!("{field}.placement"),
+                        format!("no placement instance of {scene} is named {placement}"),
+                    );
+                } else if !seen.insert((scene.clone(), placement.clone())) {
+                    problems.add(
+                        format!("{field}.placement"),
+                        format!("{placement} of {scene} has its components already"),
+                    );
+                }
+            }
+        }
+        for (name, numbers) in &components {
+            for (j, _) in numbers.iter().enumerate().filter(|(_, n)| !n.is_finite()) {
+                problems.add(
+                    format!("{field}.components.{name}[{j}]"),
+                    format!("must be a finite number, for {placement} of {scene}"),
+                );
+            }
+        }
+        starts.push(Start {
+            scene,
+            placement,
+            components,
+        });
+    }
+    starts
 }
 
 fn presentation(

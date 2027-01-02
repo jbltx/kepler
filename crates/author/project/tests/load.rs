@@ -1007,6 +1007,83 @@ fn files_of(root: &Path, folder: &Path, into: &mut std::collections::BTreeMap<St
     }
 }
 
+/// The example with one entry of `starts`.
+fn started(name: &str, entry: &str) -> Vec<String> {
+    shown(&broken(name, |root| add_start(root, entry)))
+}
+
+fn add_start(root: &Path, entry: &str) {
+    let path = root.join("project.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{text}\n[[starts]]\n{entry}\n")).unwrap();
+}
+
+#[test]
+fn a_placement_has_the_components_it_starts_with() {
+    let project = loaded();
+    let [start] = project.starts.as_slice() else {
+        panic!("{:?}", project.starts);
+    };
+    assert_eq!(start.scene, "Field");
+    assert_eq!(start.placement, "mover-1");
+    assert_eq!(start.components["motion_pace"], [2.5]);
+}
+
+#[test]
+fn a_start_names_a_real_placement_once_and_holds_finite_numbers() {
+    // The example has `starts[0]`, of mover-1.
+    let pace = "components = { motion_pace = [1] }";
+    assert_eq!(
+        started(
+            "start-scene",
+            &format!("scene = \"Hill\"\nplacement = \"mover-1\"\n{pace}")
+        ),
+        ["project.toml: starts[1].scene: no scene is named Hill"]
+    );
+    assert_eq!(
+        started(
+            "start-placement",
+            &format!("scene = \"Field\"\nplacement = \"mover-2\"\n{pace}")
+        ),
+        ["project.toml: starts[1].placement: no placement instance of Field is named mover-2"]
+    );
+    assert_eq!(
+        started(
+            "start-twice",
+            &format!("scene = \"Field\"\nplacement = \"mover-1\"\n{pace}")
+        ),
+        ["project.toml: starts[1].placement: mover-1 of Field has its components already"]
+    );
+    assert_eq!(
+        refused("start-nan", "[2.5]", "[2.5, nan, -inf]"),
+        [
+            "project.toml: starts[0].components.motion_pace[1]: must be a finite number, for \
+             mover-1 of Field",
+            "project.toml: starts[0].components.motion_pace[2]: must be a finite number, for \
+             mover-1 of Field",
+        ]
+    );
+    let problems = refused("start-number", "[2.5]", "2.5");
+    assert!(
+        problems[0].starts_with("project.toml: starts[0].components.motion_pace: line "),
+        "{problems:?}"
+    );
+    let problems = refused("start-text", "[2.5]", "[\"fast\"]");
+    assert!(
+        problems[0].starts_with("project.toml: starts[0].components.motion_pace[0]: line "),
+        "{problems:?}"
+    );
+    let problems = started(
+        "start-field",
+        "scene = \"Field\"\nplacement = \"mover-1\"\nmotion_pace = [1]",
+    );
+    assert!(
+        problems[0].starts_with("project.toml: starts[1].motion_pace: line ")
+            && problems[0].contains("unknown field `motion_pace`"),
+        "{problems:?}"
+    );
+}
+
 /// A project in memory, such as one that a web page fetched, loads as it does from its folder.
 #[test]
 fn a_project_in_memory_loads_as_from_its_folder() {

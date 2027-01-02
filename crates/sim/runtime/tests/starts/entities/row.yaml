@@ -1,0 +1,20 @@
+kind: AttributeSet
+name: ThingSet
+attributes:
+  - name: Speed
+    defaultBaseValue: 1.0
+---
+kind: GameplayController
+name: Thing
+attributeSets:
+  - name: ThingSet
+---
+kind: Scene
+name: Row
+placements:
+  - controller: Thing
+    instanceId: slow
+  - controller: Thing
+    instanceId: fast
+  - controller: Thing
+    instanceId: still

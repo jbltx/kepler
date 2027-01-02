@@ -42,3 +42,9 @@ length = 1.0
 radius = 0.4
 motion = "dynamic"
 velocity = [0, 0, 2]
+
+# The pace at which the mover starts: a component that the systems of the block read.
+[[starts]]
+scene = "Field"
+placement = "mover-1"
+components = { motion_pace = [2.5] }

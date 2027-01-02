@@ -121,6 +121,27 @@ velocity = [0, 0, 2]
 
 A region holds whoever's position is inside: that of its placement, or the centre of its body after each physics step. The size doesn't count. The engine refuses a body that it can't simulate, such as one too small or too fast, when the game starts.
 
+### What a placement starts with
+
+A block takes the setup of a unit from components, such as who drives it or which side it is on. Its `KB.md` says which ones the game writes. `starts` writes them, one entry for each placement:
+
+```toml
+[[starts]]
+scene = "Field"
+placement = "mover-1"
+components = { motion_pace = [2.5], motion_home = [0, 0, 4] }
+```
+
+| Field | Means |
+|---|---|
+| `scene` | The name of a scene |
+| `placement` | The `instanceId` of a placement of that scene. One entry each |
+| `components` | The numbers of each component, always as a list, also for one number. `[]` is a component with no numbers |
+
+The runtime writes them when it builds the world, before the first tick, so the first snapshot and the first state hash hold them. A placement without an entry starts with no component, and a block has no default for it.
+
+A component must be one that a system of the project's blocks declares in its `READS` or `WRITES`. The engine refuses any other when the game starts, and names the placement. The blocks' documents hold what a unit's attributes are; a scene's `attributeOverrides` change those.
+
 ### Roles
 
 A role says who may send which actions, and which entities they control. Nothing about roles is built in: the server's `Rules` and the player's join read them.
@@ -207,9 +228,17 @@ Each problem is one line: the file, the field, and what is wrong.
 ```text
 project.toml: roles[0].sets[0]: no InputActionSet is named Flying
 project.toml: tick: motion/Stop is missing: each system must have its place
+project.toml: starts[0].placement: no placement instance of Field is named mover-2
+project.toml: starts[0].components.motion_pace[0]: must be a finite number, for mover-1 of Field
 entities/mover.yaml: document 3 /placements/0/controller: ...
 figures.toml: figure[0].clips.flying: no animation state is named flying
 cameras.toml: camera[0].control[0].action: no InputAction is named Peek
+```
+
+What needs the blocks' code is checked when the game starts:
+
+```text
+project.toml: starts: scene Field, placement mover-1: no system of a block declares a component motion_pase
 ```
 
 `crates/author/project/tests/fixtures/example` is a small neutral project to start from.

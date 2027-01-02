@@ -4,11 +4,12 @@
 //! effect by a threshold, for the test of UGAS in wasm. `Twice` applies it twice and removes one by
 //! its handle. `Shun` takes a warmed body out of the regions and keeps it out, for the test of
 //! regions in wasm. `Strike` tries an ability of each body on the others, for the test of abilities
-//! in wasm.
+//! in wasm. `Pace` counts by a component that the project gives at the start.
 
 #![no_std]
 
 mod drift;
+mod pace;
 mod score;
 mod shun;
 mod strike;
@@ -16,6 +17,7 @@ mod twice;
 mod warm;
 
 use drift::Drift;
+use pace::Pace;
 use score::Score;
 use shun::Shun;
 use strike::Strike;
@@ -29,4 +31,5 @@ kepler_sdk::script! {
     system "Shun" = Shun;
     system "Twice" = Twice;
     system "Strike" = Strike;
+    system "Pace" = Pace;
 }
