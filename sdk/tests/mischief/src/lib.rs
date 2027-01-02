@@ -573,7 +573,7 @@ impl kepler_sdk::System for SystemPlays {
         answers.push(yes(tick.has_attribute(5, "Health")));
         answers.push(yes(tick.has_attribute(5, "Speed")));
         let player = |entity| tick.player_of(entity).map_or(-1.0, f64::from);
-        answers.extend([player(5), player(6)]);
+        answers.extend([player(5), player(6), player(1 << 32 | 3)]);
         for (entity, player) in tick.controlled() {
             answers.extend([entity as f64, f64::from(player)]);
         }

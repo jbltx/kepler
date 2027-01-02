@@ -240,7 +240,8 @@ pub trait Host {
     fn despawn(&self, entity: u64) -> bool;
     fn players(&self) -> u32;
     fn action(&self, player: u32, name: &str) -> f64;
-    /// Each entity that a player controls, with that player, the lowest entity first.
+    /// Each entity that a player controls, with that player, the lowest number first: by `u64`,
+    /// so that [`crate::Tick::player_of`] can search it.
     fn controlled(&self) -> Vec<(u64, u32)>;
     /// `entity` and `other` are 0 where the question has none. The answer's bytes are as [`Ask`]
     /// says.

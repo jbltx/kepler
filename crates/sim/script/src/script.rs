@@ -77,7 +77,8 @@ pub trait SystemHost {
     /// The world's stream for systems.
     fn random(&mut self) -> &mut Pcg32;
     /// The player who controls each entity, for [`kepler_sdk::Tick::controlled`]: an entity that
-    /// isn't there has nobody. Empty, the default, if nobody controls anything.
+    /// isn't there has nobody. Empty, the default, if nobody controls anything. The engine gives
+    /// them to a script by the entity's number, whatever the order here.
     fn controlled(&self) -> BTreeMap<Entity, u32> {
         BTreeMap::new()
     }

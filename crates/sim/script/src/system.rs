@@ -239,16 +239,22 @@ impl Tick {
         Ok(actions.get(name).copied().unwrap_or(0.0))
     }
 
-    /// For each entity that a player controls, the lowest first, 8 bytes of the entity and 4 of
-    /// the player. Pays for the bytes before it makes them, as [`Tick::entities`] does.
+    /// For each entity that a player controls, 8 bytes of the entity and 4 of the player, by the
+    /// entity's number as a script has it, the lowest first. Not by the order of [`Entity`], which
+    /// goes by index before generation: a script searches the list by its number. Pays for the
+    /// bytes before it makes them, as [`Tick::entities`] does.
     pub fn controlled(&mut self, budget: &mut Budget) -> Result<Vec<u8>, Error> {
         budget.pay(self.controlled.len().saturating_mul(12))?;
-        let pair = |(entity, player): (&Entity, &u32)| {
-            let mut bytes = entity.to_bits().to_le_bytes().to_vec();
+        let mut pairs: Vec<(u64, u32)> = (self.controlled.iter())
+            .map(|(entity, player)| (entity.to_bits(), *player))
+            .collect();
+        pairs.sort_unstable();
+        let pair = |(entity, player): (u64, u32)| {
+            let mut bytes = entity.to_le_bytes().to_vec();
             bytes.extend(player.to_le_bytes());
             bytes
         };
-        Ok(self.controlled.iter().flat_map(pair).collect())
+        Ok(pairs.into_iter().flat_map(pair).collect())
     }
 }
 
@@ -380,15 +386,17 @@ mod tests {
     #[test]
     fn the_controlled_entities_pay_before_they_copy() {
         let mut tick = tick(World::new(), vec![]);
-        let [mine, theirs] = [4, 3].map(kepler_ecs::Entity::from_bits);
-        tick.controlled = BTreeMap::from([(mine, 0), (theirs, 2)]);
+        // Index 0 of generation 1 comes first as an `Entity`, last by its number.
+        let [mine, theirs, again] = [4, 3, 1 << 32].map(kepler_ecs::Entity::from_bits);
+        tick.controlled = BTreeMap::from([(mine, 0), (theirs, 2), (again, 5)]);
         let mut budget = Budget::default();
         let bytes = tick.controlled(&mut budget).unwrap();
         assert_eq!(bytes[..12], [3, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]);
-        assert_eq!(bytes[12..], [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        // One byte short of 12 for each of the two.
+        assert_eq!(bytes[12..24], [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes[24..], [0, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0]);
+        // One byte short of 12 for each of the three.
         let mut budget = Budget::default();
-        budget.pay(MAX_BYTES - 2 * ITEM_COST - 23).unwrap();
+        budget.pay(MAX_BYTES - 2 * ITEM_COST - 35).unwrap();
         assert!(matches!(tick.controlled(&mut budget), Err(Error::TooMuch)));
     }
 

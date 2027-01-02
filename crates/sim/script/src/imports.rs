@@ -41,6 +41,7 @@ macro_rules! functions {
             despawn(entity: u64) -> u32;
             players() -> u32;
             action(player: u32, at: u32, length: u32) -> f64;
+            // For each entity, by its number, the lowest first: 8 bytes of it and 4 of its player.
             controlled() -> u32;
             ask(what: u32, entity: u64, other: u64, at: u32, length: u32) -> u32;
             gameplay(what: u32, entity: u64, at: u32, length: u32) -> u32;

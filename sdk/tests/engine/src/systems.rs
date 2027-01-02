@@ -33,9 +33,15 @@ impl SystemHost for Players {
     fn random(&mut self) -> &mut Pcg32 {
         &mut self.random
     }
-    /// The second player controls entity 5, the first entity 7, and nobody entity 6.
+    /// The second player controls entity 5, the first entity 7, the third index 3 of generation 1,
+    /// and nobody entity 6. As an `Entity`, the last comes first.
     fn controlled(&self) -> BTreeMap<Entity, u32> {
-        BTreeMap::from([(Entity::from_bits(7), 0), (Entity::from_bits(5), 1)])
+        let again = Entity::from_bits(1 << 32 | 3);
+        BTreeMap::from([
+            (Entity::from_bits(7), 0),
+            (Entity::from_bits(5), 1),
+            (again, 2),
+        ])
     }
     fn space(&self) -> Option<Space> {
         Some(space)

@@ -441,8 +441,8 @@ fn owner(runtime: &Runtime, instance: &str) -> Option<Vec<f64>> {
     component(runtime, "drift_owner", instance)
 }
 
-/// Seats players 1 and 2 as pilots, lets player 1 go, and seats them again, with a tick after each
-/// and the hash after each tick.
+/// Seats players 1 and 2 as pilots, lets player 1 go, seats them again, and despawns the entity of
+/// player 1, with a tick after each and the hash after each tick.
 fn own(runtime: &mut Runtime) -> Vec<u64> {
     let mut hashes = vec![];
     for (player, role) in [
@@ -455,7 +455,43 @@ fn own(runtime: &mut Runtime) -> Vec<u64> {
         runtime.tick().unwrap();
         hashes.push(runtime.world().hash().unwrap());
     }
+    let slow = runtime.entity("slow").unwrap();
+    assert!(runtime.world_mut().despawn(slow));
+    runtime.tick().unwrap();
+    hashes.push(runtime.world().hash().unwrap());
     hashes
+}
+
+/// An entity that a system despawned is nobody's, and the other seat keeps its entity, also after a
+/// restore. A restore from before takes it back.
+#[test]
+fn a_despawned_entity_is_nobodys_and_no_seat_moves() {
+    let mut runtime = start(&owning());
+    let (slow, fast) = (
+        runtime.entity("slow").unwrap(),
+        runtime.entity("fast").unwrap(),
+    );
+    assert!(runtime.seat(1, Some("pilot")));
+    assert!(runtime.seat(2, Some("pilot")));
+    runtime.tick().unwrap();
+    let before = runtime.world().save().unwrap();
+    assert!(runtime.world_mut().despawn(slow));
+    let check = |runtime: &mut Runtime| {
+        runtime.tick().unwrap();
+        assert_eq!(runtime.take_failures(), Vec::<String>::new());
+        assert_eq!(runtime.seat_entity(1), None);
+        assert_eq!(runtime.seat_entity(2), Some(fast));
+        assert_eq!(runtime.player_of(slow), None);
+        assert_eq!(owner(runtime, "fast"), Some(vec![2.0]));
+    };
+    check(&mut runtime);
+    let after = runtime.world().save().unwrap();
+    runtime.world_mut().load(&after).unwrap();
+    check(&mut runtime);
+    runtime.world_mut().load(&before).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.seat_entity(1), Some(slow));
+    assert_eq!(owner(&runtime, "slow"), Some(vec![1.0]));
 }
 
 /// A system reads who controls an entity by the rule of the seats: a seat keeps its entity when

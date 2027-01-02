@@ -50,7 +50,7 @@ mod imports {
         /// Safe, as `put` is.
         pub safe fn action(player: u32, name: *const u8, length: usize) -> f64;
         /// Returns a length in bytes, like `text`: for each entity, 8 bytes of it and 4 of its
-        /// player.
+        /// player, by the entity's number, the lowest first, so that a script can search it.
         pub safe fn controlled() -> usize;
         /// Returns a length in bytes, like `text`. Safe, as `put` is.
         pub safe fn ask(

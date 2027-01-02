@@ -336,4 +336,30 @@ fn the_cooked_blocks_play_with_the_bits_of_native_code() {
             "{file}"
         );
     }
+    assert_eq!(
+        walk_beside_a_despawned_goblin(cooked()),
+        walk_beside_a_despawned_goblin(native())
+    );
+}
+
+/// Despawns the goblin that player 1 controls, then walks the hero right: the walk fails on no
+/// entity that the world no longer has. What the playtest gave, and where the hero stands.
+fn walk_beside_a_despawned_goblin(mut runtime: Runtime) -> (Played, [f32; 3]) {
+    assert!(runtime.seat(1, Some("goblin-mind")));
+    let goblin = runtime.entity("goblin-1").unwrap();
+    runtime.tick().unwrap();
+    assert!(runtime.world_mut().despawn(goblin));
+    let played = play(&mut runtime, "move-right.json");
+    assert_eq!(runtime.player_of(goblin), None);
+    let saved = runtime.world().save().unwrap();
+    runtime.world_mut().load(&saved).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+    (played, place(&runtime, "player-1"))
+}
+
+#[test]
+fn the_hero_walks_beside_a_despawned_goblin() {
+    let (_, [x, _, _]) = walk_beside_a_despawned_goblin(native());
+    assert!((x - 5.0).abs() < 0.2, "{x}");
 }

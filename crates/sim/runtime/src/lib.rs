@@ -661,8 +661,17 @@ impl Runtime {
     ///
     /// Reads the world only, so who watches changes no state, and a rollback or a restore takes the
     /// seats back with the world.
+    ///
+    /// An entity that the world no longer has, such as one that a system despawned, is nobody's:
+    /// `None` for its seat, and no other seat moves to another entity.
     #[must_use]
     pub fn seat_entity(&self, player: u32) -> Option<Entity> {
+        self.resolved_seat(player)
+            .filter(|entity| self.world.contains(*entity))
+    }
+
+    /// The entity of `player`'s seat by the tables of the start, alive or not.
+    fn resolved_seat(&self, player: u32) -> Option<Entity> {
         if !self.by_role {
             return self.controlled.get(&player).copied();
         }
