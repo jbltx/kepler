@@ -16,7 +16,7 @@ A screen holds boxes, texts and bars. A text can show a value, such as `"Health 
 { "kind": "Screen", "name": "Hud", "root": { "text": "Health {health}" } }
 ```
 
-The game says which values and flags there are, and `Screen::read` refuses a document that names another. Each frame the game fills the values from a snapshot, and `Screen::show` gives what to draw. Boxes are placed with flexbox, by [taffy](https://github.com/DioxusLabs/taffy), and texts are laid out by glyph_brush.
+The game says which values and flags there are, which for a project are [those of its blocks and of the person's own entity](../concepts/projects.md#screens), and `Screen::read` refuses a document that names another. Each frame the game fills the values from a snapshot, and `Screen::show` gives what to draw. Boxes are placed with flexbox, by [taffy](https://github.com/DioxusLabs/taffy), and texts are laid out by glyph_brush.
 
 ## In the world
 

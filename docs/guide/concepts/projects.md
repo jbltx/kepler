@@ -272,6 +272,43 @@ The player plays a state with one of these roles in its own way:
 
 Planted feet are held where they touch the ground, in any state. Nothing of this is in the state of the game, so no model and no clip changes a state hash.
 
+## Screens
+
+`presentation.screens` names the [screens](../areas/ui.md), such as a HUD. They read values by name, and a name that the project lacks is a problem when the project loads.
+
+| Name | Is |
+|---|---|
+| The name of a resource, such as `drift.offset` | The first number of this resource of a block's system |
+| `own/<attribute>` | The Current Value of an attribute of the person's own entity |
+| `own/<attribute>/max` | Its upper bound now, for an attribute with a `max` |
+| `own/<ability>/cooldown` | How many seconds of the ability's cooldown are left. 0 without one |
+| `own/<ability>/cooled` | How much of the cooldown is over, from 0 to 1. 1 without one |
+
+`when` takes a flag:
+
+| Flag | Holds while |
+|---|---|
+| `session.outcome` | The round has an outcome. `session.outcome.mine` if it is the person's |
+| `own` | The person has an entity of their own |
+| `own/<tag>` | It has this tag of a `TagRegistry`, or one below it |
+| `own/<ability>/active` | The ability runs |
+| `own/<ability>/cooling` | It doesn't run, and is on cooldown |
+| `own/<ability>/blocked` | Neither, but a tag or another ability keeps it from starting |
+| `own/<ability>/short` | None of these, but the entity can't pay its cost |
+| `own/<ability>/ready` | None of these: it can start |
+
+The own entity is the first placement of the scenes that the role of the person's seat `controls`. Without a server, that is the first role. Exactly one of the five flags of an ability holds for an entity that has it.
+
+Someone who watches, or whose role controls nothing, has no own entity: each `own` flag is off, and each `own` number shows as `-`. Put `"when": "own"` on a box to hide it from them. An attribute or ability that the own entity lacks shows the same way.
+
+```json
+{ "when": "own", "children": [
+  { "text": "Energy {own/Energy} of {own/Energy/max}" },
+  { "bar": "own/Energy", "max": "own/Energy/max", "width": 240, "height": 10 },
+  { "text": "Dash in {own/Dash/cooldown:1} s", "when": "own/Dash/cooling" }
+] }
+```
+
 ## Camera rigs
 
 `presentation.cameras` names a TOML file of cameras. The engine has no camera mode: a view from behind, from above or from the eyes is a rig that a project writes. A control changes one value of the camera while an input action moves; whoever binds keys or sticks to the action does so in the input documents. Like the figure map, the loader checks the rigs, but the player doesn't use them yet.

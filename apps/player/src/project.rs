@@ -3,6 +3,7 @@
 //! names, and the session says how often the world started again and how it ended.
 
 mod doing;
+mod own;
 mod region;
 
 use crate::figure::Posed;
@@ -14,14 +15,14 @@ use kepler_content::{Disk, Files};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
-use kepler_project::{Motion, Project, Shape};
+use kepler_project::{Motion, Project, Role, Shape};
 use kepler_render::{Material, Thing};
 use kepler_replay::Game;
 use kepler_runtime::{Actions, Input, OUTCOME, Runtime, Session};
 use kepler_script::{Script, Values as Resource};
-use kepler_ugas::Anchor;
+use kepler_ugas::{Anchor, ControllerId};
 use kepler_ui::{Names, Screen, Values};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The scripts of the project's blocks, new for each start, by block, each with its hash.
@@ -144,6 +145,8 @@ pub struct ProjectShow {
     seed: u64,
     /// The resources that the project's systems declare, whose first value a screen can name.
     resources: Vec<String>,
+    /// What a screen can name of the person's own entity.
+    own: own::Own,
     /// What draws each figure of the figure map. `None` draws each body as its shape.
     models: Option<Models>,
     /// What each entity that a model draws does.
@@ -166,11 +169,21 @@ impl ProjectShow {
         let runtime = Runtime::new(&project, scripts()?, seed)
             .map_err(|e| format!("the project can't start: {e}"))?;
         let resources = resources(&runtime);
+        let own = own::Own::new(&project.game);
+        let mut seen = BTreeSet::new();
+        for name in resources.iter().cloned().chain(own.numbers()) {
+            if !seen.insert(name.clone()) {
+                return Err(format!(
+                    "two values of the screens are named {name}: rename one of them"
+                ));
+            }
+        }
         Ok(Self {
             project,
             scripts,
             seed,
             resources,
+            own,
             models: None,
             puppets: BTreeMap::new(),
             heard: vec![],
@@ -288,15 +301,18 @@ impl ProjectShow {
     }
 
     /// The numbers and flags that the project's screens may name: each resource that a system
-    /// declares, by its own name, and the session's.
-    pub fn names(&self) -> (Vec<&str>, Vec<&str>) {
-        let mut numbers: Vec<&str> = self.resources.iter().map(String::as_str).collect();
+    /// declares, by its own name, the session's, and those of the person's own entity.
+    pub fn names(&self) -> (Vec<String>, Vec<String>) {
+        let mut numbers = self.resources.clone();
         for name in Session::NUMBERS {
-            if !numbers.contains(name) {
-                numbers.push(name);
+            if !numbers.iter().any(|n| n == name) {
+                numbers.push((*name).to_owned());
             }
         }
-        (numbers, vec![OUTCOME, MINE])
+        numbers.extend(self.own.numbers());
+        let mut flags = vec![OUTCOME.to_owned(), MINE.to_owned()];
+        flags.extend(self.own.flags());
+        (numbers, flags)
     }
 
     /// Reads screens with [`names`](Self::names), each with its name.
@@ -305,6 +321,8 @@ impl ProjectShow {
     /// All that is wrong with them.
     pub fn screens(&self, texts: &[(&str, &str)]) -> Result<Vec<Screen>, String> {
         let (numbers, flags) = self.names();
+        let numbers: Vec<&str> = numbers.iter().map(String::as_str).collect();
+        let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
         let names = Names {
             numbers: &numbers,
             flags: &flags,
@@ -330,17 +348,39 @@ impl ProjectShow {
         {
             return Some(follow);
         }
-        let role = match &self.role {
-            Some(name) => self.project.roles.iter().find(|role| role.name == *name)?,
-            None => self.project.roles.first()?,
-        };
-        let controls = &role.controls;
+        let controls = &self.seat_role()?.controls;
         self.project
             .bodies
             .iter()
             .map(|body| body.placement.as_str())
             .find(|placement| controls.iter().any(|c| c == placement))
             .or_else(|| controls.first().map(String::as_str))
+    }
+
+    /// The role of the seat, or the first role without one from a server. `None` for a role that
+    /// the project lacks.
+    fn seat_role(&self) -> Option<&Role> {
+        let mut roles = self.project.roles.iter();
+        match &self.role {
+            Some(name) => roles.find(|role| role.name == *name),
+            None => roles.next(),
+        }
+    }
+
+    /// The person's own entity, with its configuration: the first placement that the seat's role
+    /// controls, in the order of the scenes. `None` while they watch, or if the role controls
+    /// nothing.
+    fn own(&self, runtime: &Runtime) -> Option<(Entity, ControllerId)> {
+        self.viewer?;
+        let controls = &self.seat_role()?.controls;
+        (self.project.game.scenes.iter())
+            .flat_map(|scene| &scene.placements)
+            .zip(runtime.placements())
+            .find(|(p, _)| {
+                let mut names = controls.iter();
+                names.any(|name| p.instance.as_ref() == Some(name) || p.controller == *name)
+            })
+            .map(|(p, &entity)| (entity, p.config))
     }
 
     /// Where the placement `instance` is when it has no body: at its anchor, turned as it was
@@ -900,6 +940,10 @@ impl Show for ProjectShow {
         let flags = session.flags(self.viewer);
         values.set_flag(OUTCOME, flags.iter().any(|f| f == OUTCOME));
         values.set_flag(MINE, flags.iter().any(|f| f == MINE));
+        if let Some((entity, controller)) = self.own(runtime) {
+            self.own
+                .show(runtime.world(), entity, controller, &mut values);
+        }
         values
     }
 }
@@ -971,7 +1015,7 @@ mod tests {
     fn a_screen_reads_a_resource_of_the_runtime_by_its_name() {
         let mut show = show(false);
         let (numbers, _) = show.names();
-        assert!(numbers.contains(&"drift.offset"), "{numbers:?}");
+        assert!(numbers.iter().any(|n| n == "drift.offset"), "{numbers:?}");
         let text =
             r#"{"kind": "Screen", "name": "Hud", "root": {"text": "Offset {drift.offset}"}}"#;
         let screen = show.screens(&[("ui/hud.json", text)]).unwrap().remove(0);
@@ -996,6 +1040,158 @@ mod tests {
         let text = r#"{"kind": "Screen", "name": "Hud", "root": {"text": "{nothing_here}"}}"#;
         let refused = show.screens(&[("ui/hud.json", text)]).unwrap_err();
         assert!(refused.contains("nothing_here"), "{refused}");
+    }
+
+    /// A copy of the test project where `thing-1` has an Energy with an upper bound, a tag and an
+    /// ability with a cost and a cooldown.
+    fn owned(name: &str) -> PathBuf {
+        let folder = copy(name, "blocks/drift/drift.wasm");
+        let field = folder.join("entities/field.yaml");
+        let text = std::fs::read_to_string(&field).unwrap();
+        let text = text.replacen("  - controller: Thing\n", "  - controller: Dasher\n", 1);
+        let more = "
+---
+kind: TagRegistry
+tags: [{tag: State.Able}, {tag: State.Held}, {tag: State.Held.Fast}, {tag: Cooldown.Dash}]
+---
+kind: AttributeSet
+name: EnergySet
+attributes:
+  - {name: MaxEnergy, defaultBaseValue: 50}
+  - {name: Energy, defaultBaseValue: 50, min: 0, max: MaxEnergy}
+---
+kind: GameplayEffect
+name: DashCost
+durationPolicy: Instant
+modifiers: [{attribute: Energy, operation: Add, magnitude: {type: ScalableFloat, value: -30}}]
+---
+kind: GameplayEffect
+name: DashCooldown
+durationPolicy: HasDuration
+duration: {type: ScalableFloat, value: 2}
+grantedTags: [Cooldown.Dash]
+---
+kind: GameplayEffect
+name: Hold
+durationPolicy: Infinite
+grantedTags: [State.Held.Fast]
+---
+kind: Ability
+name: Dash
+activationRequiredTags: [State.Able]
+activationBlockedTags: [State.Held]
+cost: DashCost
+cooldown: DashCooldown
+tasks: [{type: WaitDelay, params: {duration: 0.5}}]
+---
+kind: Controller
+name: Dasher
+attributeSets: [{name: ThingSet}, {name: EnergySet}]
+abilities: [{abilityClass: Dash, level: 1}]
+ownedTags: [State.Able]
+";
+        std::fs::write(&field, format!("{text}{more}")).unwrap();
+        folder
+    }
+
+    /// The flags of `own/Dash` that hold.
+    fn dash(values: &Values) -> Vec<&'static str> {
+        ["active", "cooling", "blocked", "short", "ready"]
+            .into_iter()
+            .filter(|state| values.flag(&format!("own/Dash/{state}")))
+            .collect()
+    }
+
+    /// A screen shows the attributes, the tags and the abilities of what the seat's role controls.
+    #[test]
+    fn a_screen_shows_the_own_entity() {
+        let folder = owned("own");
+        let mut show = show_of(&folder);
+        let text = r#"{"kind": "Screen", "name": "Hud", "root": {"children": [
+            {"text": "{own/Energy} of {own/Energy/max}"},
+            {"text": "in {own/Dash/cooldown:1} s", "when": "own/Dash/cooling"},
+            {"text": "able", "when": "own/State.Able"},
+            {"text": "mine", "when": "own"}]}}"#;
+        let screen = show.screens(&[("ui/hud.json", text)]).unwrap().remove(0);
+        let shown =
+            |show: &ProjectShow, game: &Played| texts(&screen.show(&show.values(game)).unwrap());
+        let mut game = show.start();
+        let own = game.runtime().entity("thing-1").unwrap();
+        assert_eq!(shown(&show, &game), ["50 of 50", "able", "mine"]);
+        let values = show.values(&game);
+        assert_eq!(dash(&values), ["ready"]);
+        assert_eq!(values.number("own/Dash/cooldown"), Some(0.0));
+        assert_eq!(values.number("own/Dash/cooled"), Some(1.0));
+        assert_eq!(values.number("own/MaxEnergy/max"), None, "it has no bound");
+
+        kepler_ugas::activate_by_name(
+            game.world_mut(),
+            own,
+            kepler_ugas::AbilityId::of("Dash"),
+            None,
+        )
+        .unwrap();
+        let values = show.values(&game);
+        assert_eq!(dash(&values), ["active"]);
+        assert_eq!(values.number("own/Energy"), Some(20.0));
+        for _ in 0..60 {
+            game.tick().unwrap();
+        }
+        assert_eq!(
+            shown(&show, &game),
+            ["20 of 50", "in 1.0 s", "able", "mine"]
+        );
+        let values = show.values(&game);
+        assert_eq!(dash(&values), ["cooling"]);
+        let cooled = values.number("own/Dash/cooled").unwrap();
+        assert!((cooled - 0.5).abs() < 0.02, "{cooled}");
+        for _ in 0..62 {
+            game.tick().unwrap();
+        }
+        assert_eq!(dash(&show.values(&game)), ["short"], "20 is less than 30");
+        let hold = kepler_ugas::EffectSpec::new(kepler_ugas::EffectId::of("Hold"));
+        kepler_ugas::apply(game.world_mut(), own, hold).unwrap();
+        let values = show.values(&game);
+        assert_eq!(dash(&values), ["blocked"]);
+        assert!(values.flag("own/State.Held"), "a tag below it counts");
+
+        // Who watches, or has a role that controls nothing, has no own entity.
+        for (player, role) in [(None, None), (Some(2), Some("watcher"))] {
+            show.seat(player, role);
+            assert_eq!(shown(&show, &game), ["- of -"], "{role:?}");
+            assert_eq!(dash(&show.values(&game)), [""; 0]);
+        }
+        show.seat(Some(0), Some("pilot"));
+        assert_eq!(shown(&show, &game), ["20 of 50", "able", "mine"]);
+        // An own entity without the attribute and the ability.
+        show.project.roles[1].controls.push("thing-2".into());
+        show.seat(Some(1), Some("helper"));
+        assert_eq!(shown(&show, &game), ["- of -", "mine"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A name that the documents lack is refused as the screen is read.
+    #[test]
+    fn a_screen_that_names_nothing_of_the_own_entity_is_refused() {
+        let folder = owned("own-wrong");
+        let show = show_of(&folder);
+        let wrong = [
+            ("text", "{own/Energie}"),
+            ("text", "{own/Energy/least}"),
+            ("text", "{own/MaxEnergy/max}"),
+            ("when", "own/State.Gone"),
+            ("when", "own/Dash/gone"),
+        ];
+        for (key, name) in wrong {
+            let text = if key == "text" { name } else { "a" };
+            let when = if key == "when" { name } else { "own" };
+            let root = format!(r#"{{"text": "{text}", "when": "{when}"}}"#);
+            let text = format!(r#"{{"kind": "Screen", "name": "Hud", "root": {root}}}"#);
+            let refused = show.screens(&[("ui/hud.json", &text)]).unwrap_err();
+            let name = name.trim_matches(['{', '}']);
+            assert!(refused.contains(name), "{refused}");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A region that a figure names is drawn by its model, from one side to the other.
@@ -1490,7 +1686,6 @@ mod tests {
     fn the_outcome_and_the_resets_come_from_the_runtime() {
         let mut show = show(true);
         let (numbers, flags) = show.names();
-        assert!(numbers.contains(&kepler_runtime::RESETS), "{numbers:?}");
         assert_eq!(
             numbers
                 .iter()
@@ -1499,7 +1694,7 @@ mod tests {
             1,
             "a system declares it too: {numbers:?}"
         );
-        assert_eq!(flags, [OUTCOME, MINE]);
+        assert_eq!(flags, [OUTCOME, MINE, "own"]);
         let mut runtime = show.start();
         for _ in 0..20 {
             runtime.tick().unwrap();
