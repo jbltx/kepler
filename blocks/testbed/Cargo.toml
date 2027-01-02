@@ -17,6 +17,7 @@ doctest = false
 [dev-dependencies]
 kepler-block-chase = { path = "../chase/systems/chase" }
 kepler-block-minds = { path = "../minds/systems/minds" }
+kepler-block-moves = { path = "../moves/systems/moves" }
 kepler-block-perception = { path = "../perception/systems/perception" }
 kepler-block-reach = { path = "../reach/systems/reach" }
 kepler-block-rounds = { path = "../rounds/systems/rounds" }

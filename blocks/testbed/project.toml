@@ -5,6 +5,7 @@ documents = [
     "entities",
     "blocks/chase/entities",
     "blocks/minds/entities",
+    "blocks/moves/entities",
     "blocks/perception/entities",
     "blocks/reach/entities",
     "blocks/rounds/entities",
@@ -13,7 +14,8 @@ documents = [
 # Perception first, then minds: each writes `chase_targets`, and a decision that holds wins. The
 # chase reads it last.
 # The reach right after the chase, which writes whom each agent reaches.
-# The rounds last: a unit that goes down in this tick is out of the next one's perception.
+# The rounds after those: a unit that goes down in this tick is out of the next one's perception.
+# The moves after them: a move stops in the tick its unit got MoveStop.
 tick = [
     "perception/Perception",
     "minds/Mind",
@@ -21,6 +23,7 @@ tick = [
     "reach/Reach",
     "walk/Walk",
     "rounds/Rounds",
+    "moves/Moves",
 ]
 
 [[blocks]]
@@ -34,6 +37,12 @@ name = "minds"
 path = "blocks/minds"
 code = "blocks/minds/systems/minds/Cargo.toml"
 systems = ["Mind"]
+
+[[blocks]]
+name = "moves"
+path = "blocks/moves"
+code = "blocks/moves/systems/moves/Cargo.toml"
+systems = ["Moves"]
 
 [[blocks]]
 name = "perception"
@@ -59,10 +68,10 @@ path = "blocks/walk"
 code = "blocks/walk/systems/walk/Cargo.toml"
 systems = ["Walk"]
 
-# Whoever joins may drive a walker, walk a strider, and start the next round.
+# Whoever joins may drive a walker, walk a strider, start the next round and step.
 [[roles]]
 name = "driver"
-sets = ["Minding", "Rounding", "Walking"]
+sets = ["Minding", "Rounding", "Stepping", "Walking"]
 
 [[bodies]]
 placement = "floor"
@@ -172,6 +181,12 @@ placement = "reached"
 shape = "sphere"
 radius = 0.4
 motion = "dynamic"
+
+[[bodies]]
+placement = "mover"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "static"
 
 [[bodies]]
 placement = "walker-3"

@@ -145,6 +145,123 @@ modifiers:
       type: ScalableFloat
       value: -1.0
 ---
+kind: TagRegistry
+tags:
+  - tag: Move.Step
+    description: The unit does the testbed's Step
+    allowMultiple: false
+  - tag: Move.Sweep
+    description: The unit does the testbed's Sweep
+    allowMultiple: false
+  - tag: Shine
+    description: A tag that Step gives in its active part only
+    allowMultiple: false
+---
+kind: InputAction
+name: StepPress
+valueType: Axis1D
+---
+kind: InputActionSet
+name: Stepping
+actions:
+  - StepPress
+---
+kind: GameplayEffect
+name: Lit
+durationPolicy: Infinite
+grantedTags:
+  - Shine
+---
+kind: GameplayEffect
+name: Sweeping
+durationPolicy: Infinite
+grantedTags:
+  - Move.Sweep
+---
+kind: GameplayEffect
+name: Halt
+durationPolicy: Infinite
+grantedTags:
+  - MoveStop
+# A move of the moves block: 5 ticks of wind-up, 3 active and 10 of recovery. One at a time, and
+# not while the unit has MoveStop.
+---
+kind: GameplayAbility
+name: Step
+abilityTags:
+  - Move.Step
+activationOwnedTags:
+  - Move.Step
+blockAbilitiesWithTags:
+  - Move
+activationBlockedTags:
+  - MoveStop
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveWindUpEffect
+  - type: WaitDelay
+    params:
+      duration: 0.083334  # 5 ticks: 5/60, rounded up
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveWindUpEffect
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveActiveEffect
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Lit
+  - type: WaitDelay
+    params:
+      duration: 0.05  # 3 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: Lit
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveActiveEffect
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveRecoveryEffect
+  - type: WaitDelay
+    params:
+      duration: 0.166667  # 10 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveRecoveryEffect
+---
+kind: GameplayAbility
+name: Sweep
+abilityTags:
+  - Move.Sweep
+activationOwnedTags:
+  - Move.Sweep
+blockAbilitiesWithTags:
+  - Move
+activationBlockedTags:
+  - MoveStop
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: MoveActiveEffect
+  - type: WaitDelay
+    params:
+      duration: 0.1  # 6 ticks
+  - type: RemoveEffectFromOwner
+    params:
+      effectClass: MoveActiveEffect
+---
+kind: Controller
+name: Mover
+attributeSets:
+  - name: ThingSet
+abilities:
+  - abilityClass: Step
+    inputId: StepPress
+  - abilityClass: Sweep
+  - abilityClass: MoveStopAbility
+---
 kind: Scene
 name: Field
 placements:
@@ -214,6 +331,11 @@ placements:
   - controller: Walker
     instanceId: walker-3
     position: [44, 0.4, 0]
+  # Far from the others, for the moves: a unit that the first player's StepPress starts Step on.
+  - controller: Mover
+    instanceId: mover
+    position: [0, 0.4, 60]
+    playerIndex: 0
 regions:
   - name: Hearth
     shape: Box
