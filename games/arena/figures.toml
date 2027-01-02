@@ -1,9 +1,65 @@
-# What draws whom. The models stand 1.7 m high.
+# What draws whom. Each model stands 1.7 m high at scale 1, with its origin between its feet, and each
+# body is 0.8 m high: the feet are 0.4 under its middle. A model faces the way it goes. The clips
+# are each in a file of their own, with the same bones, and states.toml knows them by these names.
 
 [[figure]]
 instance = "player-1"
 model = "models/hero-idle.glb"
+offset = [0, -0.4, 0]
+turns = "way"
+
+[figure.clips]
+idle = ["Armature|Idle|baselayer"]
+
+[[figure.extra]]
+clip = "walk"
+model = "models/hero-casual-walk-inplace-yup.glb"
+
+[[figure.extra]]
+clip = "run"
+model = "models/hero-run-inplace-yup.glb"
+
+[[figure.extra]]
+clip = "cast"
+model = "models/hero-charged-spell-cast-yup.glb"
+
+[[figure.extra]]
+clip = "hit"
+model = "models/hero-hit-reaction-yup.glb"
+# It steps back about a metre.
+in_place = true
+
+[[figure.extra]]
+clip = "down"
+model = "models/hero-knock-down-yup.glb"
 
 [[figure]]
 controller = "Goblin"
 model = "models/goblin-idle.glb"
+scale = 0.6
+offset = [0, -0.4, 0]
+turns = "way"
+
+[figure.clips]
+idle = ["Armature|Idle|baselayer"]
+
+[[figure.extra]]
+clip = "walk"
+model = "models/goblin-slow-orc-walk-inplace-yup.glb"
+
+[[figure.extra]]
+clip = "run"
+model = "models/goblin-run-inplace-yup.glb"
+
+[[figure.extra]]
+clip = "claw"
+model = "models/goblin-punch-combo-yup.glb"
+
+[[figure.extra]]
+clip = "hit"
+model = "models/goblin-hit-reaction-yup.glb"
+in_place = true
+
+[[figure.extra]]
+clip = "down"
+model = "models/goblin-dead-yup.glb"

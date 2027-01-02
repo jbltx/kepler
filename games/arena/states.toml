@@ -1,35 +1,36 @@
-# What arena's characters do, as far as their clips go. The player reads it, and gives the signs:
-# `down` with no life left or before a new one, `hit` for a moment after losing Health, `casting`
-# during a cast and `moving` while it goes.
+# What the characters do, as far as their clips go. The first state whose `when` holds wins. The
+# clips are the names in the models that figures.toml puts together: the first one that a model has.
 #
 # A `role` tells the player to play a state in its own way: `walk` as fast as the character goes,
-# `run` picked from the speed instead of the walk, and `on-origin` with the hips kept on the standing
+# `run` picked from the speed instead of the walk, and `on-origin` with the hips kept on the
 # origin, as a fall needs.
-#
-# The first state whose sign holds wins. The clips are the names in the models of `models/`: the
-# first one that a model has wins.
 rest = "idle"
 
 [[state]]
 name = "down"
-when = "down"
-clips = ["death", "die", "down"]
+when = { tags = ["State.Dead"] }
+clips = ["down"]
 role = "on-origin"
 
 [[state]]
 name = "hit"
-when = "hit"
-clips = ["hit", "hurt"]
+when = { loses = "Health", seconds = 0.5 }
+clips = ["hit"]
 
 [[state]]
 name = "cast"
-when = "casting"
-clips = ["cast", "attack", "claw"]
+when = { runs = "FireballAbility" }
+clips = ["cast"]
+
+[[state]]
+name = "claw"
+when = { runs = "ReachAbility" }
+clips = ["claw"]
 
 [[state]]
 name = "walk"
 when = "moving"
-clips = ["walk", "run"]
+clips = ["walk"]
 loops = true
 role = "walk"
 

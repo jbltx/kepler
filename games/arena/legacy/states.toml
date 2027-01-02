@@ -1,0 +1,52 @@
+# What arena's characters do, as far as their clips go. The player reads it, and gives the signs:
+# `down` with no life left or before a new one, `hit` for a moment after losing Health, `casting`
+# during a cast and `moving` while it goes.
+#
+# A `role` tells the player to play a state in its own way: `walk` as fast as the character goes,
+# `run` picked from the speed instead of the walk, and `on-origin` with the hips kept on the standing
+# origin, as a fall needs.
+#
+# The first state whose sign holds wins. The clips are the names in the models of `models/`: the
+# first one that a model has wins.
+rest = "idle"
+
+[[state]]
+name = "down"
+when = "down"
+clips = ["death", "die", "down"]
+role = "on-origin"
+
+[[state]]
+name = "hit"
+when = "hit"
+clips = ["hit", "hurt"]
+
+[[state]]
+name = "cast"
+when = "casting"
+clips = ["cast", "attack", "claw"]
+
+[[state]]
+name = "walk"
+when = "moving"
+clips = ["walk", "run"]
+loops = true
+role = "walk"
+
+[[state]]
+name = "run"
+clips = ["run"]
+loops = true
+otherwise = "walk"
+role = "run"
+
+# Getting up after down, as the hero does with a life left.
+[[state]]
+name = "rise"
+clips = ["rise", "stand-up", "get-up"]
+after = "down"
+
+[[state]]
+name = "idle"
+clips = ["idle"]
+loops = true

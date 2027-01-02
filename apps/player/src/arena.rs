@@ -77,7 +77,7 @@ const EMBER: u64 = 30;
 const SOUNDS: &str = include_str!("../../../games/arena/sounds.toml");
 
 /// What the characters do, as far as their clips go.
-const STATES: &str = include_str!("../../../games/arena/states.toml");
+const STATES: &str = include_str!("../../../games/arena/legacy/states.toml");
 
 /// The states, from the `states.toml`.
 #[must_use]
