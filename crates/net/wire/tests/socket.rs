@@ -609,38 +609,61 @@ fn empty_messages_fill_the_queue_too() {
 }
 
 /// Readers that wait for room in a full queue end when the game leaves, on each kind of stream.
-/// Each step waits for its event, so the readers wait at the same place on every run.
+/// Each step waits for its event, and the game takes nothing, so that no room comes back: the
+/// readers wait at the same place on every run. Once a reader waits, it holds all the room that
+/// is free, so the whole queue counts as taken. Each kind waits on a connection of its own, as
+/// only the first reader to wait shows in the count.
 #[test]
 fn readers_that_wait_for_room_end_with_the_connection() {
     const MOST: usize = 1 << 20;
     const PIECE: usize = 16 * 1024;
-    const EACH: usize = 60_000;
+    const FRAME: usize = 4;
     let (mut listener, url) = listen();
+
+    // A message's reader takes room for the largest message before it reads. The ordered reader
+    // keeps room for its next read and waits for bytes, so only a message's reader can wait.
     let (mut client, mut server) = pair(&mut listener, &url);
-    // The ordered reader then keeps room for its next read, and waits for bytes.
     client.send(Channel::Ordered, vec![1]).unwrap();
     until("the first ordered message", || {
         server.wait(LOOK);
         server.receive().is_some()
     });
-    until("the reader waiting", || server.queued() == PIECE);
-    // More than the queue holds. A message's reader takes room for the largest message before it
-    // reads, and the room goes to the readers in turn: the one that waits for it holds what is
-    // free, so the whole queue counts as taken.
+    until("the ordered reader waiting", || server.queued() == PIECE);
     for _ in 0..20 {
-        client.send(Channel::Message, vec![2; EACH]).unwrap();
+        client.send(Channel::Message, vec![2; 60_000]).unwrap();
     }
     until("a message's reader waiting", || server.queued() == MOST);
-    // The ordered reader reads this, and then waits for room behind the message's reader.
-    client.send(Channel::Ordered, vec![3]).unwrap();
-    until("the second ordered message", || {
-        server.wait(LOOK);
-        server.receive().is_some_and(|r| r.bytes == [3])
+
+    // The ordered reader keeps what it read and room for its next read. Here it read all but
+    // room for one byte, and waits for bytes: the count is exact.
+    let (mut ordered_client, ordered_server) = pair(&mut listener, &url);
+    const LARGEST: usize = 1 << 16;
+    let mut left = MOST - PIECE - 1;
+    while left > 0 {
+        let frame = left.min(LARGEST + FRAME);
+        ordered_client
+            .send(Channel::Ordered, vec![4; frame - FRAME])
+            .unwrap();
+        left -= frame;
+    }
+    until("the ordered messages", || {
+        ordered_server.queued() == MOST - 1
     });
+    // It reads this one, and then waits for room: no other reader could.
+    ordered_client.send(Channel::Ordered, vec![5]).unwrap();
+    until("the ordered reader waiting", || {
+        ordered_server.queued() == MOST
+    });
+
     drop(server);
+    drop(ordered_server);
     until("the close", || {
         client.wait(LOOK);
         client.is_closed()
+    });
+    until("the ordered connection's close", || {
+        ordered_client.wait(LOOK);
+        ordered_client.is_closed()
     });
 }
 
