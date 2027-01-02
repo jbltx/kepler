@@ -65,6 +65,7 @@ use kepler_ecs::{Column, Component, Entity, World};
 use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
 use std::cell::Ref;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -1428,11 +1429,10 @@ pub fn reconnect(world: &mut World, owner: Entity, epoch: u64) -> Result<(), Rec
     let p = predictors.get_mut(owner);
     let p = p.filter(|_| runtime.controllers.contains(owner));
     let p = p.ok_or(Reconnect::NotConnected)?;
-    if epoch == p.epoch {
-        return Err(Reconnect::EpochUnchanged);
-    }
-    if epoch < p.epoch {
-        return Err(Reconnect::EpochRetired);
+    match epoch.cmp(&p.epoch) {
+        Ordering::Equal => return Err(Reconnect::EpochUnchanged),
+        Ordering::Less => return Err(Reconnect::EpochRetired),
+        Ordering::Greater => {}
     }
     // The baseline may hold a cancelled node: it stays ended.
     runtime.discard(owner, p);

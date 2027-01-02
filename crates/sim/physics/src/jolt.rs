@@ -134,8 +134,8 @@ fn is_finite(value: &impl Serialize) -> bool {
 
 /// What [`Physics::write_body`] puts in a body.
 enum Write {
-    /// A pose, with how to wake.
-    Pose(Transform, JPH_Activation),
+    /// A pose, which doesn't wake.
+    Pose(Transform),
     /// A linear velocity, which wakes.
     Linear(Vec3),
     /// An angular velocity, which wakes.
@@ -677,7 +677,7 @@ impl Physics {
     /// If the entity has no body, a number is NaN or infinite, the rotation isn't of length one, or
     /// the position is beyond [`limits::LARGEST`]. Then nothing changes.
     pub fn set_transform(&mut self, entity: Entity, at: Transform) -> Result<(), SetError> {
-        let &(id, ref body) = self.structure.bodies.get(&entity).ok_or(SetError::NoBody)?;
+        let &(id, _) = self.structure.bodies.get(&entity).ok_or(SetError::NoBody)?;
         if !is_finite(&at) {
             return Err(SetError::NonFinite);
         }
@@ -687,17 +687,12 @@ impl Physics {
         if !limits::within(at.position, LARGEST) {
             return Err(SetError::Invalid("a body is too far away"));
         }
-        let wake = if body.motion == Motion::Dynamic {
-            JPH_Activation_Activate
-        } else {
-            JPH_Activation_DontActivate
-        };
         self.touched = true;
         let was = self.bounds(id);
-        self.write_body(id, Write::Pose(at, wake));
+        self.write_body(id, Write::Pose(at));
         self.wake_near(&was);
-        // Jolt finds no contact between a static body and a sleeping one, so what it now overlaps
-        // would stay inside it.
+        // This wakes the body itself too, if it is dynamic. Jolt finds no contact between a static
+        // body and a sleeping one, so what it now overlaps would stay inside it.
         self.wake_near(&self.bounds(id));
         Ok(())
     }
@@ -746,19 +741,19 @@ impl Physics {
         Ok(())
     }
 
-    /// Puts a pose, with how to wake, or a velocity, which wakes, in the live body `id`.
+    /// Puts a pose, which doesn't wake, or a velocity, which wakes, in the live body `id`.
     fn write_body(&self, id: u32, write: Write) {
         // SAFETY: the callers pass the id of a live body, and the pointers are to locals.
         unsafe {
             match write {
-                Write::Pose(at, wake) => {
+                Write::Pose(at) => {
                     let (position, rotation) = (vec(at.position), quat(at.rotation));
                     JPH_BodyInterface_SetPositionAndRotation(
                         self.bodies,
                         id,
                         &position,
                         &rotation,
-                        wake,
+                        JPH_Activation_DontActivate,
                     );
                 }
                 Write::Linear(linear) => {
