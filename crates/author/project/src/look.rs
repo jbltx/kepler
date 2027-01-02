@@ -63,10 +63,25 @@ pub struct Camera {
     pub position: [f32; 3],
     /// Yaw, pitch and roll at the start, in degrees.
     pub rotation: [f32; 3],
+    /// How much of the turn of what it follows the offset and facing take.
+    pub turns: Turns,
     /// At the start. 1 is the view as written, 2 shows things twice as big.
     pub zoom: f32,
     /// At most one for each [`Axis`].
     pub controls: Vec<Control>,
+}
+
+/// How much of the turn of what a camera follows the camera takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Turns {
+    /// The whole rotation: a camera behind a body that rolls tumbles with it.
+    #[default]
+    All,
+    /// Only the turn about the up axis: the camera stays level.
+    Heading,
+    /// None: the offset stays along the axes of the world.
+    None,
 }
 
 /// One value of a camera, which an input action drives.
@@ -167,6 +182,8 @@ struct CameraEntry {
     position: [f32; 3],
     #[serde(default)]
     rotation: [f32; 3],
+    #[serde(default)]
+    turns: Turns,
     #[serde(default = "one")]
     zoom: f32,
     #[serde(default)]
@@ -425,6 +442,12 @@ fn check_cameras(
                 format!("no placement instance or controller is named {follow}"),
             );
         }
+        if entry.follow.is_none() && entry.turns != Turns::All {
+            add(
+                format!("{field}.turns"),
+                "only a camera that follows something turns with it".into(),
+            );
+        }
         let vectors = [("position", entry.position), ("rotation", entry.rotation)];
         for (key, vector) in vectors {
             if vector.iter().any(|v| !v.is_finite()) {
@@ -487,6 +510,7 @@ fn check_cameras(
             follow: entry.follow.clone(),
             position: entry.position,
             rotation: entry.rotation,
+            turns: entry.turns,
             zoom: entry.zoom,
             controls: entry
                 .control

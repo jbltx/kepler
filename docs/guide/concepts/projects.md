@@ -169,6 +169,7 @@ name = "along"
 follow = "mover-1"                # leave out for a camera that stays where it is put
 position = [0, 2, -6]             # from what it follows, turned as that is; else from the origin
 rotation = [0, -10, 0]            # yaw, pitch and roll in degrees
+turns = "heading"                 # all if left out; heading stays level; none keeps world axes
 zoom = 1                          # 1 if left out; 2 shows things twice as big
 
 [[camera.control]]
@@ -185,7 +186,7 @@ min = 0.5                         # the value stays between min and max; each ca
 max = 2
 ```
 
-Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
+Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`. `turns` says how much of the turn of what it follows the camera's offset and facing take: `all` of it, only the `heading`, its turn about the up axis, so that the camera stays level behind a body that rolls, or `none`. Only a camera with `follow` can have `heading` or `none`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
 
 ## Problems
 

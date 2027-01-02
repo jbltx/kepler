@@ -1,10 +1,12 @@
-# A camera that follows the driven ball from above and behind. `Look` turns it around the ball.
+# A camera that follows the driven ball from above and behind. `Look` turns it around the ball. It
+# turns only with the heading of the ball, so it stays level while the ball rolls.
 
 [[camera]]
 name = "follow"
 follow = "driven"
 position = [0, 6, -10]
 rotation = [0, -25, 0]
+turns = "heading"
 
 [[camera.control]]
 axis = "yaw"

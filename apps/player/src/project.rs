@@ -1059,6 +1059,7 @@ mod tests {
             follow: Some("thing-2".into()),
             position: [0.0, 6.0, -10.0],
             rotation: [0.0; 3],
+            turns: kepler_project::Turns::All,
             zoom: 1.0,
             controls: vec![],
         });
@@ -1086,6 +1087,7 @@ mod tests {
             follow: Some("thing-2".into()),
             position: [0.0, 6.0, -10.0],
             rotation: [0.0; 3],
+            turns: kepler_project::Turns::All,
             zoom: 1.0,
             controls: vec![],
         });

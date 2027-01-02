@@ -118,6 +118,8 @@ fn the_project_loads_with_its_block_and_its_look() {
     assert_eq!(project.figures.len(), 2);
     assert_eq!(project.cameras.len(), 1);
     assert_eq!(project.cameras[0].follow.as_deref(), Some("driven"));
+    // It stays level while the ball rolls.
+    assert_eq!(project.cameras[0].turns, kepler_project::Turns::Heading);
 }
 
 #[test]

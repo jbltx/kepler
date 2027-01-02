@@ -2,7 +2,7 @@
 
 use kepler_project::{
     Axis, Body, Control, Drawn, Figure, MAX_BODIES, Motion, Problem, Project, Role, Shape, Step,
-    SystemRef, figure_of, load,
+    SystemRef, Turns, figure_of, load,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,6 +147,7 @@ fn the_example_names_a_figure_and_a_camera() {
     assert_eq!(camera.position, [0.0, 2.0, -6.0]);
     assert_eq!(camera.rotation, [0.0, -10.0, 0.0]);
     assert!((camera.zoom - 1.0).abs() < f32::EPSILON);
+    assert_eq!(camera.turns, Turns::All, "by default");
     assert_eq!(
         camera.controls[1],
         Control {
@@ -331,6 +332,25 @@ fn a_camera_names_a_real_target_and_actions() {
         [
             "cameras.toml: camera[0].control[0].axis: line 10: unknown variant `spin`, expected one of \
           `x`, `y`, `z`, `yaw`, `pitch`, `roll`, `zoom`"
+        ]
+    );
+    assert_eq!(
+        camera(
+            "camera-turns",
+            "follow = \"mover-1\"",
+            "turns = \"heading\""
+        ),
+        ["cameras.toml: camera[0].turns: only a camera that follows something turns with it"]
+    );
+    assert_eq!(
+        camera(
+            "camera-turns-how",
+            "follow = \"mover-1\"",
+            "follow = \"mover-1\"\nturns = \"sideways\""
+        ),
+        [
+            "cameras.toml: camera[0].turns: line 6: unknown variant `sideways`, expected one of \
+          `all`, `heading`, `none`"
         ]
     );
     assert_eq!(

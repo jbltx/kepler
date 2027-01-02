@@ -10,7 +10,7 @@ mod file;
 mod look;
 mod paths;
 
-pub use look::{Axis, Camera, Control, Drawn, Figure, figure_of};
+pub use look::{Axis, Camera, Control, Drawn, Figure, Turns, figure_of};
 
 use file::{BodyEntry, File, MotionName, ShapeName, Taker};
 use kepler_content::{Disk, Files, Game, Kind};

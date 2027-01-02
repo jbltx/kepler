@@ -3,7 +3,7 @@
 //! that the rig gives that action.
 
 use kepler_math::{Quat, Vec3};
-use kepler_project::{Axis, Camera};
+use kepler_project::{Axis, Camera, Turns};
 use kepler_render::View;
 use std::time::Duration;
 
@@ -106,12 +106,17 @@ impl Rig {
     }
 
     /// What the camera sees, with `focus` where what it follows is now and `turned` how that is
-    /// turned. With `follow`, the position is from what it follows and turns as that does, and a
-    /// turn of yaw from the start orbits the rig around it. Without `follow`, the camera stays
-    /// where it is put, `focus` and `turned` count for nothing, and yaw only turns where it looks.
-    /// The picture has no roll yet.
+    /// turned. With `follow`, the position is from what it follows and turns as that does, as
+    /// much as the camera's `turns` says, and a turn of yaw from the start orbits the rig around
+    /// it. Without `follow`, the camera stays where it is put, `focus` and `turned` count for
+    /// nothing, and yaw only turns where it looks. The picture has no roll yet.
     pub fn view(&self, focus: Vec3, turned: Quat) -> View {
         let [x, y, z, yaw, pitch, _roll, zoom] = self.shown;
+        let turned = match self.camera.turns {
+            Turns::All => turned,
+            Turns::Heading => heading(turned),
+            Turns::None => Quat::IDENTITY,
+        };
         let offset = Vec3::new(x, y, z);
         let look = Quat::from_axis_angle(Vec3::Y, yaw.to_radians())
             * Quat::from_axis_angle(Vec3::X, -pitch.to_radians());
@@ -146,6 +151,18 @@ fn follow(shown: f32, from: f32, speed: f32, seconds: f32, smoothing: f32) -> f3
     from + speed * seconds - lag + (shown - from + lag) * kept
 }
 
+/// The turn of `turned` about the up axis: its twist about +y. A roll or a pitch alone has none.
+/// Upside down, half a turn about a level axis, there is no twist to find, and it gives none.
+fn heading(turned: Quat) -> Quat {
+    Quat {
+        x: 0.0,
+        y: turned.y,
+        z: 0.0,
+        w: turned.w,
+    }
+    .normalized()
+}
+
 fn start(camera: &Camera) -> [f32; 7] {
     let [x, y, z] = camera.position;
     let [yaw, pitch, roll] = camera.rotation;
@@ -163,6 +180,7 @@ mod tests {
             follow: Some("driven".into()),
             position: [0.0, 6.0, -10.0],
             rotation: [0.0, -25.0, 0.0],
+            turns: Turns::All,
             zoom: 1.0,
             controls: vec![Control {
                 axis: Axis::Yaw,
@@ -268,6 +286,39 @@ mod tests {
         );
         // And still looking toward it.
         assert!(view.target.x > view.eye.x && view.target.y < view.eye.y);
+    }
+
+    /// With `heading`, a camera behind a body that rolls stays level and behind it, and one behind
+    /// a body that turns about the up axis turns with it. With `none` it turns with neither.
+    #[test]
+    fn a_camera_can_turn_only_with_the_heading_or_not_at_all() {
+        let focus = Vec3::new(3.0, 0.5, 4.0);
+        let behind = focus + Vec3::new(0.0, 6.0, -10.0);
+        let mut camera = camera(0.0, None, None);
+        camera.turns = Turns::Heading;
+        let rig = Rig::new(camera.clone());
+        let quarter = core::f32::consts::FRAC_PI_2;
+        let level = |v: &View, eye: Vec3| (v.eye - eye).length() < 1e-4 && v.target.y < v.eye.y;
+        // Rolling forward along +z, about +x, at many angles, and about a slanted level axis.
+        for roll in 1..12 {
+            let rolled = Quat::from_axis_angle(Vec3::X, roll as f32 * 0.5);
+            let view = rig.view(focus, rolled);
+            assert!(level(&view, behind), "rolled {roll}: {view:?}");
+            let slanted = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 1.0), roll as f32 * 0.5);
+            assert!(level(&rig.view(focus, slanted), behind), "slanted {roll}");
+        }
+        // A quarter turn about the up axis, then rolled: behind it, its back down -x.
+        let turned = Quat::from_axis_angle(Vec3::Y, quarter);
+        let rolled = turned * Quat::from_axis_angle(Vec3::X, 1.0);
+        let view = rig.view(focus, rolled);
+        assert!(level(&view, focus + Vec3::new(-10.0, 6.0, 0.0)), "{view:?}");
+        // The whole rotation tumbles with the roll.
+        camera.turns = Turns::All;
+        let tumbling = Rig::new(camera.clone()).view(focus, Quat::from_axis_angle(Vec3::X, 1.0));
+        assert!(!level(&tumbling, behind), "{tumbling:?}");
+        camera.turns = Turns::None;
+        let still = Rig::new(camera).view(focus, rolled);
+        assert!(level(&still, behind), "{still:?}");
     }
 
     #[test]
