@@ -1,4 +1,4 @@
-//! The soak gate: 30 minutes of arena between a server and two clients over `kepler-netsim`, run as
+//! The soak gate: 30 minutes of rounds of the test game between a server and two clients over `kepler-netsim`, run as
 //! fast as the machine allows. The live heap may not grow after a warm-up, and the allocations and
 //! packets per tick may not rise. Each is counted, not timed. See `crates/net/client/tests/soak.rs`,
 //! and its limits in `gates/baselines/soak.json`.

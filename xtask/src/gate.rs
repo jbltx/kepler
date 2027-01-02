@@ -120,7 +120,7 @@ fn run(wanted: impl Fn(Part, &str) -> bool, only: Option<Part>) -> Result {
         (Part::Fuzz, "fuzz", &fuzz::check),
         // Not more than 5 % more instructions than `main`'s, in each benchmark.
         (Part::Benches, "benchmarks", &benches::check),
-        // In the same build for speed: no leak and no rise per tick over 30 minutes of arena.
+        // In the same build for speed: no leak and no rise per tick over 30 minutes of the test game.
         (Part::Benches, "soak", &soak::check),
         // Not more than 1.5 times `main`'s time in a case of the render samples, nor 1.1 times
         // on average.

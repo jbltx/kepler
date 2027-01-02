@@ -55,7 +55,7 @@ const USAGE: &str = "usage: cargo xtask <command>
       --like-ci        without a graphics card or a sound card, as CI measures it. Run it before
                        a push
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
-  soak                 30 minutes of arena over a simulated network, in a build for speed: no
+  soak                 30 minutes of the test game over a simulated network, in a build for speed: no
                        leak, and no more allocations or packets per tick at the end
   frames               times each case of the render samples against `main`, built here too, and
                        fails at 1.5 times as long, or 1.1 on average. Without a graphics card,
