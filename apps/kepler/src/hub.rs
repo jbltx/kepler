@@ -58,8 +58,8 @@ const USAGE: &str = "usage: kepler hub <command>
                                  To settle those, send an `edit` with the new base that names each
                                  of their paths. It replaces what you had changed at them
   discard                        throws the workspace away
-  playtest <scene>               plays a script on the game that is in `entities/`, in the workspace if
-                                 you are in one. Reads the script from the standard input:
+  playtest <scene>               plays a script on the game of the project, in the workspace if you
+                                 are in one. Reads the script from the standard input:
                                  {\"steps\":[{\"set\":{\"Key.S\":1}},{\"advance\":1.6},{\"observe\":\"x\"},
                                   {\"expect\":\"player-1\",\"attributes\":{\"Health\":95},
                                    \"tags\":[\"State.Debuff.Burning\"],\"without\":[\"State.Dead\"]}]}
@@ -245,7 +245,7 @@ impl Options {
     fn run(self) -> Result<u8> {
         if self.command == "player" {
             self.no_values()?;
-            player::run()?;
+            player::run(&find_project(self.project.clone())?)?;
             return Ok(DONE);
         }
         let format = self.format.unwrap_or(if io::stdout().is_terminal() {
@@ -497,8 +497,8 @@ fn read_input<T: DeserializeOwned>() -> Result<T> {
 
 fn serve(project: &Path, others: Option<&Others>, limits: Limits, format: Format) -> Result<u8> {
     let failed = |why| Failure(FAILED, why);
-    let playtests = player::playtests().map_err(failed)?;
-    let mut found = Server::start(project, limits, Some(playtests)).map_err(failed)?;
+    let playtests = player::playtests(project).map_err(failed)?;
+    let mut found = Server::start(project, limits, playtests).map_err(failed)?;
     let outside = match (&mut found, others) {
         (_, None) => None,
         (Found::Here(server), Some(others)) => Some(server.let_others_in(others).map_err(failed)?),

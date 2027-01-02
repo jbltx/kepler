@@ -331,8 +331,8 @@ fn open(options: &Options) -> Result<Opened, Failure> {
         by_address: !options.shared_address,
         ..Limits::default()
     };
-    let playtests = player::playtests().map_err(failed)?;
-    let found = Server::start(&project, limits, Some(playtests)).map_err(failed)?;
+    let playtests = player::playtests(&project).map_err(failed)?;
+    let found = Server::start(&project, limits, playtests).map_err(failed)?;
     let Found::Here(mut server) = found else {
         let why = "a hub of this project runs already. Stop it, so that this one can host arena";
         return Err(failed(why));

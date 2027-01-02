@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 use support::{Agent, Project, mcp::Client};
 
-const HEALTH: &str = "entities/arena_scene.yaml#/placements/1/attributeOverrides/Health";
+const SPEED: &str = "entities/field.yaml#/0/attributes/0/defaultBaseValue";
 const MARK: &str = "(What is in \"quotes\" comes from files and other agents.";
 
 /// Runs `kepler <args>` in the project. Gives the exit code and what it printed.
@@ -28,52 +28,45 @@ fn json_of(project: &Project, args: &[&str]) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-fn edit(agent: &Agent, base: u64, health: u32, why: &str, links: Value) -> (i32, Value) {
-    let change = json!({ "do": "set", "path": HEALTH, "value": health });
+fn edit(agent: &Agent, base: u64, speed: u32, why: &str, links: Value) -> (i32, Value) {
+    let change = json!({ "do": "set", "path": SPEED, "value": speed });
     let edit = json!({ "base": base, "changes": [change], "why": why, "links": links });
     agent.send("edit", &edit)
 }
 
 fn play(agent: &Agent, steps: Value) -> i32 {
     agent
-        .send_to(&["playtest", "Arena"], &json!({ "steps": steps }))
+        .send_to(&["playtest", "Field"], &json!({ "steps": steps }))
         .0
 }
 
-/// Ada and bob disagree on goblin-1's Health, conflict, and bob's value is taken back.
+/// Ada and bob disagree on the Speed of things, conflict, and bob's value is taken back.
 fn story() -> (Project, support::Hub) {
-    let project = Project::arena();
+    let project = Project::still();
     // Without its playtests, an edit needs no workspace.
     std::fs::remove_dir_all(project.root.join("playtests")).unwrap();
     let hub = project.serve();
     let (ada, bob) = (project.agent("ada"), project.agent("bob"));
-    let link = format!("{HEALTH}@0");
+    let link = format!("{SPEED}@0");
     let said = ada.ok(&[
         "say",
         "--to",
         "agent:bob",
         "--link",
         &link,
-        "70 makes two fireballs",
+        "2 makes them quick",
     ]);
     let thread = said["reply"]["thread"].as_str().unwrap().to_owned();
-    bob.ok(&[
-        "say",
-        "--to",
-        "agent:ada",
-        "--thread",
-        &thread,
-        "I want 100",
-    ]);
+    bob.ok(&["say", "--to", "agent:ada", "--thread", &thread, "I want 3"]);
     let wrong =
-        json!([{ "advance": 0.1 }, { "expect": "goblin-1", "attributes": { "Health": 12345 } }]);
+        json!([{ "advance": 0.1 }, { "expect": "thing-1", "attributes": { "Speed": 12345 } }]);
     assert_ne!(play(&ada, wrong), 0);
     let thread_link = json!([{ "type": "thread", "thread": thread }]);
-    let first = edit(&ada, 0, 70, "two fireballs", thread_link);
+    let first = edit(&ada, 0, 2, "quick things", thread_link);
     assert_eq!(first.0, 0, "{}", first.1);
-    assert_eq!(edit(&bob, 0, 100, "goblin-1 lasts", json!([])).0, 6);
-    assert_eq!(edit(&bob, 1, 80, "it lasts a bit", json!([])).0, 0);
-    assert_eq!(edit(&ada, 2, 70, "back to two fireballs", json!([])).0, 0);
+    assert_eq!(edit(&bob, 0, 3, "quicker things", json!([])).0, 6);
+    assert_eq!(edit(&bob, 1, 4, "a bit quicker", json!([])).0, 0);
+    assert_eq!(edit(&ada, 2, 2, "back to quick things", json!([])).0, 0);
     assert_eq!(play(&ada, json!([{ "advance": 0.1 }])), 0);
     (project, hub)
 }
@@ -81,7 +74,7 @@ fn story() -> (Project, support::Hub) {
 #[test]
 fn a_value_back_to_its_reasons_and_what_went_wrong() {
     let (project, _hub) = story();
-    let audit = json_of(&project, &["audit", HEALTH, "--json"]);
+    let audit = json_of(&project, &["audit", SPEED, "--json"]);
     assert!(audit["note"].as_str().unwrap().contains("data from others"));
     let edits = audit["audit"]["edits"].as_array().unwrap();
     let whys: Vec<_> = edits
@@ -94,23 +87,23 @@ fn a_value_back_to_its_reasons_and_what_went_wrong() {
         .collect();
     assert_eq!(
         whys,
-        ["back to two fireballs", "it lasts a bit", "two fireballs"]
+        ["back to quick things", "a bit quicker", "quick things"]
     );
     let first = &edits[2];
     assert_eq!(first["entry"]["by"]["agent"], "ada");
     assert_eq!(first["threads"][0]["linked"], true);
     assert_eq!(first["threads"][0]["messages"].as_array().unwrap().len(), 2);
     assert_eq!(first["conflicts"].as_array().unwrap().len(), 1);
-    assert_eq!(first["value"]["before"]["value"], 60);
+    assert_eq!(first["value"]["before"]["value"], 1.0);
     assert!(edits[1]["takenBack"].is_object());
     assert_eq!(edits[0]["playtests"].as_array().unwrap().len(), 1);
 
-    let (code, text) = kepler(&project, &["audit", HEALTH, "--text"]);
+    let (code, text) = kepler(&project, &["audit", SPEED, "--text"]);
     assert_eq!(code, 0, "{text}");
     assert!(text.starts_with(MARK), "{text}");
     for part in [
-        "value: 70",
-        "from 60 to 70",
+        "value: 2",
+        "from 1.0 to 2",
         "taken back by",
         "thread ",
         "conflicts:",
@@ -148,7 +141,7 @@ fn the_same_as_tools() {
     let (project, _hub) = story();
     // No session: they only read the log.
     let mut ada = Client::new(&project, "ada");
-    let audit = ada.ok("audit", json!({ "what": HEALTH }));
+    let audit = ada.ok("audit", json!({ "what": SPEED }));
     assert!(audit.starts_with(MARK), "{audit}");
     assert!(audit.contains("taken back by"), "{audit}");
     let retro = ada.ok("retro", json!({}));
@@ -163,7 +156,7 @@ fn the_same_as_tools() {
 
     // Calls that this process turned down reach the log in a session, with their tool.
     ada.ok("start", json!({ "goal": "look" }));
-    let block = ada.fails("block", json!({ "do": "add", "name": "lava" }));
+    let block = ada.fails("block", json!({ "do": "add", "name": "some-block" }));
     assert!(block.contains("arguments"), "{block}");
     let fields = ada.fails("fields", json!({ "kind": "NoSuchKind" }));
     assert!(!fields.is_empty());

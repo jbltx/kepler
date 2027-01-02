@@ -38,7 +38,8 @@ lexopt = { workspace = true }
 signal-hook = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# Reads the package name of a block's script crate, for `kepler build`.
+# Reads `project.toml` for the hub player, and the package name of a block's script crate for
+# `kepler build`.
 toml = { workspace = true }
 # Hashes the files that `kepler build` made, so that a rebuild removes only those.
 sha2 = { workspace = true }

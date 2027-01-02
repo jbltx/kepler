@@ -187,32 +187,28 @@ fn two_agents_in_workspaces_conflict_and_both_merge() {
 /// Short, with the verdict first and only what changed after the first look.
 #[test]
 fn an_agent_plays_the_game_and_reads_what_happened() {
-    let project = Project::arena();
+    let project = Project::still();
     let _hub = project.serve();
     let mut ada = Client::started(&project, "ada");
-    let script = |health| {
-        json!({ "scene": "Arena", "steps": [
+    let script = |speed| {
+        json!({ "scene": "Field", "steps": [
             { "observe": "start" },
-            { "set": { "Mouse.LeftButton": 1 } },
+            { "set": { "Push": 1 } },
             { "advance": 0.7 },
-            { "observe": "hit" },
-            { "expect": "goblin-1", "attributes": { "Health": health } },
-            { "expect": "goblin-1", "attributes": { "Health": 0 } },
+            { "observe": "pushed" },
+            { "expect": "thing-1", "attributes": { "Speed": speed } },
+            { "expect": "thing-1", "attributes": { "Speed": 0 } },
         ] })
     };
     let failed = ada.fails("playtest", script(60));
-    let first = r#"failed in steps[4] at tick 42: "Health of goblin-1 is 35, expected 60". 1 more failed: steps[5]"#;
+    let first = r#"failed in steps[4] at tick 42: "Speed of thing-1 is 1, expected 60". 1 more failed: steps[5]"#;
     assert!(failed.contains(first), "{failed}");
-    let (start, hit) = failed.split_once(r#""hit" at tick 42:"#).unwrap();
-    assert!(start.contains(r#""goblin-2""#), "{failed}");
-    assert!(
-        hit.contains(r#""goblin-1" {"attributes":{"Health":35.0}}"#),
-        "{failed}"
-    );
-    assert!(!hit.contains("goblin-2"), "{failed}");
+    let (start, pushed) = failed.split_once(r#""pushed" at tick 42:"#).unwrap();
+    assert!(start.contains(r#""thing-2""#), "{failed}");
+    assert!(pushed.starts_with(" nothing changed"), "{failed}");
 
     ada.ok("workspace", json!({ "do": "fork" }));
-    let mut right = script(35);
+    let mut right = script(1);
     right["steps"].as_array_mut().unwrap().pop();
     let passed = ada.ok("playtest", right.clone());
     assert!(passed.contains("in your workspace: passed"), "{passed}");
@@ -221,17 +217,17 @@ fn an_agent_plays_the_game_and_reads_what_happened() {
     assert!(again.contains("nothing ran again"), "{again}");
     // Others can read it in their brief.
     let mut bob = Client::started(&project, "bob");
-    let refused = bob.fails("playtest", json!({ "scene": "Lava", "steps": [] }));
+    let refused = bob.fails("playtest", json!({ "scene": "Meadow", "steps": [] }));
     assert!(refused.contains("the documents make no game"), "{refused}");
-    assert!(refused.contains("there is no scene `Lava`"), "{refused}");
+    assert!(refused.contains("there is no scene `Meadow`"), "{refused}");
 
-    let typo = json!({ "scene": "Arena", "steps": [{ "advance": 1 }, { "advanse": 1 }] });
+    let typo = json!({ "scene": "Field", "steps": [{ "advance": 1 }, { "advanse": 1 }] });
     let typo = ada.fails("playtest", typo);
     assert!(
         typo.contains("steps[1] isn't right. Run in order"),
         "{typo}"
     );
-    let twice = json!({ "scene": "Arena", "steps": [{ "observe": "a" }, { "observe": "a" }] });
+    let twice = json!({ "scene": "Field", "steps": [{ "observe": "a" }, { "observe": "a" }] });
     let twice = ada.fails("playtest", twice);
     assert!(twice.contains("already used"), "{twice}");
 }

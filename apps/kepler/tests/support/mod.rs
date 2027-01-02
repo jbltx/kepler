@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 pub static ARENA: LazyLock<PathBuf> =
     LazyLock::new(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/arena")));
 
+/// The playtest of [`Project::still`].
+pub const STILL_PLAYTEST: &str = "playtests/push.json";
+
 /// What a developer may have set, and a test must not hear of.
 const VARIABLES: [&str; 5] = [
     "KEPLER_AGENT",
@@ -52,6 +55,31 @@ impl Project {
         for (file, value) in files {
             project.write(file, value);
         }
+        project
+    }
+
+    /// A copy of the neutral project `tests/projects/still`, with a tag that its things own and a
+    /// playtest. Its hub plays it.
+    pub fn still() -> Self {
+        let project = Self::new(&[]);
+        let from = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/projects/still"));
+        for file in ["project.toml", "entities/field.yaml", "input/actions.yaml"] {
+            let to = project.root.join(file);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(from.join(file), to).unwrap();
+        }
+        let field = project.text("entities/field.yaml");
+        let owned = "name: Thing\nownedTags:\n  - State.Still\n";
+        let field = field.replacen("name: Thing\n", owned, 1);
+        fs::write(project.root.join("entities/field.yaml"), field).unwrap();
+        let tags = "kind: TagRegistry\ntags:\n  - tag: State.Still\n  - tag: State.Gone\n";
+        fs::write(project.root.join("entities/tags.yaml"), tags).unwrap();
+        let push = json!({ "steps": [
+            { "set": { "Push": 1 } },
+            { "advance": 0.5 },
+            { "expect": "thing-1", "attributes": { "Speed": 1 }, "tags": ["State.Still"] },
+        ] });
+        project.write(STILL_PLAYTEST, &push);
         project
     }
 

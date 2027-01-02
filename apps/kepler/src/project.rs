@@ -99,6 +99,10 @@ impl Run {
     pub fn failures(&self) -> &[String] {
         &self.1
     }
+
+    pub fn runtime(&self) -> &Runtime {
+        &self.0
+    }
 }
 
 impl Game for Run {
@@ -219,6 +223,16 @@ impl Start for Folder {
 impl Folder {
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// The same project and code with other documents, such as those that a hub has now.
+    pub fn with_game(&self, game: kepler_content::Game) -> Self {
+        let project = Project {
+            game,
+            ..self.project.clone()
+        };
+        let code = self.code.clone();
+        Self { project, code }
     }
 
     /// The names of the project's input actions, so that a step that sets another fails itself.
