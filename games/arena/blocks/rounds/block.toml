@@ -25,4 +25,4 @@ writes = { components = ["rounds_lives", "rounds_start", "rounds_down", "rounds_
 name = "Match"
 crate = "rounds"
 reads = { components = ["rounds_team", "rounds_spawn", "rounds_match", "rounds_pause"] }
-writes = { components = ["rounds_lives", "rounds_start", "rounds_down", "rounds_result", "rounds_match_result"], resources = ["rounds_clock", "rounds_outcome", "rounds_score", "rounds_counted", "rounds_next"] }
+writes = { components = ["rounds_lives", "rounds_start", "rounds_down", "rounds_result", "rounds_match_result", "rounds_shown"], resources = ["rounds_clock", "rounds_outcome", "rounds_score", "rounds_counted", "rounds_next"] }

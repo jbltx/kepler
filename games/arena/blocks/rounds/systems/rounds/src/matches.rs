@@ -24,8 +24,11 @@ const PAUSE: &str = "rounds_pause";
 /// `[team, wins, team, wins, …]`: the rounds that each team won in this match, in the order of the
 /// teams' numbers.
 const SCORE: &str = "rounds_score";
-/// `[round]`: the last round of [`CLOCK`] whose end the system took in. Empty before the first.
+/// `[round, played]`: the last round of [`CLOCK`] whose end the system took in, and how many rounds
+/// of this match ended. Empty before the first.
 const COUNTED: &str = "rounds_counted";
+/// `[team, won, lost]`: the team and the counts that the unit's `RoundsWon` and `RoundsLost` show.
+const SHOWN: &str = "rounds_shown";
 /// `[tick]`: the tick of [`CLOCK`] at which the next round starts by itself, while a round is over.
 const NEXT: &str = "rounds_next";
 /// `[handle]`: the unit's instance of [`MATCH_WON`] or [`MATCH_LOST`], or 0, once the match is over.
@@ -60,6 +63,7 @@ impl System for Match {
         component(DOWN),
         component(RESULT),
         component(MATCH_RESULT),
+        component(SHOWN),
         resource(CLOCK),
         resource(OUTCOME),
         resource(SCORE),
@@ -74,8 +78,10 @@ impl System for Match {
         let now = clock.get(1).copied().unwrap_or(0.0);
         let units = tick.entities(TEAM);
         if !tick.resource(OUTCOME).is_empty() {
-            if tick.resource(COUNTED).first() != Some(&round) {
-                tick.set_resource(COUNTED, &[round]);
+            let counted = tick.resource(COUNTED);
+            if counted.first() != Some(&round) {
+                let played = counted.get(1).copied().unwrap_or(0.0) + 1.0;
+                tick.set_resource(COUNTED, &[round, played]);
                 if let Some(wins) = wins {
                     count(tick, &units, wins);
                 }
@@ -85,6 +91,9 @@ impl System for Match {
             }
             let next = tick.resource(NEXT).first().copied();
             if next.is_none_or(|next| now < next) {
+                if wins.is_some() {
+                    show(tick, &units);
+                }
                 return;
             }
             restart(tick, &units, round + 1.0);
@@ -93,9 +102,48 @@ impl System for Match {
         if !tick.resource(NEXT).is_empty() {
             tick.set_resource(NEXT, &[]);
         }
-        if wins.is_some_and(|wins| is_won(tick, wins)) {
-            new_match(tick, &units);
+        if let Some(wins) = wins {
+            if is_won(tick, wins) {
+                new_match(tick);
+            }
+            show(tick, &units);
         }
+    }
+}
+
+/// Brings `RoundsWon` and `RoundsLost` of each unit to what its team has in the match, also of a
+/// unit that came in or changed teams since. The SDK can't apply an effect with a magnitude that
+/// the system gives, so the counting effects go on as often as the unit is behind, and
+/// `NewMatchEffect` starts it from 0 when it is ahead.
+fn show(tick: &mut Tick, units: &[Entity]) {
+    let mut score = tick.resource(SCORE);
+    let played = tick.resource(COUNTED).get(1).copied().unwrap_or(0.0);
+    for &unit in units {
+        let Some(team) = team(tick, unit) else {
+            continue;
+        };
+        let at = wins_of(&mut score, team);
+        let won = score[at];
+        let lost = played - won;
+        let shown = tick.get(SHOWN, unit).unwrap_or_default();
+        let (from_won, from_lost) = match shown[..] {
+            [t, w, l] if t == team && w <= won && l <= lost => (w, l),
+            [_, 0.0, 0.0] | [] => (0.0, 0.0),
+            _ => {
+                let _ = tick.apply_effect(unit, NEW_MATCH);
+                (0.0, 0.0)
+            }
+        };
+        if shown[..] == [team, won, lost] {
+            continue;
+        }
+        for _ in 0..whole(won - from_won).unwrap_or(0) {
+            let _ = tick.apply_effect(unit, COUNT_WON);
+        }
+        for _ in 0..whole(lost - from_lost).unwrap_or(0) {
+            let _ = tick.apply_effect(unit, COUNT_LOST);
+        }
+        tick.set(SHOWN, unit, &[team, won, lost]);
     }
 }
 
@@ -132,7 +180,6 @@ fn count(tick: &mut Tick, units: &[Entity], wins: f64) {
             continue;
         };
         let is_winner = Some(team) == winner;
-        let _ = tick.apply_effect(unit, if is_winner { COUNT_WON } else { COUNT_LOST });
         if is_over {
             // A rule can refuse it. The match is over all the same.
             let effect = if is_winner { MATCH_WON } else { MATCH_LOST };
@@ -165,7 +212,8 @@ fn is_won(tick: &Tick, wins: f64) -> bool {
 }
 
 /// Starts the next match: without the effects of the last one and without a won round, at round 1.
-fn new_match(tick: &mut Tick, units: &[Entity]) {
+/// [`show`] takes each unit's counts back to 0.
+fn new_match(tick: &mut Tick) {
     for unit in tick.entities(MATCH_RESULT) {
         let handle = tick
             .get(MATCH_RESULT, unit)
@@ -174,9 +222,6 @@ fn new_match(tick: &mut Tick, units: &[Entity]) {
             tick.remove_effect_by_handle(unit, handle);
         }
         tick.remove(MATCH_RESULT, unit);
-    }
-    for &unit in units {
-        let _ = tick.apply_effect(unit, NEW_MATCH);
     }
     tick.set_resource(SCORE, &[]);
     tick.set_resource(COUNTED, &[]);

@@ -42,9 +42,10 @@ The block brings two systems. `Rounds` plays rounds between teams of units:
 | `rounds_clock` | the block | a resource: `[round, tick]`, the round from 1 and the ticks since it started |
 | `rounds_outcome` | the block | a resource: `[1, team]` once `team` won, `[0]` once none did, `[]` while the round goes on. Any number can be a team |
 | `rounds_score` | `Match` | a resource, with a match: `[team, wins, team, wins, …]`, the rounds that each team won in this match, in the order of the teams' numbers. `[]` before the first end of a round of a match |
-| `rounds_counted` | `Match` | a resource: `[round]`, the last round of `rounds_clock` whose end it took in. `[]` before the first of a match |
+| `rounds_counted` | `Match` | a resource: `[round, played]`, the last round of `rounds_clock` whose end it took in, and how many rounds of this match ended. `[]` before the first of a match |
+| `rounds_shown` | `Match` | `[team, won, lost]`, with a match: the team and the counts that the unit's `RoundsWon` and `RoundsLost` show |
 | `rounds_next` | `Match` | a resource, with a pause: `[tick]`, the tick of `rounds_clock` at which the next round starts by itself, while a round is over. `[]` otherwise |
-| `RoundsWon`, `RoundsLost` | `Match` | attributes of `RoundsMatchAttributeSet`, with a match: the rounds of this match that the unit's team won, and those it didn't win. A screen shows them as `own/RoundsWon` and `own/RoundsLost` |
+| `RoundsWon`, `RoundsLost` | `Match` | attributes of `RoundsMatchAttributeSet`, with a match: the rounds of this match that the unit's team won, and those it didn't win. A unit that comes in or changes teams during a match shows its team's counts from the next tick on. A screen shows them as `own/RoundsWon` and `own/RoundsLost` |
 
 ## Change it
 
@@ -69,7 +70,7 @@ The block brings two systems. `Rounds` plays rounds between teams of units:
 - Each unit with `rounds_cue` tells its own end, from where it is. The block doesn't know who plays which unit. With a player on one side, as in a game against agents, give `rounds_cue` to that side's units, or only to the one the player drives, so that the player hears won or lost and never both. With players on two sides, every player hears both: to hear only one's own, a presenter would have to keep the cues of the units of others quiet, and the block can't do that.
 - `RoundsRestart` counts from any player, only once the round is over, also during a pause. The restart takes one tick: its `rounds_clock` tick is 0.
 - A draw counts as a lost round for every team. A match ends only with a won round.
-- `Match` applies `RoundCountedWonEffect` or `RoundCountedLostEffect` to each unit at the end of each round of a match, and `NewMatchEffect` at the start of the next match. Keep them `Instant`. A unit whose controller lacks `RoundsMatchAttributeSet` has no `RoundsWon` and `RoundsLost`, and the match counts all the same, in `rounds_score`.
+- `Match` brings each unit's counts to its team's: it applies `RoundCountedWonEffect` and `RoundCountedLostEffect` as often as the unit is behind, since the SDK can't give an effect its magnitude, and first `NewMatchEffect` if the unit is ahead, such as at a new match or after a change of team. Keep the three `Instant`, and let only the block change `RoundsWon` and `RoundsLost`. A unit whose controller lacks `RoundsMatchAttributeSet` has no `RoundsWon` and `RoundsLost`, and the match counts all the same, in `rounds_score`.
 - `Match` without `rounds_match` counts nothing, and without `rounds_pause` it waits for `RoundsRestart`. A game without `Match` in its `tick` plays as with version 1.1.0 of the block, with the same state hashes: each part that a system of the tick declares is in the state, also an empty one.
 - A unit without a controller or a body fails the system.
 

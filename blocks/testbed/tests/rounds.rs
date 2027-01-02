@@ -352,6 +352,62 @@ fn a_match_counts_the_won_rounds_and_ends_once_a_team_has_enough() {
     assert_eq!(tags(&runtime, "hero", "Match.Won"), 0);
 }
 
+fn counts(runtime: &Runtime, who: &str) -> [f64; 2] {
+    [
+        attribute(runtime, who, "RoundsWon"),
+        attribute(runtime, who, "RoundsLost"),
+    ]
+}
+
+#[test]
+fn each_unit_shows_the_counts_of_its_team_also_one_that_came_in_or_changed_teams() {
+    let mut runtime = native("rounds-match-join");
+    set(&mut runtime, "rounds_team", "hero", &[1.0]);
+    set(&mut runtime, "rounds_team", "foe-1", &[2.0]);
+    set(&mut runtime, "rounds_match", "hero", &[3.0]);
+    fell(&mut runtime, "foe-1");
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "hero"), [1.0, 0.0]);
+    assert_eq!(counts(&runtime, "foe-1"), [0.0, 1.0]);
+    next_round(&mut runtime);
+
+    // foe-2 comes in on the hero's team between two rounds, and shows its won round.
+    set(&mut runtime, "rounds_team", "foe-2", &[1.0]);
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "foe-2"), [1.0, 0.0]);
+    fell(&mut runtime, "hero");
+    fell(&mut runtime, "foe-2");
+    ticks(&mut runtime, 1);
+    assert_eq!(
+        runtime.values("rounds_score"),
+        Some(vec![1.0, 1.0, 2.0, 1.0])
+    );
+    for who in ["hero", "foe-1", "foe-2"] {
+        assert_eq!(counts(&runtime, who), [1.0, 1.0], "{who}");
+    }
+    next_round(&mut runtime);
+
+    // foe-1 goes over to team 3, which won nothing in two rounds, and back.
+    set(&mut runtime, "rounds_team", "foe-1", &[3.0]);
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "foe-1"), [0.0, 2.0]);
+    set(&mut runtime, "rounds_team", "foe-1", &[2.0]);
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "foe-1"), [1.0, 1.0]);
+    // Onto the team that leads, and with it to the end of the match.
+    set(&mut runtime, "rounds_team", "foe-1", &[1.0]);
+    ticks(&mut runtime, 1);
+    assert_eq!(counts(&runtime, "foe-1"), [1.0, 1.0]);
+    set(&mut runtime, "rounds_team", "foe-2", &[2.0]);
+    fell(&mut runtime, "foe-2");
+    ticks(&mut runtime, 1);
+    for who in ["hero", "foe-1"] {
+        assert_eq!(counts(&runtime, who), [2.0, 1.0], "{who}");
+    }
+    assert_eq!(counts(&runtime, "foe-2"), [1.0, 2.0]);
+    assert_eq!(runtime.take_failures(), Vec::<String>::new());
+}
+
 #[test]
 fn a_draw_is_a_lost_round_for_every_team() {
     let mut runtime = native("rounds-match-draw");
