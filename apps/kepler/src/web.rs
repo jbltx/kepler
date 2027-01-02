@@ -66,6 +66,25 @@ impl Files for Watched {
 /// # Errors
 /// What is wrong with the project, or a file that it names but that a page must not get.
 pub fn files(folder: &Path, code: &Folder) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+    let (project, mut files) = named(folder)?;
+    for block in &project.blocks {
+        let (Some(from), Some(bytes)) = (&block.code, code.module(&block.name)) else {
+            continue;
+        };
+        if from.file_name().is_some_and(|name| name == "Cargo.toml") {
+            files.insert(format!("{COOKED}/{}.wasm", block.name), bytes.to_vec());
+        }
+    }
+    Ok(files)
+}
+
+/// The project in `folder`, and the files of it that the player reads, by their paths in it, with
+/// `/` in between: its data without the rest of the folder, such as the sources of its code.
+/// `kepler build` ships them with a native player too.
+///
+/// # Errors
+/// What is wrong with the project, or a file that it names but that must not leave the folder.
+pub fn named(folder: &Path) -> Result<(Project, BTreeMap<String, Vec<u8>>), Failure> {
     let watched = Watched::default();
     let project = kepler_project::load_in(&watched, folder).map_err(|problems| {
         let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
@@ -94,15 +113,7 @@ pub fn files(folder: &Path, code: &Folder) -> Result<BTreeMap<String, Vec<u8>>, 
             files.insert(format!("{name}/{EMPTY}"), vec![]);
         }
     }
-    for block in &project.blocks {
-        let (Some(from), Some(bytes)) = (&block.code, code.module(&block.name)) else {
-            continue;
-        };
-        if from.file_name().is_some_and(|name| name == "Cargo.toml") {
-            files.insert(format!("{COOKED}/{}.wasm", block.name), bytes.to_vec());
-        }
-    }
-    Ok(files)
+    Ok((project, files))
 }
 
 /// Looks at what the player reads besides the documents: what `presentation` names, and the files
