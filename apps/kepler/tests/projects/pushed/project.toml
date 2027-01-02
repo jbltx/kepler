@@ -1,0 +1,5 @@
+# A neutral project for the test of driven characters: a push of player 0 counts on thing-1, so a
+# run shows whether its player's decisions took effect. It has no block systems.
+name = "pushed-field"
+documents = ["entities"]
+input = ["input"]

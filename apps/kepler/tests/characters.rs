@@ -1,6 +1,7 @@
 //! A session with the role `player` drives a thing of the neutral project through the hub, as a
-//! Claude session would. Here a script decides, so no model runs. The replay of the game's journal
-//! then gives the same hashes without any session.
+//! Claude session would. Here a script decides, so no model runs. Each push counts on the thing, so
+//! the decisions show in the state. The replay of the game's journal then gives the same hashes
+//! without any session.
 
 use std::{
     collections::BTreeMap,
@@ -29,7 +30,7 @@ const DEADLINE: u64 = 30;
 const PLAYER: u32 = 0;
 
 fn project() -> Project {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/still");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/pushed");
     kepler_project::load(&folder).unwrap()
 }
 
@@ -293,6 +294,25 @@ fn a_scripted_player_drives_a_thing_and_the_replay_needs_no_session() {
     let again = play(&replay, fresh(), fresh).unwrap();
     assert_eq!(again.world().hash(), live.world().hash());
     assert_eq!(replay.hashes.len() as u64, TICKS + 1);
+
+    // The decisions took effect: each push counts, and a run without them ends elsewhere.
+    let pushes = decided.iter().filter(|at| at.is_multiple_of(40)).count();
+    assert_eq!(pushes, 15);
+    assert_eq!(count(&live, "Pushes"), pushes as f64);
+    let mut idle = fresh();
+    for _ in 0..TICKS {
+        idle.tick().unwrap();
+    }
+    assert_eq!(count(&idle, "Pushes"), 0.0);
+    assert_ne!(idle.world().hash(), live.world().hash());
+}
+
+/// The current value of an attribute of thing-1.
+fn count(runtime: &Runtime, attribute: &str) -> f64 {
+    let entity = runtime.entity("thing-1").unwrap();
+    let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+    view.current(kepler_ugas::AttributeId::of(attribute))
+        .unwrap()
 }
 
 /// Each refusal has its own words, so an action that the project lacks doesn't read as a bad number.

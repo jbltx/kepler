@@ -1,0 +1,43 @@
+kind: AttributeSet
+name: ThingSet
+attributes:
+  - name: Speed
+    defaultBaseValue: 1.0
+  - name: Pushes
+    defaultBaseValue: 0.0
+---
+kind: GameplayEffect
+name: Pushed
+durationPolicy: Instant
+modifiers:
+  - attribute: Pushes
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayAbility
+name: PushAbility
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Pushed
+---
+kind: GameplayController
+name: Thing
+attributeSets:
+  - name: ThingSet
+abilities:
+  - abilityClass: PushAbility
+    inputId: Push
+---
+kind: Scene
+name: Field
+placements:
+  - controller: Thing
+    instanceId: thing-1
+    playerIndex: 0
+    position: [0, 0, 0]
+  - controller: Thing
+    instanceId: thing-2
+    position: [2, 0, 0]
