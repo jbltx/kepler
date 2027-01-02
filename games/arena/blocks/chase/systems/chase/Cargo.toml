@@ -1,0 +1,19 @@
+[package]
+name = "kepler-arena-block-chase"
+description = "The system of the chase block: agents walk towards whom they perceive"
+# Its own fields: a project that adds the block has a workspace of its own, which needs only
+# `kepler-sdk` in `[workspace.dependencies]` and a `[workspace.lints]` table.
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-sdk = { workspace = true }

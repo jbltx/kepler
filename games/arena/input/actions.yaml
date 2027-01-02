@@ -1,0 +1,13 @@
+# What the hero's player sends. The walk and the restart are actions of blocks.
+kind: InputAction
+name: Fire
+# 1 casts a fireball at the nearest goblin.
+valueType: Digital
+---
+kind: InputActionSet
+name: Heroing
+actions:
+  - WalkForward
+  - WalkRight
+  - Fire
+  - RoundsRestart

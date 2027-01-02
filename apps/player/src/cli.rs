@@ -37,7 +37,7 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
 
   --bodies <n>          plays a pile of this many bodies instead of arena, at most 10000
   --frames <n>          plays this many ticks without a window, and says how long they took
-  --script <file>       presses the keys of a playtest, such as games/arena/playtests/*.json
+  --script <file>       presses the keys of a playtest, such as games/arena/legacy/playtests/*.json
   --screenshot <file>   writes the last of these frames as a PNG
   --replay <file>       writes a replay of arena when the run ends or the window closes. `kepler
                         replay` can check, branch, compare and explain it

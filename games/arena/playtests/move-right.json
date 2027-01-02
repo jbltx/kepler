@@ -1,9 +1,9 @@
 {
   "steps": [
     { "observe": "start" },
-    { "set": { "Key.D": 1 } },
+    { "set": { "WalkRight": 1 } },
     { "advance": 1.0 },
-    { "set": { "Key.D": 0 } },
+    { "set": { "WalkRight": 0 } },
     { "observe": "after-move" },
     { "expect": "player-1", "attributes": { "Health": 100 }, "without": ["State.Debuff.Burning", "Zone.Hazard.Fire"] }
   ]

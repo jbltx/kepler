@@ -1,0 +1,240 @@
+//! Arena as a project: `project.toml` and its blocks, run by `kepler-runtime` with no code of
+//! arena's own. Each playtest of `playtests/` plays and gives what it expects, and the blocks
+//! cooked to wasm give the bits of native code.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kepler_cook::{Cook, Store};
+use kepler_physics::Physics;
+use kepler_project::Project;
+use kepler_protocol::InputValue;
+use kepler_protocol::playtest::{Expect, Script as Playtest, Step};
+use kepler_replay::Game;
+use kepler_runtime::{Actions, Runtime};
+use kepler_script::{Engine, Script};
+use kepler_ugas::{AttributeId, TagId};
+
+const SEED: u64 = 7;
+
+/// The systems of each block that has some.
+const BLOCKS: [(&str, kepler_sdk::Script); 6] = [
+    ("chase", kepler_arena_block_chase::SCRIPT),
+    ("minds", kepler_arena_block_minds::SCRIPT),
+    ("perception", kepler_arena_block_perception::SCRIPT),
+    ("reach", kepler_arena_block_reach::SCRIPT),
+    ("rounds", kepler_arena_block_rounds::SCRIPT),
+    ("walk", kepler_arena_block_walk::SCRIPT),
+];
+
+/// The playtests that can't pass yet, each with the first label where it gets [`SPARED`]. A
+/// fireball picks the nearest goblin, also one that is down: a target can't be picked by its tags
+/// yet (`excludeTags` of UGAS §10.8).
+const WAITING: [(&str, &str); 2] = [
+    ("rounds-goblin-goes-down.json", "next-goblin"),
+    ("rounds-won.json", "out-of-mana"),
+];
+/// The fireball that should hit the second goblin hit the one that is down.
+const SPARED: &str = "goblin-2 has Health Some(100.0), not 75";
+
+fn folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+fn loaded() -> Project {
+    kepler_project::load(&folder()).unwrap_or_else(|problems| panic!("{problems:#?}"))
+}
+
+fn native() -> Runtime {
+    let scripts = BLOCKS.map(|(block, script)| {
+        let script = Script::native(script).unwrap();
+        (block.to_owned(), (script, 1))
+    });
+    seated(Runtime::new(&loaded(), BTreeMap::from(scripts), SEED).unwrap())
+}
+
+/// Seats the player of a playtest as a server seats the first who joins.
+fn seated(mut runtime: Runtime) -> Runtime {
+    assert!(runtime.seat(0, Some("hero")));
+    runtime
+}
+
+/// What a playtest gave.
+#[derive(Debug, Default, PartialEq)]
+struct Played {
+    /// The state hash at each label.
+    hashes: BTreeMap<String, u64>,
+    /// What an `expect` wanted and didn't get, after the label it stands under.
+    unmet: Vec<(String, String)>,
+}
+
+/// Plays a playtest: a value that a step sets holds until another step sets it, as a key that
+/// stays down, and `advance` runs `round(seconds * 60)` ticks.
+fn play(runtime: &mut Runtime, name: &str) -> Played {
+    let text = fs::read_to_string(folder().join("playtests").join(name)).unwrap();
+    let playtest: Playtest = serde_json::from_str(&text).unwrap();
+    let mut held: BTreeMap<u32, BTreeMap<String, f64>> = BTreeMap::new();
+    let mut played = Played::default();
+    let mut label = String::new();
+    for step in playtest.steps() {
+        match step {
+            Step::Set(set) => {
+                let values = held.entry(set.player).or_default();
+                for (action, value) in &set.set {
+                    let InputValue::One(value) = value else {
+                        panic!("{} takes one number", action.as_str());
+                    };
+                    values.insert(action.as_str().to_owned(), *value);
+                }
+            }
+            Step::Advance(advance) => {
+                let ticks = (advance.advance.get() * 60.0).round() as u64;
+                for _ in 0..ticks {
+                    for (player, values) in &held {
+                        let actions = Actions {
+                            player: *player,
+                            values: values.clone(),
+                        };
+                        runtime.input(&actions).unwrap();
+                    }
+                    runtime.tick().unwrap();
+                }
+                assert_eq!(runtime.take_failures(), Vec::<String>::new(), "{name}");
+            }
+            Step::Observe(observe) => {
+                label = observe.observe.as_str().to_owned();
+                let hash = runtime.world().hash().unwrap();
+                played.hashes.insert(label.clone(), hash);
+            }
+            Step::Expect(expect) => {
+                let unmet = unmet(runtime, expect);
+                played
+                    .unmet
+                    .extend(unmet.into_iter().map(|why| (label.clone(), why)));
+            }
+            other => panic!("{name}: no step for a project: {other:?}"),
+        }
+    }
+    played
+}
+
+/// What the instance of an `expect` has otherwise.
+fn unmet(runtime: &Runtime, expect: &Expect) -> Vec<String> {
+    let name = expect.expect.as_str();
+    let entity = runtime.entity(name).unwrap();
+    let view = kepler_ugas::view(runtime.world(), entity).unwrap();
+    let mut unmet = vec![];
+    for (attribute, want) in &expect.attributes {
+        let got = view.current(AttributeId::of(attribute.as_str()));
+        if got != Some(want.get()) {
+            let attribute = attribute.as_str();
+            unmet.push(format!(
+                "{name} has {attribute} {got:?}, not {}",
+                want.get()
+            ));
+        }
+    }
+    let wanted = expect.tags.iter().map(|tag| (tag, true));
+    for (tag, want) in wanted.chain(expect.without.iter().map(|tag| (tag, false))) {
+        if (view.all_tag_count(TagId::of(tag.as_str())) > 0) != want {
+            unmet.push(format!("{name} with {}: {}", tag.as_str(), !want));
+        }
+    }
+    unmet
+}
+
+fn place(runtime: &Runtime, name: &str) -> [f32; 3] {
+    let physics = runtime.world().part::<Physics>(Physics::NAME);
+    let p = physics
+        .transform(runtime.entity(name).unwrap())
+        .unwrap()
+        .position;
+    [p.x, p.y, p.z]
+}
+
+fn playtests() -> Vec<String> {
+    let mut files: Vec<String> = fs::read_dir(folder().join("playtests"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort_unstable();
+    assert_eq!(files.len(), 9);
+    files
+}
+
+#[test]
+fn a_playtest_gives_what_it_expects() {
+    let mut wrong = vec![];
+    for file in playtests() {
+        let played = play(&mut native(), &file);
+        let waits = WAITING.iter().find(|(name, _)| *name == file);
+        let Some((_, label)) = waits else {
+            if !played.unmet.is_empty() {
+                wrong.push(format!("{file}: {:#?}", played.unmet));
+            }
+            continue;
+        };
+        // Everything before that label holds. Once all of it does, take it out of `WAITING`.
+        if played.unmet.first() != Some(&((*label).to_owned(), SPARED.to_owned())) {
+            wrong.push(format!("{file} waits at {label}: {:#?}", played.unmet));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_hero_walks_at_its_speed() {
+    let mut runtime = native();
+    play(&mut runtime, "move-right.json");
+    let [x, y, z] = place(&runtime, "player-1");
+    assert!((x - 5.0).abs() < 0.2, "{x}");
+    assert!((y - 0.4).abs() < 0.05, "{y}");
+    assert!(z.abs() < 0.05, "{z}");
+}
+
+/// The player puts the mapping's keys on the actions of a role, so each must be one it may send.
+#[test]
+fn the_look_and_the_roles_are_those_of_the_project() {
+    let project = loaded();
+    let roles: Vec<(&str, Option<u32>)> = (project.roles.iter())
+        .map(|role| (role.name.as_str(), role.seats))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("hero", Some(1)),
+            ("goblin-mind", Some(2)),
+            ("watcher", None)
+        ]
+    );
+    assert_eq!(project.figures.len(), 2);
+    assert_eq!(project.cameras[0].follow.as_deref(), Some("player-1"));
+}
+
+/// The crates of the blocks, cooked as `kepler play` cooks them, run in the sandbox with the bits
+/// of native code.
+#[test]
+fn the_cooked_blocks_play_with_the_bits_of_native_code() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("arena-project");
+    let cook = Cook::new(out.join("build"), Store::new(out.join("store")));
+    let code = BLOCKS.map(|(block, _)| {
+        let manifest = format!("blocks/{block}/systems/{block}/Cargo.toml");
+        let cooked = cook.cook(&folder().join(manifest)).unwrap();
+        (block, cook.store().get(cooked.hash).unwrap().unwrap())
+    });
+    let cooked = || {
+        let scripts = (code.iter()).map(|(block, code)| {
+            let script = Script::wasm(&Engine::new(), code).unwrap();
+            ((*block).to_owned(), (script, 1))
+        });
+        seated(Runtime::new(&loaded(), scripts.collect(), SEED).unwrap())
+    };
+    for file in ["goblin-hits-you.json", "rounds-hero-respawns.json"] {
+        assert_eq!(
+            play(&mut cooked(), file),
+            play(&mut native(), file),
+            "{file}"
+        );
+    }
+}

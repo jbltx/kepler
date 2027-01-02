@@ -1,6 +1,6 @@
 //! The arena game, without a picture or a window: a hero who walks, two goblins, a fireball and lava.
 //!
-//! [`Setup`] reads the documents in `entities/`. [`Arena`] is a running game, one world with physics
+//! [`Setup`] reads the documents in `legacy/entities/`. [`Arena`] is a running game, one world with physics
 //! and UGAS in it. [`Keys`] turns the keys of a player into its [`Input`].
 //!
 //! ```

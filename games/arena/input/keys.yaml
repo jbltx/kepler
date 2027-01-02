@@ -1,0 +1,30 @@
+# The keys of the hero on a computer. The camera looks along -Z, as the hero does, so W walks away
+# from it and D to the right of the picture.
+kind: InputMapping
+actionSet: Heroing
+platform: PC
+bindings:
+  - action: WalkForward
+    compositeInputs:
+      up:
+        device: Keyboard
+        input: Key.W
+      down:
+        device: Keyboard
+        input: Key.S
+  - action: WalkRight
+    compositeInputs:
+      left:
+        device: Keyboard
+        input: Key.A
+      right:
+        device: Keyboard
+        input: Key.D
+  - action: Fire
+    inputs:
+      - device: Mouse
+        input: Mouse.LeftButton
+  - action: RoundsRestart
+    inputs:
+      - device: Keyboard
+        input: Key.R

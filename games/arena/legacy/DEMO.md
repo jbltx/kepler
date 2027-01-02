@@ -6,7 +6,7 @@ Two Claude sessions change arena at the same time through the hub. One makes the
 
 ## Before you start
 
-1. Work on a branch of your own. The hub writes into `games/arena/` itself: `git switch -c demo`.
+1. Work on a branch of your own. The hub writes into `games/arena/legacy/` itself: `git switch -c demo`.
 2. Put `kepler` in your `PATH`: `cargo install --locked --path apps/kepler`.
 3. For the browser: `cargo xtask tools` once, and Node.
 
@@ -15,7 +15,7 @@ Two Claude sessions change arena at the same time through the hub. One makes the
 In a terminal, leave it open:
 
 ```bash
-cd games/arena
+cd games/arena/legacy
 kepler hub serve
 ```
 
@@ -23,7 +23,7 @@ kepler hub serve
 
 ## 2. Start the two sessions
 
-Each one in a terminal of its own, in `games/arena`. Each gets the hub as tools under its own name:
+Each one in a terminal of its own, in `games/arena/legacy`. Each gets the hub as tools under its own name:
 
 ```bash
 claude --mcp-config '{"mcpServers":{"kepler":{"command":"kepler","args":["mcp","--as","fire"]}}}'
@@ -49,7 +49,7 @@ Give each its prompt, at about the same time. The conflict only happens if both 
 The log has all of it. In a fourth terminal:
 
 ```bash
-cd games/arena
+cd games/arena/legacy
 kepler hub open --as watch --role reviewer "watch the demo"
 echo '{"type":"log","after":0,"limit":200}' | kepler hub call --as watch --text
 ```
@@ -90,4 +90,4 @@ The other way: press V in the browser. That saves `arena.replay`. Check it nativ
 
 ## Start again
 
-Stop the hub. `git restore games/arena` undoes the agents' changes, and `rm -r games/arena/.kepler/local` removes the hub's log and workspaces.
+Stop the hub. `git restore games/arena/legacy` undoes the agents' changes, and `rm -r games/arena/legacy/.kepler/local` removes the hub's log and workspaces.

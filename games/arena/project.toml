@@ -1,0 +1,139 @@
+# Arena: a hero who walks and casts, two goblins who see, chase and claw, and a pit of lava, in
+# rounds. Every rule is a block of blocks/. This folder only says who takes part, and how it looks.
+name = "arena"
+documents = [
+    "entities",
+    "blocks/chase/entities",
+    "blocks/fireball/entities",
+    "blocks/lava/entities",
+    "blocks/minds/entities",
+    "blocks/perception/entities",
+    "blocks/reach/entities",
+    "blocks/rounds/entities",
+    "blocks/walk/entities",
+]
+input = ["input"]
+# The walk first, so that the hero moves with the next physics step. Perception, then the minds:
+# each writes whom a goblin chases, and a decision that holds wins. The chase, then the reach, which
+# claws whom the chase reached. The rounds last: who goes down in this tick is out of the next one.
+tick = [
+    "walk/Walk",
+    "perception/Perception",
+    "minds/Mind",
+    "chase/Chase",
+    "reach/Reach",
+    "rounds/Rounds",
+]
+
+[[blocks]]
+name = "chase"
+path = "blocks/chase"
+code = "blocks/chase/systems/chase/Cargo.toml"
+systems = ["Chase"]
+
+[[blocks]]
+name = "fireball"
+path = "blocks/fireball"
+
+[[blocks]]
+name = "lava"
+path = "blocks/lava"
+
+[[blocks]]
+name = "minds"
+path = "blocks/minds"
+code = "blocks/minds/systems/minds/Cargo.toml"
+systems = ["Mind"]
+
+[[blocks]]
+name = "perception"
+path = "blocks/perception"
+code = "blocks/perception/systems/perception/Cargo.toml"
+systems = ["Perception"]
+
+[[blocks]]
+name = "reach"
+path = "blocks/reach"
+code = "blocks/reach/systems/reach/Cargo.toml"
+systems = ["Reach"]
+
+[[blocks]]
+name = "rounds"
+path = "blocks/rounds"
+code = "blocks/rounds/systems/rounds/Cargo.toml"
+systems = ["Rounds"]
+
+[[blocks]]
+name = "walk"
+path = "blocks/walk"
+code = "blocks/walk/systems/walk/Cargo.toml"
+systems = ["Walk"]
+
+[presentation]
+screens = ["ui/hud.json"]
+render = "render/post.toml"
+presets = "render/presets.toml"
+sounds = "sounds.toml"
+states = "states.toml"
+models = ["models"]
+figures = "figures.toml"
+cameras = "cameras.toml"
+
+# The first who joins plays the hero, and is player 0 of walk_driver below.
+[[roles]]
+name = "hero"
+seats = 1
+sets = ["Heroing"]
+controls = ["player-1"]
+
+# The next two may decide for a goblin each: players 1 and 2 of mind_driver below. A goblin without
+# one goes on by itself.
+[[roles]]
+name = "goblin-mind"
+seats = 2
+sets = ["Minding"]
+controls = ["Goblin"]
+
+[[roles]]
+name = "watcher"
+
+[[bodies]]
+placement = "floor"
+shape = "box"
+half = [50, 0.5, 50]
+motion = "static"
+
+# Boxes: a capsule would topple, and a sphere keeps its spin when it stops (#996).
+[[bodies]]
+placement = "player-1"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "goblin-1"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+[[bodies]]
+placement = "goblin-2"
+shape = "box"
+half = [0.4, 0.4, 0.4]
+motion = "dynamic"
+
+# Team 1 is the hero's, team 2 the goblins'. The goblins look along +Z until they chase.
+[[starts]]
+scene = "Arena"
+placement = "player-1"
+components = { walk_driver = [0], perception_side = [1], rounds_team = [1], rounds_lives = [2], rounds_spawn = [0, 0.4, -8] }
+
+[[starts]]
+scene = "Arena"
+placement = "goblin-1"
+components = { mind_driver = [1], perception_side = [2], perception_facing = [0, 1], rounds_team = [2], rounds_spawn = [5, 0.4, 3] }
+
+[[starts]]
+scene = "Arena"
+placement = "goblin-2"
+components = { mind_driver = [2], perception_side = [2], perception_facing = [0, 1], rounds_team = [2], rounds_spawn = [-4, 0.4, 6] }

@@ -51,7 +51,7 @@ fn is_near([x, z]: [f32; 2], [other_x, other_z]: [f32; 2]) -> bool {
 
 #[test]
 fn the_documents_in_memory_are_those_of_the_folder() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("entities");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("legacy/entities");
     let reports = check_folder(&folder).unwrap();
     // A text without a document, such as one with only comments, still has a problem that names it.
     let mut files: Vec<_> = reports

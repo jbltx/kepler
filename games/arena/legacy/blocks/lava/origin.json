@@ -1,5 +1,5 @@
 {
-  "from": "../..",
+  "from": "../../..",
   "without": [
     "entities/lava_tags.yaml"
   ],

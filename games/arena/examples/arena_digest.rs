@@ -13,15 +13,16 @@ use kepler_arena::{Arena, DOCUMENTS, Input, Keys, ScriptClock, Setup};
 use kepler_replay::Game;
 use std::sync::Arc;
 
-pub const MOVE_RIGHT: &str = include_str!("../playtests/move-right.json");
-pub const CAST_FIREBALL: &str = include_str!("../playtests/cast-fireball.json");
-pub const WALK_INTO_LAVA: &str = include_str!("../playtests/walk-into-lava.json");
-pub const FIREBALL_DOWNS_GOBLIN: &str = include_str!("../playtests/rounds-goblin-goes-down.json");
-pub const HERO_RESPAWNS: &str = include_str!("../playtests/rounds-hero-respawns.json");
-pub const ROUND_WON: &str = include_str!("../playtests/rounds-won.json");
-pub const ROUND_LOST: &str = include_str!("../playtests/rounds-lost.json");
-pub const GOBLIN_SEES_YOU: &str = include_str!("../playtests/goblin-sees-you.json");
-pub const GOBLIN_HITS_YOU: &str = include_str!("../playtests/goblin-hits-you.json");
+pub const MOVE_RIGHT: &str = include_str!("../legacy/playtests/move-right.json");
+pub const CAST_FIREBALL: &str = include_str!("../legacy/playtests/cast-fireball.json");
+pub const WALK_INTO_LAVA: &str = include_str!("../legacy/playtests/walk-into-lava.json");
+pub const FIREBALL_DOWNS_GOBLIN: &str =
+    include_str!("../legacy/playtests/rounds-goblin-goes-down.json");
+pub const HERO_RESPAWNS: &str = include_str!("../legacy/playtests/rounds-hero-respawns.json");
+pub const ROUND_WON: &str = include_str!("../legacy/playtests/rounds-won.json");
+pub const ROUND_LOST: &str = include_str!("../legacy/playtests/rounds-lost.json");
+pub const GOBLIN_SEES_YOU: &str = include_str!("../legacy/playtests/goblin-sees-you.json");
+pub const GOBLIN_HITS_YOU: &str = include_str!("../legacy/playtests/goblin-hits-you.json");
 /// All of them, in the order of the digest.
 pub const PLAYTESTS: [&str; 9] = [
     MOVE_RIGHT,

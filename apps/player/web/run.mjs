@@ -163,7 +163,7 @@ const check = async () => {
     run("cargo", native("check", file));
     // And the other way: a replay that the native program recorded.
     const recorded = join(out, "native.replay");
-    const script = join(root, "games/arena/playtests/walk-into-lava.json");
+    const script = join(root, "games/arena/legacy/playtests/walk-into-lava.json");
     const options = { stdio: ["ignore", "ignore", "inherit"] };
     run("cargo", native("record", script, recorded), options);
     const said = check(readFileSync(recorded));

@@ -16,7 +16,7 @@ fn arena() -> PathBuf {
 }
 
 fn arena_game() -> Game {
-    let loaded = load_folder(&arena().join("entities")).unwrap();
+    let loaded = load_folder(&arena().join("legacy/entities")).unwrap();
     assert_eq!(loaded.problems, []);
     loaded.game.unwrap()
 }
@@ -98,7 +98,8 @@ fn actions(game: &Game) -> BTreeMap<String, String> {
 #[test]
 fn the_arena_plays_cast_fireball_from_its_documents() {
     let mut play = Play::new(&arena_game());
-    let script = std::fs::read_to_string(arena().join("playtests/cast-fireball.json")).unwrap();
+    let script =
+        std::fs::read_to_string(arena().join("legacy/playtests/cast-fireball.json")).unwrap();
     let script: serde_json::Value = serde_json::from_str(&script).unwrap();
 
     let mut seen = vec![];
@@ -159,7 +160,7 @@ const ADDED: &[(&str, &str)] = &[
 fn the_arena_is_that_of_the_specification() {
     let gates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gates/ugas");
     let mut files = 0;
-    for file in std::fs::read_dir(arena().join("entities")).unwrap() {
+    for file in std::fs::read_dir(arena().join("legacy/entities")).unwrap() {
         let file = file.unwrap();
         let name = file.file_name().to_string_lossy().into_owned();
         if name.starts_with("rounds_") || name.starts_with("goblin_") {

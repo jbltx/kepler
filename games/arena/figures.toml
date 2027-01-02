@@ -1,0 +1,9 @@
+# What draws whom. The models stand 1.7 m high.
+
+[[figure]]
+instance = "player-1"
+model = "models/hero-idle.glb"
+
+[[figure]]
+controller = "Goblin"
+model = "models/goblin-idle.glb"

@@ -22,6 +22,19 @@ serde = { workspace = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
+# What `tests/project.rs` plays the project with: the systems of its blocks as native code, and cooked.
+kepler-arena-block-chase = { path = "blocks/chase/systems/chase" }
+kepler-arena-block-minds = { path = "blocks/minds/systems/minds" }
+kepler-arena-block-perception = { path = "blocks/perception/systems/perception" }
+kepler-arena-block-reach = { path = "blocks/reach/systems/reach" }
+kepler-arena-block-rounds = { path = "blocks/rounds/systems/rounds" }
+kepler-arena-block-walk = { path = "blocks/walk/systems/walk" }
+kepler-cook = { workspace = true }
+kepler-project = { workspace = true }
+kepler-protocol = { workspace = true }
+kepler-runtime = { path = "../../crates/sim/runtime" }
+kepler-script = { workspace = true, features = ["wasm"] }
+kepler-sdk = { workspace = true }
 # The net crates' tests over arena's rounds, which live here so that no crate needs a game.
 kepler-client = { workspace = true }
 kepler-delta = { workspace = true }

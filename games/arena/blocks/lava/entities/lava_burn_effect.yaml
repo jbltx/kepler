@@ -19,6 +19,9 @@ grantedTags:
   - State.Debuff.Burning
 effectTags:
   - DamageType.Fire
+# Arena's change: the sound of the lava while somebody burns.
+gameplayCues:
+  - GameplayCue.Lava.Burn
 metadata:
   displayName: Burning
   description: Standing in lava burns for 5 Health every second

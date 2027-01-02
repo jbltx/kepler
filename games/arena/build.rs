@@ -1,4 +1,4 @@
-//! Puts the documents in `entities/`, the screens in `ui/` and the look in `render/` into the program, for where there is no
+//! Puts the documents in `legacy/entities/`, the screens in `legacy/ui/` and the look in `render/` into the program, for where there is no
 //! folder to read, such as a browser. `src/setup.rs` includes the lists that this writes.
 
 use std::{env, fs, path::Path};
@@ -8,8 +8,8 @@ fn main() {
     // Cargo looks at everything inside, so a new file counts too.
     let out = env::var("OUT_DIR").expect("Cargo sets it");
     for (folder, constant, file) in [
-        ("entities", "DOCUMENTS", "documents.rs"),
-        ("ui", "SCREENS", "screens.rs"),
+        ("legacy/entities", "DOCUMENTS", "documents.rs"),
+        ("legacy/ui", "SCREENS", "screens.rs"),
         ("render", "RENDER", "render.rs"),
     ] {
         println!("cargo::rerun-if-changed={folder}");

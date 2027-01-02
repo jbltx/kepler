@@ -1,0 +1,16 @@
+# The tags of arena itself. Each block brings its own.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: State.Alive
+    description: Entity is alive and active
+    allowMultiple: false
+  - tag: Rank.Runt
+    description: A weaker instance of its kind
+    allowMultiple: false
+  - tag: GameplayCue.Lava.Burn
+    description: Plays the sound of lava while somebody burns in it
+    allowMultiple: false
+  - tag: GameplayCue.Fireball.Cast
+    description: Plays the sound of a fireball as its cast starts
+    allowMultiple: false

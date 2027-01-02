@@ -1,0 +1,10 @@
+# What a player sends to start the next round once one is over. An action that it doesn't send is 0.
+kind: InputAction
+name: RoundsRestart
+# 1 starts the next round, if this one is over.
+valueType: Axis1D
+---
+kind: InputActionSet
+name: Rounding
+actions:
+  - RoundsRestart

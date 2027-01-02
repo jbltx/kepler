@@ -1,0 +1,43 @@
+# Who is in the arena. The attribute sets, abilities and effects of blocks come from blocks/.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_controller.json
+name: PlayerCharacter
+attributeSets:
+  - name: VitalStatsSet
+  - name: SpellcastingSet
+  - name: WalkAttributeSet
+    attributes:
+      - name: WalkSpeed
+        baseValue: 5.0
+abilities:
+  - abilityClass: FireballAbility
+    level: 1
+    inputId: Fire
+ownedTags:
+  - State.Alive
+  - State.CanCast
+metadata:
+  displayName: Player Character
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_controller.json
+name: Goblin
+attributeSets:
+  - name: VitalStatsSet
+  - name: PerceptionAttributeSet
+  - name: ChaseAttributeSet
+  - name: MindAttributeSet
+abilities:
+  - abilityClass: ReachAbility
+    level: 1
+ownedTags:
+  - State.Alive
+metadata:
+  displayName: Goblin
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_controller.json
+name: Ground
+# A controller needs a set. It has no team, so nothing counts its Health.
+attributeSets:
+  - name: VitalStatsSet
+metadata:
+  displayName: Ground

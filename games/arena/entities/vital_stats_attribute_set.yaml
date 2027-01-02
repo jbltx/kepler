@@ -1,6 +1,5 @@
-# Example: Vital statistics
-# Registered by every combatant in the arena. Health is bounded by MaxHealth, so a
-# MaxHealth buff raises the cap and its expiry lowers it again (§5.4).
+# What everybody in the arena has. The rounds block reads Health and StandUpDelay. MaxHealth bounds
+# Health, so a runt never stands up with more than it has.
 
 $schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
 name: VitalStatsSet
@@ -8,22 +7,23 @@ attributes:
   - name: MaxHealth
     defaultBaseValue: 100.0
     category: Statistic
-    replicationMode: All
     metadata:
       displayName: Maximum Health
       description: Upper bound for the character's Health
-      uiCategory: Vital Stats
   - name: Health
     defaultBaseValue: 100.0
     category: Resource
     min: 0
-    max: MaxHealth  # Reference to the MaxHealth attribute
-    replicationMode: All
+    max: MaxHealth
     metadata:
       displayName: Health Points
-      description: Character's current life force
-      uiCategory: Vital Stats
-      icon: ui/icons/health.png
+      description: The character goes down at 0
+  - name: StandUpDelay
+    defaultBaseValue: 3.0
+    category: Statistic
+    metadata:
+      displayName: Stand-up delay
+      description: Seconds from going down to standing up again, with a life left
 metadata:
   displayName: Vital Stats
-  description: Health and its upper bound
+  description: Health, its upper bound, and how long it takes to stand up

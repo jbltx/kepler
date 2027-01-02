@@ -1713,14 +1713,26 @@ dependencies = [
 name = "kepler-arena"
 version = "0.0.0"
 dependencies = [
+ "kepler-arena-block-chase",
+ "kepler-arena-block-minds",
+ "kepler-arena-block-perception",
+ "kepler-arena-block-reach",
+ "kepler-arena-block-rounds",
+ "kepler-arena-block-walk",
  "kepler-client",
  "kepler-content",
+ "kepler-cook",
  "kepler-delta",
  "kepler-ecs",
  "kepler-math",
  "kepler-netsim",
  "kepler-physics",
+ "kepler-project",
+ "kepler-protocol",
  "kepler-replay",
+ "kepler-runtime",
+ "kepler-script",
+ "kepler-sdk",
  "kepler-server",
  "kepler-spatial",
  "kepler-testgame",
@@ -1729,6 +1741,48 @@ dependencies = [
  "serde",
  "serde_json",
  "xxhash-rust",
+]
+
+[[package]]
+name = "kepler-arena-block-chase"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-arena-block-minds"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-arena-block-perception"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-arena-block-reach"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-arena-block-rounds"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-arena-block-walk"
+version = "1.0.0"
+dependencies = [
+ "kepler-sdk",
 ]
 
 [[package]]

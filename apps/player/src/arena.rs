@@ -1869,7 +1869,7 @@ mod tests {
     /// The hero burns down twice, and the round is lost: its sound plays once.
     #[test]
     fn the_end_of_a_round_is_heard_once() {
-        let text = include_str!("../../../games/arena/playtests/rounds-lost.json");
+        let text = include_str!("../../../games/arena/legacy/playtests/rounds-lost.json");
         let presses = crate::script::parse(text).unwrap();
         let setup = setup();
         let mut show = ArenaShow::new(setup.clone());

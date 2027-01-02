@@ -1,0 +1,16 @@
+# What the reach block's ability does to whom a goblin reaches.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: ReachEffect
+durationPolicy: Instant
+modifiers:
+  - attribute: Health
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -10.0
+gameplayCues:
+  - GameplayCue.Character.Damage
+metadata:
+  displayName: Claw
+  description: A goblin's claw
