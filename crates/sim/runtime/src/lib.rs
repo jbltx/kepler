@@ -1054,7 +1054,7 @@ fn numbered(roles: &[kepler_project::Role]) -> BTreeMap<String, (u32, Option<u32
     numbered
 }
 
-/// `content` with the entities of each role, by name, in the order of the placements.
+/// `content` with the actions that each role may send, both by name.
 fn allowed_hash(content: u64, allowed: &BTreeMap<String, BTreeSet<String>>) -> u64 {
     let mut bytes = content.to_le_bytes().to_vec();
     write_text("seats", &mut bytes);
@@ -1068,6 +1068,7 @@ fn allowed_hash(content: u64, allowed: &BTreeMap<String, BTreeSet<String>>) -> u
     xxh3_64(&bytes)
 }
 
+/// `content` with the entities of each role, by name, in the order of the placements.
 fn roles_hash(content: u64, roles: &BTreeMap<String, Vec<Entity>>) -> u64 {
     let mut bytes = content.to_le_bytes().to_vec();
     write_text("roles", &mut bytes);
