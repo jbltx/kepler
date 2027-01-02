@@ -12,28 +12,33 @@ use lexopt::{Arg, Parser, ValueExt};
 use crate::play::{DONE, FAILED, Failure, exit, wrong};
 use crate::show::{self, Format, quote};
 
-const USAGE: &str = "usage: kepler block <command>, in the folder of a game
+const USAGE: &str = "usage: kepler block <command>, in the folder of a project
 
   list [--from <registry>]
-      shows the blocks of the game, or those of a registry
+      shows the blocks of the project, or those of a registry
 
   add <name> --from <registry> [--controller <name>] [--scene <name>] [--without <file>]...
-      copies a block into the game. Its files keep their path, such as entities/ or systems/,
-      and a copy goes to blocks/<name>/, with KB.md. It can also add entries to a controller or a
-      scene. If the game has several, say which one
-      --without <file>   leaves a file out, for example because the game registers the same tags
+      copies a block into the project's blocks/<name>/, and adds it to project.toml: its
+      documents, its systems at the end of the tick, and its entry in [[blocks]]. The block as it
+      came goes to blocks/.origin/<name>/, for an update to compare with: leave that one as it is.
+      It can also add entries to a controller or a scene. If the project has several, say which one
+      --without <file>   leaves a file out, for example because the project registers the same tags
 
   update <name> [--from <registry>] [--mine <file>]... [--theirs <file>]...
-      gets the newest version from where the block came from, or from another registry. What the game
-      changed stays. If both changed the same lines, or the same model, picture or sound, nothing
-      happens, and it lists the conflicts. Change the file so that they agree, or say whose file to
-      take:
-      --mine <file>     the game's
+      gets the newest version from where the block came from, or from another registry. What the
+      project changed in blocks/<name>/ stays. If both changed the same lines, or the same model,
+      picture or sound, nothing happens, and it lists the conflicts. Change the file so that they
+      agree, or say whose file to take, by its path in the block, such as entities/heat.yaml:
+      --mine <file>     the project's
       --theirs <file>   the one of the new version
+      New systems of the block go to the end of the tick, and those that it lost leave it.
+
+A folder without project.toml, but with entities/, is a game as the hub holds it. There a block's
+files keep their path, such as entities/, and a copy goes to blocks/<name>/, with KB.md.
 
 <registry> is a folder with blocks, or the address of a git repository, such as
-https://github.com/jbltx/kepler. If it has a folder blocks/, they are in there. The game remembers it,
-so use a folder that others also have, from the folder of the game.
+https://github.com/jbltx/kepler. If it has a folder blocks/, they are in there. The project remembers
+it, so use a folder that others also have, from the folder of the project.
 
 A block comes from somebody else. Nothing in it runs while you add it, and it can't replace a file.
 But read its KB.md before you let an agent follow it.
@@ -98,9 +103,10 @@ fn answer(command: Command) -> Result<u8, Failure> {
     let root = Path::new(".");
     let game = || {
         // A wrong folder must not become a game.
-        if !root.join("entities").is_dir() {
+        if !root.join("project.toml").is_file() && !root.join("entities").is_dir() {
             return Err(wrong(
-                "this isn't the folder of a game: it has no entities/",
+                "this isn't the folder of a project: it has no project.toml. Run it where \
+                 project.toml is",
             ));
         }
         Game::read(root).map_err(|why| refused(&why))
@@ -187,9 +193,15 @@ fn of_registry(registry: &Registry) -> Result<String, Refused> {
     Ok(lines.collect())
 }
 
-/// The changes of a plan, without the copy in `blocks/`.
+/// The changes of a plan, without the block as it came: in `blocks/.origin/` in a project, else in
+/// `blocks/`.
 fn changes(name: &str, plan: &Plan) -> String {
-    let copy = format!("blocks/{name}/");
+    let origin = format!("blocks/.origin/{name}/");
+    let mut files = plan.texts.keys().chain(plan.bytes.keys());
+    let copy = match files.any(|file| file.starts_with(&origin)) {
+        true => origin,
+        false => format!("blocks/{name}/"),
+    };
     let lines = plan.edits.iter().filter_map(|edit| match edit {
         Edit::File { path, .. } | Edit::Bytes { path, .. } if !path.doc().starts_with(&copy) => {
             Some(format!("  writes {path}\n"))

@@ -252,7 +252,68 @@ fn wrong_arguments_are_told_apart() {
     fs::remove_dir_all(project.root.join("entities")).unwrap();
     let (code, _, err) = block(&project, &ADD);
     assert_eq!(code, 2);
-    assert!(err.starts_with("this isn't the folder of a game"), "{err}");
+    assert!(
+        err.starts_with("this isn't the folder of a project"),
+        "{err}"
+    );
+}
+
+/// A project: `project.toml` names its folders of documents and its blocks.
+const PROJECT: &str = "# Comments stay.\nname = \"moors\"\ndocuments = [\"entities\"]\n";
+
+#[test]
+fn a_project_keeps_the_block_in_its_own_folder() {
+    let project = project();
+    write(&project, "project.toml", PROJECT);
+    let out = ok(&project, &ADD);
+    assert!(
+        out.contains("  writes blocks/mist/entities/heat.yaml\n"),
+        "{out}"
+    );
+    assert!(!out.contains(".origin"), "{out}");
+    assert!(!project.root.join("entities/heat.yaml").exists());
+    assert_eq!(project.text("blocks/mist/entities/heat.yaml"), HEAT);
+    assert_eq!(
+        project.text("project.toml"),
+        "# Comments stay.\nname = \"moors\"\ndocuments = [\"entities\", \"blocks/mist/entities\"]\n\n\
+         [[blocks]]\nname = \"mist\"\npath = \"blocks/mist\"\n"
+    );
+    assert_eq!(
+        project.json("entities/mover.json")["ownedTags"],
+        json!(["Zone.Hot"])
+    );
+    assert!(ok(&project, &["list"]).starts_with("mist 1.0.0"));
+
+    // The project changes its copy, and the block another line.
+    let mine = HEAT.replace("kind", "# Mine\nkind");
+    write(&project, "blocks/mist/entities/heat.yaml", &mine);
+    write(
+        &project,
+        "registry/mist/block.toml",
+        &MIST.replace("1.0.0", "1.1.0"),
+    );
+    let theirs = HEAT.replace("description: Hot", "description: Very hot");
+    write(&project, "registry/mist/entities/heat.yaml", &theirs);
+    let out = ok(&project, &["update", "mist"]);
+    assert!(
+        out.contains("keeps your changes in blocks/mist/entities/heat.yaml"),
+        "{out}"
+    );
+    let both = mine.replace("description: Hot", "description: Very hot");
+    assert_eq!(project.text("blocks/mist/entities/heat.yaml"), both);
+
+    // The hub holds no TOML, so an agent can't add a block to a project yet, and is told why. The
+    // hub plays a project, which needs a scene.
+    write(
+        &project,
+        "entities/moor.yaml",
+        "kind: Scene\nname: Moor\nplacements: []\n",
+    );
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let add = json!({ "do": "update", "name": "mist" });
+    let refused = ada.fails("block", add);
+    assert!(refused.contains("this game is a project"), "{refused}");
 }
 
 #[test]

@@ -277,7 +277,11 @@ impl Member {
             from_hub.set(true);
             why
         };
-        let planned = self.hub.connect().map_err(|e| to_hub(describe_trouble(&e)));
+        let planned = blocks::not_a_project(self.hub.folder());
+        let planned = planned.and_then(|()| {
+            let client = self.hub.connect();
+            client.map_err(|e| to_hub(describe_trouble(&e)))
+        });
         let planned = planned.and_then(|mut client| {
             let mut ask = |request: Request| {
                 let (result, inbox) = client

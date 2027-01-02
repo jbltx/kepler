@@ -28,6 +28,8 @@ use crate::show::quote;
 const FOLDERS: [&str; 3] = ["entities/**", "playtests/**", "blocks/**"];
 /// The most paths in one list of an edit.
 const MOST: usize = 256;
+/// The file that makes a folder a project.
+const PROJECT: &str = "project.toml";
 pub const ODD: &str = "the hub gave an answer that doesn't fit";
 
 pub enum Order {
@@ -49,6 +51,25 @@ pub struct Seen {
     revision: Revision,
     /// The YAML files with several documents. The hub keeps them so when it writes them again.
     several: BTreeSet<String>,
+}
+
+/// Whether the hub can add a block to the game in `folder`.
+///
+/// A project keeps a block in `blocks/<name>/` with its `block.toml`, and names it in
+/// `project.toml`. The hub holds no TOML, so an edit can't do that, and the way of a game without
+/// `project.toml` would put the block where the project doesn't play it.
+///
+/// # Errors
+/// If it is a project. The error says what to do instead.
+pub fn not_a_project(folder: &Folder) -> Result<(), String> {
+    if !folder.join(PROJECT).is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "nothing changed: this game is a project, which keeps a block in blocks/<name>/ and names \
+         it in {PROJECT}. The hub can't hold TOML files yet, so run `kepler block add` or \
+         `kepler block update` in the project's folder"
+    ))
 }
 
 /// Reads the documents of the game. `ask` sends a request to the hub.
