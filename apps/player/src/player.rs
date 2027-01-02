@@ -697,8 +697,11 @@ impl<S: Show> Player<S> {
             .collect()
     }
 
-    /// The player's number and role that the server gave the person, once it gave them.
+    /// The player's number and role that the server or the host gave the person, once it gave them.
     pub fn seat(&self) -> Option<(u32, String)> {
+        if let Some(live) = &self.live {
+            return live.seat.clone();
+        }
         self.server.as_ref()?.seat()
     }
 

@@ -1,9 +1,11 @@
 //! A run that a host owns, such as `kepler play <project> --hub`. The player shows it and sends the
 //! inputs of the person, but runs no tick of its own: it runs those of the host, with their inputs,
-//! and checks each hash. See [`kepler_replay::live`]. Only the page has a way to a host yet, see
+//! and checks each hash. See [`kepler_replay::live`]. It asks for a seat with [`TAKE`] and `person`,
+//! as with `kepler serve-game`, and the host answers with a role of the project or with [`WATCH`]. Only the page has a way to a host yet, see
 //! `web.rs`.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use crate::join::{WATCH, seat_of};
 use kepler_replay::live::{Start, Step};
 use serde::de::DeserializeOwned;
 use std::collections::VecDeque;
@@ -39,6 +41,8 @@ pub struct Live<I> {
     /// Whether the state came.
     pub is_joined: bool,
     pub steps: VecDeque<Step<I>>,
+    /// The person's player and role, once the host gave them.
+    pub seat: Option<(u32, String)>,
     /// Why the run ended, once it did.
     pub over: Option<String>,
     /// Whether the page heard where it ended.
@@ -59,6 +63,7 @@ impl<I: DeserializeOwned> Live<I> {
             start: None,
             is_joined: false,
             steps: VecDeque::new(),
+            seat: None,
             over: None,
             told: false,
         }
@@ -71,6 +76,11 @@ impl<I: DeserializeOwned> Live<I> {
     pub fn hear(&mut self, heard: Heard) -> Result<Then, String> {
         let wrong = |e: serde_json::Error| format!("the host sent something else: {e}");
         match heard {
+            // Before the state or after it.
+            Heard::Text(text) if text.as_bytes() == WATCH => self.seat = None,
+            Heard::Text(text) if seat_of(text.as_bytes()).is_some() => {
+                self.seat = seat_of(text.as_bytes());
+            }
             Heard::Text(text) if !self.is_joined => {
                 self.start = Some(serde_json::from_str(&text).map_err(wrong)?);
             }
@@ -200,6 +210,16 @@ mod tests {
         player.advance(FRAME).unwrap();
         assert_eq!(player.ticks(), 30);
         assert_eq!(player.hash().unwrap(), host.scene.world().hash().unwrap());
+
+        // The host's answer to the page that asked for a seat.
+        assert_eq!(player.seat(), None);
+        let answer = Heard::Text("seat 1 helper".into());
+        pipe.heard.borrow_mut().push(answer);
+        player.advance(Duration::ZERO).unwrap();
+        assert_eq!(player.seat(), Some((1, "helper".into())));
+        pipe.heard.borrow_mut().push(Heard::Text("watch".into()));
+        player.advance(Duration::ZERO).unwrap();
+        assert_eq!(player.seat(), None);
 
         // The person throws a ball. It reaches the run through the host only.
         player.input(vec![ball()]);

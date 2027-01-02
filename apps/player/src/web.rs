@@ -4,6 +4,7 @@ use crate::{
     bubbles,
     figure::{self, Characters},
     follow, hashes,
+    join::TAKE,
     live::{Heard, Link},
     player::Owner,
     remap, window,
@@ -102,7 +103,7 @@ pub fn join(canvas: HtmlCanvasElement, url: String, hash: &str, figures: bool, p
 struct Socket {
     socket: WebSocket,
     heard: Rc<RefCell<Vec<Heard>>>,
-    _closures: [Closure<dyn FnMut(web_sys::Event)>; 2],
+    _closures: [Closure<dyn FnMut(web_sys::Event)>; 3],
 }
 
 impl Socket {
@@ -130,12 +131,17 @@ impl Socket {
             };
             to.borrow_mut().push(Heard::Closed(why));
         });
+        let asks = socket.clone();
+        let open = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            let _ = asks.send_with_str(&format!("{TAKE}person"));
+        });
+        socket.set_onopen(Some(open.as_ref().unchecked_ref()));
         socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
         socket.set_onclose(Some(close.as_ref().unchecked_ref()));
         Ok(Self {
             socket,
             heard,
-            _closures: [message, close],
+            _closures: [message, close, open],
         })
     }
 }

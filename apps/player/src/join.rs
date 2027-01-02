@@ -71,13 +71,11 @@ pub const DRIVE: &[u8] = b"drive";
 /// As `kepler serve-game <project>`: a player asks reliably for a seat with this and `person`, and
 /// the server answers with [`SEAT`], its number and its role, such as `seat 0 pilot`, or with
 /// [`WATCH`] if no role of the project takes it.
-// The page loads no project yet, so it asks for no seat.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub const TAKE: &str = "take ";
 pub const SEAT: &str = "seat ";
 
 /// The number and the role of a [`SEAT`] answer, if `bytes` is one.
-fn seat_of(bytes: &[u8]) -> Option<(u32, String)> {
+pub fn seat_of(bytes: &[u8]) -> Option<(u32, String)> {
     let (number, role) = std::str::from_utf8(bytes)
         .ok()?
         .strip_prefix(SEAT)?
