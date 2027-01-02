@@ -16,7 +16,7 @@
 //! ```
 //! use kepler_ui::{Names, Screen, Values};
 //!
-//! let names = Names { numbers: &["health"], flags: &["won"] };
+//! let names = Names { numbers: &["health"], flags: &["won"], texts: &[] };
 //! let text = r#"{ "kind": "Screen", "name": "Hud", "root": { "text": "Health {health}" } }"#;
 //! let screen = Screen::read("ui/hud.json", text, &names).unwrap();
 //! let mut values = Values::default();
@@ -45,4 +45,6 @@ pub use template::{Part, Template};
 pub struct Names<'a> {
     pub numbers: &'a [&'a str],
     pub flags: &'a [&'a str],
+    /// Values that are words, such as a name. Only a text shows them, as they are.
+    pub texts: &'a [&'a str],
 }

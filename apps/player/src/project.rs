@@ -329,6 +329,7 @@ impl ProjectShow {
         let names = Names {
             numbers: &numbers,
             flags: &flags,
+            texts: &[],
         };
         crate::hud::read(texts, "", &names)
     }

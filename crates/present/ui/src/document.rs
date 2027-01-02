@@ -1,7 +1,7 @@
 //! What a screen document holds, and how it is checked.
 
 use crate::Names;
-use crate::template::Template;
+use crate::template::{Part, Template};
 use serde_json::{Map, Value};
 use std::fmt;
 
@@ -290,14 +290,25 @@ impl Reader<'_> {
     fn text_node(&mut self, map: &Map<String, Value>, path: &str) -> Option<Content> {
         let names = self.names;
         let text = self.text(map, path, "text")?;
-        let text = match Template::parse(&text, |name| names.numbers.contains(&name)) {
+        let text = match Template::parse(&text, |name| {
+            names.numbers.contains(&name) || names.texts.contains(&name)
+        }) {
             Ok(text) => text,
             Err(why) => {
-                let known = list(names.numbers);
+                let known = list(&[names.numbers, names.texts].concat());
                 self.add(&format!("{path}/text"), format!("{why}. Values: {known}"));
                 return None;
             }
         };
+        for part in &text.0 {
+            if let Part::Value { name, decimals } = part
+                && *decimals > 0
+                && names.texts.contains(&name.as_str())
+            {
+                let why = format!("`{name}` is words, which have no digits after the point");
+                self.add(&format!("{path}/text"), why);
+            }
+        }
         let size = self.number(map, path, "size", SIZES);
         let color = self.color(map, path, "color").unwrap_or(WHITE);
         Some(Content::Text {
@@ -463,11 +474,11 @@ fn escape(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Part;
 
     const NAMES: Names<'static> = Names {
         numbers: &["health", "maxHealth"],
         flags: &["won"],
+        texts: &[],
     };
 
     fn read(text: &str) -> Result<Screen, Vec<Problem>> {

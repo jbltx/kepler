@@ -10,6 +10,7 @@ const SIZE: [u32; 2] = [320, 200];
 const NAMES: Names<'static> = Names {
     numbers: &["health"],
     flags: &["won"],
+    texts: &[],
 };
 
 fn gpu() -> Option<Gpu> {

@@ -33,6 +33,7 @@ const SEED: u64 = 7;
 pub const NAMES: Names<'static> = Names {
     numbers: &SCREEN_NUMBERS,
     flags: &SCREEN_FLAGS,
+    texts: &[],
 };
 
 /// The screens of this sample.

@@ -15,6 +15,7 @@ const HEALTH: &str = "ui/hud.json#/root/children/0/children/0/text";
 const NAMES: Names<'static> = Names {
     numbers: &["health", "maxHealth", "energy", "maxEnergy", "charge"],
     flags: &["ready"],
+    texts: &[],
 };
 
 /// A panel with two values, their bars and a line that shows when something is ready.

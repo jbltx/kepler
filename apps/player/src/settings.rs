@@ -320,6 +320,7 @@ preset = "low"
         let names = kepler_ui::Names {
             numbers: &[],
             flags: &FLAGS,
+            texts: &[],
         };
         vec![Screen::read("settings.json", &text, &names).unwrap()]
     }

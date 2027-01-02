@@ -196,6 +196,7 @@ fn the_hud_shows_the_counter_of_the_runtime() {
     let names = kepler_ui::Names {
         numbers: &["seek_caught"],
         flags: &[],
+        texts: &[],
     };
     let screen = kepler_ui::Screen::read("ui/hud.json", &text, &names)
         .unwrap_or_else(|problems| panic!("{problems:?}"));

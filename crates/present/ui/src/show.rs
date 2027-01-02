@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Values {
     numbers: BTreeMap<String, f64>,
     flags: BTreeSet<String>,
+    texts: BTreeMap<String, String>,
 }
 
 impl Values {
@@ -26,6 +27,15 @@ impl Values {
         } else {
             self.flags.remove(name);
         }
+    }
+
+    pub fn set_text(&mut self, name: &str, text: &str) {
+        self.texts.insert(name.into(), text.into());
+    }
+
+    #[must_use]
+    pub fn text(&self, name: &str) -> Option<&str> {
+        self.texts.get(name).map(String::as_str)
     }
 
     #[must_use]
@@ -88,6 +98,27 @@ impl Shown {
 }
 
 impl Screen {
+    /// The values and flags that it reads, so that a game can work out only those.
+    #[must_use]
+    pub fn names(&self) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        let mut nodes = vec![&self.root];
+        while let Some(node) = nodes.pop() {
+            names.extend(node.when.iter().chain(&node.unless).map(String::as_str));
+            match &node.content {
+                Content::Boxes { children, .. } => nodes.extend(children),
+                Content::Text { text, .. } => names.extend(text.names()),
+                Content::Bar { value, max, .. } => {
+                    names.insert(value);
+                    if let Amount::Value(max) = max {
+                        names.insert(max);
+                    }
+                }
+            }
+        }
+        names
+    }
+
     /// What to draw now. `None` if the root is hidden.
     #[must_use]
     pub fn show(&self, values: &Values) -> Option<Shown> {
@@ -116,7 +147,7 @@ fn show(node: &Node, values: &Values) -> Option<Shown> {
             children: children.iter().filter_map(|c| show(c, values)).collect(),
         },
         Content::Text { text, size, color } => ShownContent::Text {
-            text: text.fill(|name| values.number(name)),
+            text: text.fill(|name| values.number(name), |name| values.text(name)),
             size: *size,
             color: *color,
         },
@@ -153,6 +184,7 @@ mod tests {
     const NAMES: Names<'static> = Names {
         numbers: &["health", "maxHealth"],
         flags: &["won", "lost"],
+        texts: &[],
     };
 
     fn screen() -> Screen {
@@ -211,6 +243,36 @@ mod tests {
             [text("Health - of -"), bar(0.0), bar(0.0)]
         );
         assert!(!values.flag("won") && values.number("health").is_none());
+    }
+
+    /// Words are shown as they are, also with braces in them, and only a text takes them.
+    #[test]
+    fn a_text_shows_words() {
+        let names = Names {
+            numbers: &["health"],
+            flags: &["won"],
+            texts: &["name"],
+        };
+        let read = |root: &str| {
+            let text = format!(r#"{{"kind": "Screen", "name": "Over", "root": {root}}}"#);
+            Screen::read("over.json", &text, &names)
+        };
+        let screen = read(r#"{"text": "{name}: {health:1}", "unless": "won"}"#).unwrap();
+        assert_eq!(screen.names(), ["health", "name", "won"].into());
+        let mut values = Values::default();
+        assert_eq!(screen.show(&values).unwrap().content, text("-: -"));
+        values.set_text("name", "{health}");
+        values.set_number("health", 2.0);
+        assert_eq!(screen.show(&values).unwrap().content, text("{health}: 2.0"));
+        for (root, why) in [
+            (r#"{"text": "{name:1}"}"#, "no digits after the point"),
+            (r#"{"bar": "name", "max": 1}"#, "isn't a value"),
+        ] {
+            let problems = read(root).unwrap_err();
+            assert!(problems[0].message.contains(why), "{}", problems[0]);
+        }
+        let bar = read(r#"{"bar": "health", "max": "health", "when": "won"}"#).unwrap();
+        assert_eq!(bar.names(), ["health", "won"].into());
     }
 
     #[test]

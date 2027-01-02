@@ -134,23 +134,25 @@ impl Painter {
         scale: f32,
         atlas: impl FnMut(AtlasChange<'_>),
     ) -> Vec<Quad> {
-        let placed = self.place_tags(tags, view, occluders, size, scale);
-        let mut order: Vec<(&Tag, PlacedTag)> = tags
+        // Each with its layout, which also says how large it is: laying out is most of the work.
+        let mut order: Vec<_> = tags
             .iter()
-            .zip(placed)
-            .filter_map(|(tag, placed)| Some((tag, placed?)))
+            .filter_map(|tag| {
+                let (tree, root) = self.lay_out_tag(tag, scale)?;
+                let layout = tree.layout(root).ok()?;
+                let tag_size = [layout.size.width, layout.size.height];
+                let placed = tags::place(tag, tag_size, view, occluders, size, scale)?;
+                Some((tag, placed, tree, root))
+            })
             .collect();
         // Far to near, so that a nearer bubble covers a farther one. Equal ones keep their order.
         order.sort_by(|a, b| b.1.depth.total_cmp(&a.1.depth));
         let mut boxes = vec![];
         let mut texts = vec![];
-        for (layer, (tag, placed)) in order.iter().enumerate() {
-            let Some((tree, root)) = self.lay_out_tag(tag, scale) else {
-                continue;
-            };
+        for (layer, (tag, placed, tree, root)) in order.iter().enumerate() {
             let (mut quads, first_text) = (vec![], texts.len());
             let origin = [placed.rect[0], placed.rect[1]];
-            walk(&tree, root, &tag.shown, origin, &mut quads, &mut texts);
+            walk(tree, *root, &tag.shown, origin, &mut quads, &mut texts);
             // Past 2^24 tags, neighbours share a layer. A u16 would wrap or panic at 2^16.
             #[allow(clippy::cast_precision_loss)]
             let layer = layer as f32;
@@ -597,6 +599,7 @@ mod tests {
     const NAMES: Names<'static> = Names {
         numbers: &["health"],
         flags: &["won"],
+        texts: &[],
     };
 
     fn screen(root: &str) -> Screen {

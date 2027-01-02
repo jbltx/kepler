@@ -74,9 +74,22 @@ impl Template {
         Ok(Self(parts))
     }
 
-    /// With the values in it. A value that the game doesn't have now shows as `-`.
+    /// The values that it shows.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|part| match part {
+            Part::Text(_) => None,
+            Part::Value { name, .. } => Some(name.as_str()),
+        })
+    }
+
+    /// With the values in it: a number of `value`, or else the words of `words`, as they are. A
+    /// value that the game doesn't have now shows as `-`.
     #[must_use]
-    pub fn fill(&self, value: impl Fn(&str) -> Option<f64>) -> String {
+    pub fn fill<'w>(
+        &self,
+        value: impl Fn(&str) -> Option<f64>,
+        words: impl Fn(&str) -> Option<&'w str>,
+    ) -> String {
         let mut text = String::new();
         for part in &self.0 {
             match part {
@@ -96,7 +109,7 @@ impl Template {
                             text.push_str(&shown);
                         }
                     }
-                    None => text.push('-'),
+                    None => text.push_str(words(name).unwrap_or("-")),
                 },
             }
         }
@@ -122,7 +135,7 @@ mod tests {
 
     #[test]
     fn values_go_into_the_text() {
-        let fill = |text| parse(text).unwrap().fill(value);
+        let fill = |text| parse(text).unwrap().fill(value, |_| None);
         assert_eq!(fill("Health {health} left"), "Health 72 left");
         assert_eq!(fill("{health:1}{health:3}"), "72.572.460");
         assert_eq!(fill("{energy} {energy:1}"), "0 0.0");
@@ -143,8 +156,8 @@ mod tests {
     #[test]
     fn a_value_that_is_missing_now_is_a_dash() {
         let template = parse("{health}").unwrap();
-        assert_eq!(template.fill(|_| None), "-");
-        assert_eq!(template.fill(|_| Some(f64::NAN)), "-");
+        assert_eq!(template.fill(|_| None, |_| None), "-");
+        assert_eq!(template.fill(|_| Some(f64::NAN), |_| None), "-");
     }
 
     #[test]

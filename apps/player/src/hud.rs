@@ -172,6 +172,7 @@ mod tests {
     const NAMES: Names<'static> = Names {
         numbers: &["fuel", "maxFuel"],
         flags: &["done", KEYS],
+        texts: &[],
     };
 
     /// A screen of values with a bar, a line shown by a flag, and one shown with the menu of keys.
