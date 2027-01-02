@@ -1284,7 +1284,9 @@ mod tests {
 
         let rustc = std::env::var_os("RUSTC").map_or_else(|| "rustc".into(), PathBuf::from);
         let host = host_target(&rustc).unwrap();
-        assert!(host.contains(std::env::consts::ARCH), "{host}");
+        // Not its architecture: Rust's own name for it can differ, such as x86 for i686.
+        let parts = host.split('-').count();
+        assert!(parts >= 2 && !host.contains(char::is_whitespace), "{host}");
         let said = host_target(&scratch.join("no-rustc")).unwrap_err();
         assert!(said.starts_with("can't run rustc"), "{said}");
         let said = host_target(&fake_cargo(&scratch, "exit 1")).unwrap_err();
