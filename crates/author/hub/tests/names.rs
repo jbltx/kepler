@@ -10,24 +10,24 @@ use kepler_protocol::{
 use serde_json::json;
 use support::{Agent, Project, edit, insert, path, remove, set};
 
-const LAVA: &str = "playtests/lava.json";
+const ACID: &str = "playtests/acid.json";
 
-fn lava() -> Project {
+fn acid() -> Project {
     let steps = json!({ "steps": [
         { "set": { "Key.S": 1 } },
         { "name": "walk", "advance": 1.6 },
         { "name": "burnt", "expect": "player-1", "attributes": { "Health": 95 } },
     ] });
-    Project::new(&[(LAVA, &steps.to_string())])
+    Project::new(&[(ACID, &steps.to_string())])
 }
 
 fn at(pointer: &str) -> String {
-    format!("{LAVA}#{pointer}")
+    format!("{ACID}#{pointer}")
 }
 
 #[test]
 fn an_edit_and_a_read_can_use_a_name() {
-    let project = lava();
+    let project = acid();
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
     let (base, value) = ada.read(hub, &at("/steps/burnt/attributes/Health"));
@@ -41,7 +41,7 @@ fn an_edit_and_a_read_can_use_a_name() {
         insert(&at("/steps/burnt/tags/0"), json!("Hot")),
     ];
     let now = ada.applied(hub, edit(base, &[&at("/steps/walk")], longer, "longer"));
-    let steps = &project.json(LAVA).unwrap()["steps"];
+    let steps = &project.json(ACID).unwrap()["steps"];
     assert_eq!(steps[1]["advance"], json!(2.0));
     assert_eq!(steps[2]["attributes"]["Health"], json!(90));
     assert_eq!(steps[2]["tags"], json!(["Hot", "Burning"]));
@@ -80,14 +80,14 @@ fn an_edit_and_a_read_can_use_a_name() {
     let now = ada.applied(hub, edit(now, &[], first, "wait first"));
     let gone = vec![remove(&at("/steps/walk"))];
     ada.applied(hub, edit(now, &[], gone, "no walk"));
-    let steps = &project.json(LAVA).unwrap()["steps"];
+    let steps = &project.json(ACID).unwrap()["steps"];
     assert_eq!(steps.as_array().unwrap().len(), 3);
     assert_eq!(steps[2]["name"], json!("burnt"));
 }
 
 #[test]
 fn a_name_that_nobody_has_is_refused() {
-    let project = lava();
+    let project = acid();
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
     let wrong = edit(
@@ -100,20 +100,20 @@ fn a_name_that_nobody_has_is_refused() {
     assert_eq!(refusal.code, Code::BadRequest);
     assert_eq!(
         refusal.message,
-        format!("no element of {LAVA}#/steps is named \"run\"")
+        format!("no element of {ACID}#/steps is named \"run\"")
     );
     let read = Request::Read {
         paths: vec![path(&at("/steps/run"))].try_into().unwrap(),
         workspace: None,
     };
     assert_eq!(ada.code(hub, read), Code::BadRequest);
-    assert!(project.text(LAVA).unwrap().contains("\"walk\""));
+    assert!(project.text(ACID).unwrap().contains("\"walk\""));
 }
 
 /// By its name and by its index, two agents still mean the same step.
 #[test]
 fn a_name_and_an_index_conflict() {
-    let project = lava();
+    let project = acid();
     let hub = &mut project.open();
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let zero = Revision(0);
@@ -137,7 +137,7 @@ fn a_name_and_an_index_conflict() {
     );
     within(&mine, &mut request);
     bob.applied(hub, request);
-    assert!(project.text(LAVA).unwrap().contains("\"walk\""));
+    assert!(project.text(ACID).unwrap().contains("\"walk\""));
 }
 
 fn fork(hub: &mut Hub, agent: &mut Agent) -> WorkspaceId {
@@ -156,7 +156,7 @@ fn within(name: &WorkspaceId, request: &mut Request) {
 /// Changes apply in order, so a name means the element that has it after the earlier ones.
 #[test]
 fn a_name_follows_its_element_through_earlier_changes() {
-    let project = lava();
+    let project = acid();
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
     let changes = vec![
@@ -166,7 +166,7 @@ fn a_name_follows_its_element_through_earlier_changes() {
         set(&at("/steps/walk/advance"), json!(3.0)),
     ];
     ada.applied(hub, edit(Revision(0), &[], changes, "around"));
-    let steps = &project.json(LAVA).unwrap()["steps"];
+    let steps = &project.json(ACID).unwrap()["steps"];
     assert_eq!(steps.as_array().unwrap().len(), 3);
     assert_eq!(steps[1]["advance"], json!(3.0));
     assert_eq!(steps[2]["attributes"]["Health"], json!(80));
@@ -176,7 +176,7 @@ fn a_name_follows_its_element_through_earlier_changes() {
 /// A link names the element that had the name at its revision.
 #[test]
 fn a_link_can_use_a_name() {
-    let project = lava();
+    let project = acid();
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
     let first = vec![insert(

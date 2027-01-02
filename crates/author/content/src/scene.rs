@@ -23,7 +23,7 @@ pub struct Scene {
 pub struct Placement {
     /// Names this entity in saves and playtests.
     pub instance: Option<String>,
-    /// The name of its controller document, such as `Goblin`.
+    /// The name of its controller document, such as `Dummy`.
     pub controller: String,
     /// What to give to [`add_controller`](kepler_ugas::add_controller): that document's
     /// configuration, or a copy with the tags, the team and the Base Values of this placement.

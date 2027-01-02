@@ -1,4 +1,4 @@
-//! Array elements named by their `name`, as in `playtests/lava.json#/steps/burnt`.
+//! Array elements named by their `name`, as in `playtests/acid.json#/steps/burnt`.
 //!
 //! The hub turns each such key into an index before it does anything else with a path. So conflicts,
 //! claims and the log only see indices, and two agents who mean the same step by its name and by its

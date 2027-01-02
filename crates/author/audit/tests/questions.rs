@@ -1,5 +1,5 @@
 //! The questions of issue 112, answered from a log like that of the M1 demo: two agents, `fire`
-//! and `lava`, both want another Health for goblin-1. They talk, conflict and settle on 80. Then
+//! and `acid`, both want another Health for dummy-1. They talk, conflict and settle on 80. Then
 //! some of it is taken back, a workspace is thrown away, and somebody edits a file by hand.
 
 mod support;
@@ -12,16 +12,16 @@ use kepler_protocol::{
 use serde_json::{Value, json};
 use support::{Log, Project, untrusted};
 
-const SCENE: &str = "entities/arena_scene.json";
+const SCENE: &str = "entities/yard_scene.json";
 const CURVE: &str = "entities/damage_by_level_curve.json";
-const HEALTH: &str = "entities/arena_scene.json#/placements/1/attributeOverrides/Health";
-const REGIONS: &str = "entities/arena_scene.json#/regions";
+const HEALTH: &str = "entities/yard_scene.json#/placements/1/attributeOverrides/Health";
+const REGIONS: &str = "entities/yard_scene.json#/regions";
 const DAMAGE: &str = "entities/damage_by_level_curve.json#/points/0/out";
 const THREAD: &str = "e477921e94f73be7d8afe0f8dbbb5d63";
 const TASK: &str = "5c1fb4a0d33e4bb2a1c09e3a7d10a6f2";
 const DECISION: &str = "9a4be1d1c7f04f52b8a3e6d6c2f1e0aa";
 const FIRE_WS: &str = "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f";
-const LAVA_WS: &str = "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a";
+const ACID_WS: &str = "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a";
 const THROWN: &str = "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b";
 const STOPPED: &str = "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c";
 
@@ -39,23 +39,23 @@ struct Demo {
 
 #[derive(Default)]
 struct Seqs {
-    lava_asks: Sequence,
+    acid_asks: Sequence,
     fire_answers: Sequence,
-    lava_agrees: Sequence,
+    acid_agrees: Sequence,
     fire_settles: Sequence,
     fire_plays: Sequence,
-    lava_fails: Sequence,
-    lava_passes: Sequence,
+    acid_fails: Sequence,
+    acid_passes: Sequence,
     fire_checks: Sequence,
     crash: Sequence,
     later_check: Sequence,
     task: Sequence,
     task_done: Sequence,
     decided: Sequence,
-    lava_goal: Sequence,
+    acid_goal: Sequence,
     fire_goal: Sequence,
     fire_claim: Sequence,
-    lava_claim: Sequence,
+    acid_claim: Sequence,
 }
 
 fn value_link(path: &str, revision: u64) -> Value {
@@ -72,18 +72,18 @@ fn demo() -> Demo {
     );
     seqs.fire_goal = log.add(
         "fire",
-        json!({ "type": "opened", "goal": untrusted("fireball 40 at level 1, goblin-1 Health 70") }),
+        json!({ "type": "opened", "goal": untrusted("spark 40 at level 1, dummy-1 Health 70") }),
     );
-    seqs.lava_goal = log.add(
-        "lava",
-        json!({ "type": "opened", "goal": untrusted("a second lava region, goblin-1 Health 100") }),
+    seqs.acid_goal = log.add(
+        "acid",
+        json!({ "type": "opened", "goal": untrusted("a second acid region, dummy-1 Health 100") }),
     );
     log.found(
         SCENE,
         json!({
             "placements": [
                 { "instanceId": "player-1" },
-                { "instanceId": "goblin-1", "attributeOverrides": { "Health": 50 } },
+                { "instanceId": "dummy-1", "attributeOverrides": { "Health": 50 } },
             ],
             "regions": [],
         }),
@@ -100,90 +100,90 @@ fn demo() -> Demo {
             "c8985b17ae9ed29b08135354ae69cbe1",
             "fire",
             &[CURVE, SCENE],
-            "Fireball 40 dmg at level 1, goblin-1 Health 70.",
+            "Spark 40 dmg at level 1, dummy-1 Health 70.",
         ),
     );
-    seqs.lava_claim = log.add(
-        "lava",
+    seqs.acid_claim = log.add(
+        "acid",
         claim(
             "8878034b2912bc418bc26274324cd9be",
-            "lava",
+            "acid",
             &[SCENE],
-            "Adding a second lava region and goblin-1 Health.",
+            "Adding a second acid region and dummy-1 Health.",
         ),
     );
     seqs.task = log.add_as(
         "watch",
         "reviewer",
         json!({ "type": "taskAdded", "task": {
-            "id": TASK, "by": "watch", "title": untrusted("goblin-1 takes two fireballs"),
+            "id": TASK, "by": "watch", "title": untrusted("dummy-1 takes two sparks"),
             "doneWhen": untrusted("a playtest shows it"), "state": "open",
         } }),
     );
     log.pass(30);
     log.fork(FIRE_WS, "fire");
-    log.fork(LAVA_WS, "lava");
-    seqs.lava_asks = log.said(
-        "lava",
+    log.fork(ACID_WS, "acid");
+    seqs.acid_asks = log.said(
+        "acid",
         "fire",
         THREAD,
-        "I'm setting goblin-1 Health to 100. You plan 70. What's your reason?",
+        "I'm setting dummy-1 Health to 100. You plan 70. What's your reason?",
         json!([value_link(HEALTH, 0)]),
     );
     log.pass(45);
     seqs.fire_answers = log.said(
         "fire",
-        "lava",
+        "acid",
         THREAD,
-        "70 gives two fireballs; 100 would need three. 80 also works.",
+        "70 gives two sparks; 100 would need three. 80 also works.",
         json!([]),
     );
     log.edit_in(
         FIRE_WS,
         &[(DAMAGE, json!(40)), (HEALTH, json!(70))],
-        "two fireballs kill goblin-1",
+        "two sparks kill dummy-1",
         json!([{ "type": "task", "task": TASK }]),
     );
     seqs.fire_plays = log.played(
         "fire",
-        Some("playtests/cast-fireball.json"),
+        Some("playtests/cast-spark.json"),
         Some(FIRE_WS),
         None,
     );
     log.edit_in(
-        LAVA_WS,
-        &[(HEALTH, json!(100)), (REGIONS, json!(["LavaLeft"]))],
-        "goblin-1 lasts",
+        ACID_WS,
+        &[(HEALTH, json!(100)), (REGIONS, json!(["AcidLeft"]))],
+        "dummy-1 lasts",
         json!([]),
     );
-    seqs.lava_fails = log.played(
-        "lava",
-        Some("playtests/cast-fireball.json"),
-        Some(LAVA_WS),
-        Some("Health of goblin-1 is 100, expected 60"),
+    seqs.acid_fails = log.played(
+        "acid",
+        Some("playtests/cast-spark.json"),
+        Some(ACID_WS),
+        Some("Health of dummy-1 is 100, expected 60"),
     );
     log.pass(60);
     let first_merge = log.merge(
         "fire",
         &[(HEALTH, json!(70)), (DAMAGE, json!(40))],
-        "Fireball 40 at level 1, goblin-1 Health 70: goblin-1 dies to two fireballs.",
+        "Spark 40 at level 1, dummy-1 Health 70: dummy-1 dies to two sparks.",
         json!([]),
         Some(FIRE_WS),
     );
     log.pass(5);
     let conflict = log.add(
-        "lava",
+        "acid",
         json!({
-            "type": "conflicted", "workspace": LAVA_WS, "submit": true, "base": 0, "revision": 1,
+            "type": "conflicted", "workspace": ACID_WS, "submit": true, "base": 0, "revision": 1,
             "clashes": [{
                 "path": { "untrustedPath": HEALTH }, "revision": 1,
-                "by": { "type": "agent", "agent": "fire", "why": untrusted("two fireballs") },
+                "by": { "type": "agent", "agent": "fire", "why": untrusted("two sparks") },
             }],
         }),
     );
     log.pass(20);
-    seqs.lava_agrees = log.said(
-        "lava",
+    seqs.acid_agrees = log.said(
+        "acid",
         "fire",
         THREAD,
         "Thanks, 80 works for me.",
@@ -192,38 +192,38 @@ fn demo() -> Demo {
     log.pass(10);
     seqs.fire_settles = log.said(
         "fire",
-        "lava",
+        "acid",
         THREAD,
-        "80 is settled. Update cast-fireball.json too.",
-        json!([value_link("playtests/cast-fireball.json", 1)]),
+        "80 is settled. Update cast-spark.json too.",
+        json!([value_link("playtests/cast-spark.json", 1)]),
     );
     seqs.decided = log.add_as(
         "watch",
         "reviewer",
         json!({
-            "type": "decided", "decision": DECISION, "title": untrusted("goblin-1 Health is 80"),
-            "why": untrusted("it lasts, and still dies to two fireballs"),
+            "type": "decided", "decision": DECISION, "title": untrusted("dummy-1 Health is 80"),
+            "why": untrusted("it lasts, and still dies to two sparks"),
         }),
     );
     log.edit_in(
-        LAVA_WS,
+        ACID_WS,
         &[(HEALTH, json!(80))],
         "settled with fire",
         json!([{ "type": "decision", "decision": DECISION }]),
     );
-    seqs.lava_passes = log.played(
-        "lava",
-        Some("playtests/cast-fireball.json"),
-        Some(LAVA_WS),
+    seqs.acid_passes = log.played(
+        "acid",
+        Some("playtests/cast-spark.json"),
+        Some(ACID_WS),
         None,
     );
     log.pass(30);
     let second_merge = log.merge(
-        "lava",
-        &[(HEALTH, json!(80)), (REGIONS, json!(["LavaLeft"]))],
-        "Second lava region on the left; goblin-1 Health 80, settled with fire.",
+        "acid",
+        &[(HEALTH, json!(80)), (REGIONS, json!(["AcidLeft"]))],
+        "Second acid region on the left; dummy-1 Health 80, settled with fire.",
         json!([{ "type": "thread", "thread": THREAD }]),
-        Some(LAVA_WS),
+        Some(ACID_WS),
     );
     log.pass(10);
     seqs.fire_checks = log.played("fire", None, None, None);
@@ -234,9 +234,9 @@ fn demo() -> Demo {
     );
     log.pass(60);
     let regions_back = log.merge(
-        "lava",
+        "acid",
         &[(REGIONS, json!([]))],
-        "too much lava",
+        "too much acid",
         json!([]),
         None,
     );
@@ -257,7 +257,7 @@ fn demo() -> Demo {
         }),
     );
     log.discard(STOPPED);
-    log.add("lava", json!({ "type": "closed" }));
+    log.add("acid", json!({ "type": "closed" }));
     log.add("fire", json!({ "type": "closed" }));
 
     let project = Project::new();
@@ -306,7 +306,7 @@ fn who_set_a_value_when_and_why() {
         panic!("{:?}", audit.edits)
     };
     assert_eq!(second.entry.sequence, demo.second_merge);
-    assert_eq!(agent(&second.entry), "lava");
+    assert_eq!(agent(&second.entry), "acid");
     assert!(why(second).contains("settled with fire"));
     let values = second.value.as_ref().unwrap();
     assert_eq!(
@@ -324,11 +324,11 @@ fn who_set_a_value_when_and_why() {
         .iter()
         .map(|s| &*s.why.untrusted_text)
         .collect();
-    assert_eq!(steps, ["goblin-1 lasts", "settled with fire"]);
+    assert_eq!(steps, ["dummy-1 lasts", "settled with fire"]);
     // And the goals and claims of the authors.
-    assert_eq!(second.goal.as_ref().unwrap().sequence, demo.seqs.lava_goal);
+    assert_eq!(second.goal.as_ref().unwrap().sequence, demo.seqs.acid_goal);
     assert_eq!(first.goal.as_ref().unwrap().sequence, demo.seqs.fire_goal);
-    assert_eq!(sequences(&second.claims), [demo.seqs.lava_claim]);
+    assert_eq!(sequences(&second.claims), [demo.seqs.acid_claim]);
     assert_eq!(sequences(&first.claims), [demo.seqs.fire_claim]);
     assert_eq!(second.taken_back, None);
 
@@ -361,11 +361,11 @@ fn which_thread_decision_or_task_led_to_it() {
     assert_eq!(thread.thread.0, THREAD);
     assert!(thread.linked);
     let s = &demo.seqs;
-    let all = [s.lava_asks, s.fire_answers, s.lava_agrees, s.fire_settles];
+    let all = [s.acid_asks, s.fire_answers, s.acid_agrees, s.fire_settles];
     assert_eq!(sequences(&thread.messages), all);
     assert_eq!(sequences(&second.decisions), [s.decided]);
     assert!(second.tasks.is_empty());
-    // Fire's merge links nothing, but lava's first message links this value. The whole thread
+    // Fire's merge links nothing, but acid's first message links this value. The whole thread
     // comes, also what was said after the merge. The task comes from fire's step in the workspace.
     let thread = &first.threads[0];
     assert!(!thread.linked);
@@ -382,11 +382,11 @@ fn which_playtests_ran_on_it_and_how() {
         panic!()
     };
     let s = &demo.seqs;
-    // Not the failed one in lava's workspace: it ran on 100, before the last step there. Not the
+    // Not the failed one in acid's workspace: it ran on 100, before the last step there. Not the
     // crash in a workspace that had set 90.
     assert_eq!(
         sequences(&second.playtests),
-        [s.lava_passes, s.fire_checks, s.later_check]
+        [s.acid_passes, s.fire_checks, s.later_check]
     );
     assert_eq!(sequences(&first.playtests), [s.fire_plays]);
     let failed = |edit: &Edit| {
@@ -397,12 +397,12 @@ fn which_playtests_ran_on_it_and_how() {
     };
     assert!(!failed(second) && !failed(first));
 
-    // The whole merge played the failed one, before lava changed the Health again.
+    // The whole merge played the failed one, before acid changed the Health again.
     let whole = of(&demo.project, "r2");
     let whole = &whole.edits[0];
     assert_eq!(whole.entry.sequence, demo.second_merge);
     assert_eq!(whole.value, None);
-    assert_eq!(sequences(&whole.playtests), [s.lava_passes, s.fire_checks]);
+    assert_eq!(sequences(&whole.playtests), [s.acid_passes, s.fire_checks]);
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn which_edits_conflicted_and_which_were_taken_back() {
     let [second, first] = &audit.edits[..] else {
         panic!()
     };
-    // Lava's submit ran into fire's merge.
+    // Acid's submit ran into fire's merge.
     assert_eq!(sequences(&second.conflicts), [demo.conflict]);
     assert_eq!(sequences(&first.conflicts), [demo.conflict]);
 
@@ -449,7 +449,7 @@ fn which_edits_conflicted_and_which_were_taken_back() {
     assert!(retro.discarded.iter().all(|d| d.edits == 1));
     assert_eq!(retro.discarded[0].agent.as_ref().unwrap().0, "fire");
     let s = &demo.seqs;
-    assert_eq!(sequences(&retro.failed_playtests), [s.lava_fails, s.crash]);
+    assert_eq!(sequences(&retro.failed_playtests), [s.acid_fails, s.crash]);
     assert_eq!(retro.edits, 4);
 }
 
@@ -461,9 +461,9 @@ fn time_spent_waiting() {
     assert_eq!(waiting.for_answers.count, 3);
     assert_eq!(waiting.for_answers.total, (45 + 85 + 10) * 1000);
     assert_eq!(waiting.for_answers.longest, 85 * 1000);
-    // Fire's last word answers lava, and lava's merge links the thread.
+    // Fire's last word answers acid, and acid's merge links the thread.
     assert!(waiting.unanswered.is_empty());
-    // From lava's conflict to its merge.
+    // From acid's conflict to its merge.
     assert_eq!(waiting.after_conflicts.count, 1);
     assert_eq!(waiting.after_conflicts.total, (20 + 10 + 30) * 1000);
     assert!(waiting.never_merged.is_empty());
@@ -501,13 +501,13 @@ fn what_isnt_an_edit() {
     // A value that nobody changed.
     let still = of(
         &demo.project,
-        "entities/arena_scene.json#/placements/0/instanceId",
+        "entities/yard_scene.json#/placements/0/instanceId",
     );
     assert_eq!(still.value, Some(value(json!("player-1"))));
     assert!(still.edits.is_empty());
     let none = of(&demo.project, "entities/none.json");
     assert_eq!(none.value, Some(Was::Unknown));
-    let gone = of(&demo.project, "entities/arena_scene.json#/nothing");
+    let gone = of(&demo.project, "entities/yard_scene.json#/nothing");
     assert_eq!(gone.value, Some(Was::Nothing));
 }
 
@@ -550,10 +550,10 @@ fn refused_calls_count_by_kind() {
             refused("edit", Some("notAllowed"), Some(".kepler/x.json")),
         ),
         log.add("fire", refused("edit", Some("notAllowed"), Some(HEALTH))),
-        log.add("lava", refused("claim", Some("claimed"), None)),
-        log.add("lava", refused("edit", Some("claimed"), Some(SCENE))),
-        log.add("lava", refused("settle", Some("badRequest"), Some(HEALTH))),
-        log.add("lava", refused("release", Some("notFound"), None)),
+        log.add("acid", refused("claim", Some("claimed"), None)),
+        log.add("acid", refused("edit", Some("claimed"), Some(SCENE))),
+        log.add("acid", refused("settle", Some("badRequest"), Some(HEALTH))),
+        log.add("acid", refused("release", Some("notFound"), None)),
         log.add("fire", refused("games", Some("unsupported"), None)),
         log.add("fire", refused("submit", None, None)),
         log.add(
@@ -589,28 +589,28 @@ fn a_closing_word_waits_for_nothing() {
     let log = &mut Log::default();
     log.found(SCENE, json!({ "regions": [] }));
     let (asked, closed, ignored) = ("a1", "a2", "a3");
-    log.said("lava", "fire", asked, "Can I take the regions?", json!([]));
+    log.said("acid", "fire", asked, "Can I take the regions?", json!([]));
     log.pass(5);
-    log.said("fire", "lava", asked, "Yes.", json!([]));
+    log.said("fire", "acid", asked, "Yes.", json!([]));
     log.pass(5);
     // Fire answered, so this answers fire and waits for nothing.
-    log.said("lava", "fire", asked, "Done, thanks.", json!([]));
-    let settled = log.said("lava", "fire", closed, "I set them.", json!([]));
+    log.said("acid", "fire", asked, "Done, thanks.", json!([]));
+    let settled = log.said("acid", "fire", closed, "I set them.", json!([]));
     log.merge(
-        "lava",
-        &[(REGIONS, json!(["LavaLeft"]))],
+        "acid",
+        &[(REGIONS, json!(["AcidLeft"]))],
         "regions",
         json!([{ "type": "thread", "thread": closed }]),
         None,
     );
     // Nobody wrote in this thread before, and nothing settled it.
-    let waits = log.said("lava", "fire", ignored, "And the curve?", json!([]));
+    let waits = log.said("acid", "fire", ignored, "And the curve?", json!([]));
     let project = Project::new();
     project.write(log);
     let waiting = retro(&project.past()).unwrap().waiting;
     assert_eq!(waiting.unanswered, [waits]);
     assert!(!waiting.unanswered.contains(&settled));
-    // Fire's answer, and lava's closing word to it.
+    // Fire's answer, and acid's closing word to it.
     assert_eq!(waiting.for_answers.count, 2);
 }
 
@@ -625,23 +625,23 @@ fn a_second_thread_on_one_value() {
     );
     let (first, second, later) = ("t1", "t2", "t3");
     log.said(
-        "lava",
+        "acid",
         "fire",
         first,
         "100?",
         json!([value_link(HEALTH, 0)]),
     );
-    log.said("fire", "lava", first, "70.", json!([]));
+    log.said("fire", "acid", first, "70.", json!([]));
     // The whole scene holds the Health.
     let beside = log.said(
         "fire",
-        "lava",
+        "acid",
         second,
         "About the scene",
         json!([value_link(SCENE, 0)]),
     );
     log.said(
-        "lava",
+        "acid",
         "fire",
         first,
         "Again",
@@ -650,7 +650,7 @@ fn a_second_thread_on_one_value() {
     log.merge("fire", &[(HEALTH, json!(70))], "70", json!([]), None);
     // Both are closed now.
     log.said(
-        "lava",
+        "acid",
         "fire",
         later,
         "Why 70?",
@@ -679,16 +679,16 @@ fn a_thread_that_decided_after_the_edit() {
     let (kept, next) = ("k1", "k2");
     log.merge("fire", &[(HEALTH, json!(70))], "70", json!([]), None);
     let asks = log.said(
-        "lava",
+        "acid",
         "fire",
         kept,
         "Keep 70?",
         json!([value_link(HEALTH, 1)]),
     );
-    let decides = log.said("fire", "lava", kept, "Yes, keep it.", json!([]));
-    log.merge("lava", &[(HEALTH, json!(80))], "80", json!([]), None);
+    let decides = log.said("fire", "acid", kept, "Yes, keep it.", json!([]));
+    log.merge("acid", &[(HEALTH, json!(80))], "80", json!([]), None);
     log.said(
-        "lava",
+        "acid",
         "fire",
         next,
         "Now 80",

@@ -43,7 +43,7 @@ fn say(to: Recipient, message: &str) -> Request {
 
 fn add_task() -> Request {
     Request::AddTask {
-        title: text("a lava block"),
+        title: text("an acid block"),
         done_when: text("it burns"),
     }
 }
@@ -1195,10 +1195,10 @@ fn tasks_and_decisions_can_change_with_git() {
         ada.code(hub, update(&id, TaskState::Taken(agent("ada")))),
         Code::NotAllowed
     );
-    project.write(&file, &old.replace("lava", "water"));
+    project.write(&file, &old.replace("acid", "ice"));
     let brief = ada.brief(hub);
     let tasks = &brief.tasks;
-    assert_eq!(tasks[0].title.untrusted_text, "a water block");
+    assert_eq!(tasks[0].title.untrusted_text, "an ice block");
     assert_eq!(tasks[0].state, TaskState::Open);
     // Nobody vouches for either change, so the log names the file and no author.
     let found: Vec<_> = brief.news.iter().filter(|e| is_outside(e)).collect();
@@ -1250,10 +1250,10 @@ fn a_task_that_came_with_git_is_in_the_log() {
         let id = task(ada.call(hub, add_task()));
         let file = format!(".kepler/tasks/{id}.json");
         let text = project.text(&file).unwrap();
-        project.write(&file, &text.replace("lava", "water"));
+        project.write(&file, &text.replace("acid", "ice"));
         ada.brief(hub)
     };
-    assert_eq!(before.tasks[0].title.untrusted_text, "a water block");
+    assert_eq!(before.tasks[0].title.untrusted_text, "an ice block");
     let hub = &mut project.open();
     let after = Agent::join(hub, "bob").brief(hub);
     assert_eq!(
@@ -1395,7 +1395,7 @@ fn a_hub_without_a_game_refuses_playtests() {
     let project = Project::new(&[]);
     let hub = &mut project.open();
     let request = Request::Playtest {
-        scene: "arena".into(),
+        scene: "yard".into(),
         script: Script::new(None, vec![]).unwrap(),
         workspace: None,
     };
@@ -1668,12 +1668,12 @@ fn a_document_is_read_only_up_to_its_limit() {
 /// and after a restart.
 #[test]
 fn an_edit_of_yaml_keeps_its_comments() {
-    let file = "game/goblin.yaml";
-    let text = "# Weak on purpose\nhealth: 60 # was 80\nname: Goblin\n";
+    let file = "game/dummy.yaml";
+    let text = "# Weak on purpose\nhealth: 60 # was 80\nname: Dummy\n";
     let project = Project::new(&[(file, text)]);
     let mut hub = project.open();
     let mut ada = Agent::join(&mut hub, "ada");
-    let health = "game/goblin.yaml#/health";
+    let health = "game/dummy.yaml#/health";
     let (base, value) = ada.read(&mut hub, health);
     assert_eq!(value, Some(json!(60)));
     ada.applied(&mut hub, edit(base, &[], vec![set(health, json!(70))], "x"));
@@ -1692,7 +1692,7 @@ fn an_edit_of_yaml_keeps_its_comments() {
     let mut request = edit(
         base,
         &[health],
-        vec![set("game/goblin.yaml#/name", json!("Orc"))],
+        vec![set("game/dummy.yaml#/name", json!("Orc"))],
         "x",
     );
     if let Request::Edit { workspace: to, .. } = &mut request {
@@ -1708,7 +1708,7 @@ fn an_edit_of_yaml_keeps_its_comments() {
             links: vec![],
         },
     );
-    let want = format!("# New\n{}", after.replace("Goblin", "Orc"));
+    let want = format!("# New\n{}", after.replace("Dummy", "Orc"));
     assert_eq!(project.text(file), Some(want));
 
     let several = "a: 1\n---\na: 2\n";

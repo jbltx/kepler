@@ -5,7 +5,7 @@
 //!   { "set": { "Key.S": 1 } },
 //!   { "advance": 1.6 },
 //!   { "name": "burnt", "expect": "player-1", "attributes": { "Health": 95 }, "tags": ["State.Debuff.Burning"] },
-//!   { "observe": "in-lava" }
+//!   { "observe": "in-acid" }
 //! ] }
 //! ```
 //!

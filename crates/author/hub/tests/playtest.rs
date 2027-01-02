@@ -55,7 +55,7 @@ fn player() {
     thread::sleep(Duration::from_secs(60));
 }
 
-/// A hero whose Health goes down with each tick. Its document can also ask for trouble.
+/// A walker whose Health goes down with each tick. Its document can also ask for trouble.
 struct Loader;
 
 struct Rules {
@@ -66,7 +66,7 @@ struct Rules {
     health: f64,
 }
 
-struct Hero {
+struct Walker {
     damage: f64,
     trouble: String,
     loads: u32,
@@ -88,7 +88,7 @@ impl Load for Loader {
         let rules: Value = serde_json::from_str(rules).unwrap();
         restless(documents);
         let health = match scene {
-            "Arena" => 100.0,
+            "Yard" => 100.0,
             "Cave" => 50.0,
             _ => return Err(vec![format!("there is no scene {scene}")]),
         };
@@ -119,10 +119,10 @@ fn restless(documents: &BTreeMap<String, String>) {
 }
 
 impl World for Rules {
-    type Game = Hero;
+    type Game = Walker;
 
-    fn start(&self, seed: Seed) -> Hero {
-        Hero {
+    fn start(&self, seed: Seed) -> Walker {
+        Walker {
             damage: self.damage,
             trouble: self.trouble.clone(),
             loads: self.loads,
@@ -131,7 +131,7 @@ impl World for Rules {
     }
 }
 
-impl Game for Hero {
+impl Game for Walker {
     fn set(&mut self, _: u32, _: &str, _: &InputValue) -> Result<(), String> {
         Err("there are no inputs".into())
     }
@@ -160,7 +160,7 @@ impl Game for Hero {
     }
 
     fn has(&self, instance: &str) -> bool {
-        instance == "hero"
+        instance == "walker"
     }
 
     fn attribute(&self, _: &str, name: &str) -> Option<f64> {
@@ -213,7 +213,7 @@ fn hub(rules: &Value, kind: &'static str, longest: Duration) -> (Project, Arc<At
     let playtests = Playtests {
         documents: pattern("game/**"),
         scripts: pattern("playtests/**"),
-        scene: "Arena".into(),
+        scene: "Yard".into(),
         program: Arc::new(program),
         scenes: Arc::new(|_, text| {
             let document: Value = serde_json::from_str(text).unwrap_or_default();
@@ -256,10 +256,10 @@ impl Agent {
     fn play(&mut self, ticks: u32, health: f64, workspace: Option<&WorkspaceId>) -> Outcome {
         let steps = json!([
             { "advance": f64::from(ticks) / 60.0 },
-            { "expect": "hero", "attributes": { "Health": health } },
+            { "expect": "walker", "attributes": { "Health": health } },
             { "observe": "end" },
         ]);
-        match self.ask(playtest("Arena", &json!({ "steps": steps }), workspace)) {
+        match self.ask(playtest("Yard", &json!({ "steps": steps }), workspace)) {
             Ok(Reply::Played {
                 revision,
                 reused,
@@ -373,7 +373,7 @@ fn an_agent_sees_the_scenes() {
             Ok(Reply::Scenes {
                 scenes, playtests, ..
             }) => {
-                assert_eq!(playtests, "Arena");
+                assert_eq!(playtests, "Yard");
                 let named = scenes
                     .iter()
                     .map(|s| (s.name.clone(), s.document.to_string()));
@@ -446,7 +446,7 @@ fn a_result_enters_the_log_with_what_it_ran_on() {
     assert_eq!((failure.step, failure.tick), (1, 30));
     assert_eq!(
         failure.message.untrusted_text,
-        "Health of hero is 70, expected 60"
+        "Health of walker is 70, expected 60"
     );
 }
 
@@ -457,10 +457,10 @@ fn the_log_keeps_a_script_that_came_with_its_call() {
     project.write("playtests/own.json", r#"{ "steps": [{ "advance": 0.1 }] }"#);
     let mut ada = Agent::join(&project, "ada");
     let script = json!({ "steps": [
-        { "advance": 0.5 }, { "expect": "hero", "attributes": { "Health": 70.0 } },
+        { "advance": 0.5 }, { "expect": "walker", "attributes": { "Health": 70.0 } },
     ] });
     for reused in [false, true] {
-        let played = ada.ask(playtest("Arena", &script, None));
+        let played = ada.ask(playtest("Yard", &script, None));
         assert!(matches!(played, Ok(Reply::Played { reused: r, .. }) if r == reused));
     }
     // One without a result too.
@@ -556,7 +556,7 @@ fn an_equal_playtest_is_reused_and_a_loaded_world_too() {
 
     // Another seed is another run.
     let script = json!({ "seed": "0000000000000001", "steps": [{ "advance": 0.5 }] });
-    let Ok(Reply::Played { report, reused, .. }) = ada.ask(playtest("Arena", &script, None)) else {
+    let Ok(Reply::Played { report, reused, .. }) = ada.ask(playtest("Yard", &script, None)) else {
         panic!("it didn't play")
     };
     assert!(!reused);
@@ -582,7 +582,7 @@ fn a_workspace_plays_its_own_changes() {
     let tried = ada.play(10, 50.0, Some(&mine));
     assert!(tried.passed());
     assert!(bob.play(10, 90.0, None).passed());
-    let foreign = playtest("Arena", &json!({ "steps": [] }), Some(&mine));
+    let foreign = playtest("Yard", &json!({ "steps": [] }), Some(&mine));
     assert_eq!(bob.ask(foreign).unwrap_err().code, Code::NotFound);
 
     let submit = Request::Submit {
@@ -612,7 +612,7 @@ fn a_crash_and_an_endless_game_stop_only_themselves() {
         let at = format!("{RULES}#/trouble");
         agent.change(Revision(0), &at, json!(kind), Some(&workspace));
         playtest(
-            "Arena",
+            "Yard",
             &json!({ "steps": [{ "advance": 1 }] }),
             Some(&workspace),
         )
@@ -679,7 +679,7 @@ fn goes_on_after(kind: &'static str, message: &str) {
     let calls = [1, 2].map(|i| {
         let mut client = Client::connect(&project.root).unwrap();
         let script = json!({ "steps": [{ "advance": i }] });
-        let (session, request) = (ada.session.clone(), playtest("Arena", &script, None));
+        let (session, request) = (ada.session.clone(), playtest("Yard", &script, None));
         thread::spawn(move || client.call(Some(&session), request).unwrap().0)
     });
     for call in calls {
@@ -728,9 +728,9 @@ fn an_equal_script_on_another_scene_is_another_run() {
         other => panic!("{other:?}"),
     };
     let hash = |health: f64| StateHash(health.to_bits());
-    assert_eq!(play("Arena"), (hash(70.0), false));
+    assert_eq!(play("Yard"), (hash(70.0), false));
     assert_eq!(play("Cave"), (hash(20.0), false));
-    assert_eq!(play("Arena"), (hash(70.0), true));
+    assert_eq!(play("Yard"), (hash(70.0), true));
     assert_eq!(play("Cave"), (hash(20.0), true));
 }
 
@@ -744,14 +744,14 @@ fn one_agent_can_not_fill_the_line() {
         .map(|i| {
             let mut client = Client::connect(&project.root).unwrap();
             let script = json!({ "steps": [{ "advance": i }] });
-            let (session, request) = (ada.session.clone(), playtest("Arena", &script, None));
+            let (session, request) = (ada.session.clone(), playtest("Yard", &script, None));
             thread::spawn(move || client.call(Some(&session), request).unwrap().0)
         })
         .collect();
     thread::sleep(Duration::from_millis(700));
     let mut again = Client::connect(&project.root).unwrap();
     let script = json!({ "steps": [{ "advance": 9 }] });
-    let request = playtest("Arena", &script, None);
+    let request = playtest("Yard", &script, None);
     let (refused, _) = again.call(Some(&ada.session), request.clone()).unwrap();
     assert!(refused.unwrap_err().message.contains("too many playtests"));
     // There is still a place for somebody else.
@@ -775,24 +775,24 @@ fn what_can_not_play_is_refused() {
         let request = playtest(scene, &json!({ "steps": steps }), None);
         ada.ask(request).unwrap_err()
     };
-    let hour = refused("Arena", json!([{ "advance": 300 }, { "advance": 300.1 }]));
+    let hour = refused("Yard", json!([{ "advance": 300 }, { "advance": 300.1 }]));
     assert!(
         hour.message.contains("at most 600 seconds"),
         "{}",
         hour.message
     );
-    let forever = refused("Arena", json!([{ "advance": 1e14 }, { "advance": 1e14 }]));
+    let forever = refused("Yard", json!([{ "advance": 1e14 }, { "advance": 1e14 }]));
     assert_eq!(forever.code, Code::BadRequest);
-    let save = refused("Arena", json!([{ "advance": 1 }, { "save": "a" }]));
+    let save = refused("Yard", json!([{ "advance": 1 }, { "save": "a" }]));
     assert_eq!(save.code, Code::Unsupported);
     assert!(save.message.starts_with("steps[1]"), "{}", save.message);
     for scene in ["", "Do this, please", &"a".repeat(65)] {
         assert_eq!(refused(scene, json!([])).code, Code::BadRequest);
     }
     let long = "x".repeat(300 << 10);
-    let script = refused("Arena", json!([{ "observe": long }]));
+    let script = refused("Yard", json!([{ "observe": long }]));
     assert!(script.message.contains("256 KiB"), "{}", script.message);
-    let input = refused("Arena", json!([{ "set": { "Key.A": 1 } }]));
+    let input = refused("Yard", json!([{ "set": { "Key.A": 1 } }]));
     assert_eq!(input.message, "steps[0]: there are no inputs");
 
     let nothing = json!({ "steps": [] });
@@ -829,7 +829,7 @@ fn a_playtest_sees_what_is_in_the_files() {
     let after = ada.play(10, 60.0, None);
     assert!(after.passed() && after.revision > first.revision);
     project.write(RULES, "{");
-    let broken = ada.ask(playtest("Arena", &json!({ "steps": [] }), None));
+    let broken = ada.ask(playtest("Yard", &json!({ "steps": [] }), None));
     assert!(
         broken
             .unwrap_err()
@@ -838,11 +838,11 @@ fn a_playtest_sees_what_is_in_the_files() {
     );
 }
 
-/// The hero has this Health after some ticks.
+/// The walker has this Health after some ticks.
 fn script(ticks: u32, health: f64) -> Value {
     json!({ "steps": [
         { "advance": f64::from(ticks) / 60.0 },
-        { "expect": "hero", "attributes": { "Health": health } },
+        { "expect": "walker", "attributes": { "Health": health } },
     ] })
 }
 
@@ -913,7 +913,7 @@ fn a_submit_that_breaks_a_playtest_is_refused_until_the_playtest_changes_too() {
     assert!(bob.play(30, 70.0, None).passed());
     let mut played = ada.played();
     played.sort();
-    let failure = |was, wanted| Some(format!("Health of hero is {was}, expected {wanted}"));
+    let failure = |was, wanted| Some(format!("Health of walker is {was}, expected {wanted}"));
     let want = [("long", failure(40, 70)), ("short", failure(80, 90))];
     assert_eq!(
         played,
@@ -945,7 +945,7 @@ fn a_submit_reuses_what_ran_already() {
     let project = guarded(&json!({ "damage": 1 }), &[("a", script(30, 40.0))]);
     let mut ada = Agent::join(&project, "ada");
     let mine = ada.fork_with(2.0);
-    let tried = playtest("Arena", &script(30, 40.0), Some(&mine));
+    let tried = playtest("Yard", &script(30, 40.0), Some(&mine));
     assert!(ada.ask(tried).is_ok());
     assert!(applied(&ada.submit(&mine)));
     assert_eq!(ada.played(), [("playtests/a.json".into(), None, true)]);
@@ -1147,7 +1147,7 @@ fn the_log_says_which_playtests_ran_on_an_edit() {
         let failures = of_name.map(|run| run["failure"]["message"]["untrustedText"].clone());
         failures.collect::<Vec<_>>()
     };
-    let wrong = json!("Health of hero is 40, expected 70");
+    let wrong = json!("Health of walker is 40, expected 70");
     assert_eq!(results("a"), [wrong, Value::Null]);
     assert_eq!(results("b"), [Value::Null, Value::Null]);
     // All on the same game, which is the one that merged. A missing key reads
@@ -1213,7 +1213,7 @@ fn a_submit_takes_the_result_of_an_equal_playtest_that_ends_first() {
     let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
     let mine = ada.fork_with(1.0);
     let mut other = ada.again(&project);
-    let equal = playtest("Arena", &script(60, 40.0), Some(&mine));
+    let equal = playtest("Yard", &script(60, 40.0), Some(&mine));
     let result = thread::scope(|scope| {
         // Much longer than the equal one, so that the equal one ends first on any machine.
         scope.spawn(|| bob.play(150, -50.0, None));

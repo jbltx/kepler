@@ -305,7 +305,7 @@ mod tests {
             assert_eq!(is_address(good), Ok(true), "{good}");
         }
         for folder in [
-            "../blocks",
+            "../shelf",
             "/srv/blocks",
             "blocks",
             "a@b/blocks",

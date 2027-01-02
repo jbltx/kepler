@@ -32,8 +32,8 @@ modifiers:
 ";
 const CURVE: &str = "kind: Curve\nname: Heat\npoints:\n  - { in: 1, out: 1 }\n";
 const WALK: &str = r#"{ "steps": [{ "advance": 1.0 }] }"#;
-const LAVA: &str = r#"
-name = "lava"
+const ACID: &str = r#"
+name = "acid"
 version = "1.0.0"
 about = "Ground that burns."
 license = "MIT"
@@ -51,10 +51,10 @@ fn files(list: &[(&str, &str)]) -> Files {
         .collect()
 }
 
-fn lava() -> Files {
+fn acid() -> Files {
     files(&[
-        ("block.toml", LAVA),
-        ("KB.md", "# Lava\n"),
+        ("block.toml", ACID),
+        ("KB.md", "# Acid\n"),
         ("entities/burn.yaml", BURN),
         ("entities/heat.yaml", CURVE),
         ("playtests/walk.json", WALK),
@@ -70,7 +70,7 @@ fn origin(from: &str) -> Origin {
 
 /// The next version, with parts of its files changed. The version changes too.
 fn next(changes: &[(&str, &str, &str)]) -> Files {
-    let mut files = lava();
+    let mut files = acid();
     for (name, from, to) in [("block.toml", "1.0.0", "1.1.0")].iter().chain(changes) {
         change(&mut files, name, from, to);
     }
@@ -96,7 +96,7 @@ fn after(mut game: Files, texts: &BTreeMap<String, Option<String>>) -> Files {
 
 /// A game with the first version.
 fn game() -> Files {
-    game_with(lava())
+    game_with(acid())
 }
 
 fn game_with(block: Files) -> Files {
@@ -160,7 +160,7 @@ fn an_update_keeps_what_the_game_changed() {
     assert_eq!(updated["entities/burn.yaml"], burn);
     assert!(updated["entities/heat.yaml"].contains("out: 2"));
     assert_eq!(updated["entities/scene.yaml"], game["entities/scene.yaml"]);
-    let kept = Game::new(updated.clone()).kept("lava").unwrap();
+    let kept = Game::new(updated.clone()).kept("acid").unwrap();
     assert_eq!(
         (kept.block, kept.origin),
         (Block::from_files(new.clone()).unwrap(), origin("new"))
@@ -205,7 +205,7 @@ fn a_conflict_changes_nothing_until_somebody_picks_a_side() {
     }
     let result = try_update(new, &game, &[("entities/bun.yaml", Side::Mine)]);
     let why = result.unwrap_err().to_string();
-    assert_eq!(why, "`lava` has no file \"entities/bun.yaml\"");
+    assert_eq!(why, "`acid` has no file \"entities/bun.yaml\"");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn files_come_and_go() {
     let root = folder("update-case");
     write(&root, &game());
     Game::read(&root).unwrap().write(&root, &done.plan).unwrap();
-    assert!(Game::read(&root).unwrap().kept("lava").is_ok());
+    assert!(Game::read(&root).unwrap().kept("acid").is_ok());
     let names = fs::read_dir(root.join("entities")).unwrap();
     let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
     assert!(
@@ -272,7 +272,7 @@ fn an_update_leaves_a_file_alone_that_the_game_did_not_take() {
             without: [file.to_owned()].into(),
             ..Targets::default()
         };
-        let block = Block::from_files(lava()).unwrap();
+        let block = Block::from_files(acid()).unwrap();
         let plan = add(&block, &Game::new(game.clone()), &origin("old"), &into).unwrap();
         let mut game = after(game, &plan.texts);
 
@@ -288,7 +288,7 @@ fn an_update_leaves_a_file_alone_that_the_game_did_not_take() {
             assert!(!update.plan.texts.contains_key(file), "{own:?}");
             game = after(game, &update.plan.texts);
             assert_eq!(game.get(file).map(String::as_str), own);
-            let kept = Game::new(game.clone()).kept("lava").unwrap();
+            let kept = Game::new(game.clone()).kept("acid").unwrap();
             assert_eq!(kept.without, into.without);
             assert_eq!(kept.block, Block::from_files(version).unwrap());
         }
@@ -329,7 +329,7 @@ fn a_new_file_that_the_game_already_has_stays_the_games() {
         let game = after(game, &update.plan.texts);
         let expected = if given { WALK } else { own };
         assert_eq!(game[file], expected);
-        let kept = Game::new(game.clone()).kept("lava").unwrap();
+        let kept = Game::new(game.clone()).kept("acid").unwrap();
         assert_eq!(kept.without.contains(file), !given);
 
         let changed = try_update(with("1.2.0", &newer), &game, &[]).unwrap();
@@ -345,11 +345,11 @@ fn a_new_file_that_the_game_already_has_stays_the_games() {
 #[test]
 fn an_origin_from_before_the_list_of_left_out_files_still_works() {
     let mut game = game();
-    let file = "blocks/lava/origin.json";
+    let file = "blocks/acid/origin.json";
     let written: serde_json::Value = serde_json::from_str(&game[file]).unwrap();
     let old = serde_json::json!({ "from": "old", "sha256": written["sha256"] });
     game.insert(file.into(), old.to_string());
-    let kept = Game::new(game.clone()).kept("lava").unwrap();
+    let kept = Game::new(game.clone()).kept("acid").unwrap();
     assert_eq!((kept.origin, kept.without), (origin("old"), [].into()));
 
     let new = next(&[("entities/heat.yaml", "out: 1", "out: 2")]);
@@ -362,23 +362,23 @@ fn an_origin_from_before_the_list_of_left_out_files_still_works() {
 fn an_update_that_can_not_work_is_refused() {
     let new = next(&[]);
     let mut changed = game();
-    change(&mut changed, "blocks/lava/KB.md", "Lava", "Water");
+    change(&mut changed, "blocks/acid/KB.md", "Acid", "Water");
     let why = refused(new.clone(), &changed);
     assert!(
-        why.starts_with("somebody changed a file in blocks/lava/"),
+        why.starts_with("somebody changed a file in blocks/acid/"),
         "{why}"
     );
 
     let mut none = game();
-    none.remove("blocks/lava/origin.json");
-    assert_eq!(refused(new.clone(), &none), "the game has no `lava`");
+    none.remove("blocks/acid/origin.json");
+    assert_eq!(refused(new.clone(), &none), "the game has no `acid`");
 
     let done = try_update(new, &game(), &[]).unwrap();
     let newer = after(game(), &done.plan.texts);
-    let why = refused(lava(), &newer);
+    let why = refused(acid(), &newer);
     assert_eq!(
         why,
-        "the game has 1.1.0 of `lava`, which is newer than 1.0.0"
+        "the game has 1.1.0 of `acid`, which is newer than 1.0.0"
     );
 
     let why = refused(
@@ -401,7 +401,7 @@ fn an_update_that_can_not_work_is_refused() {
 fn an_update_never_leaves_a_game_that_can_not_be_read_again() {
     // Each side is small enough, but not both changes together.
     let walk = "{\n\"steps\": []\n}\n";
-    let mut old = lava();
+    let mut old = acid();
     old.insert("playtests/walk.json".into(), walk.into());
     let mut game = game_with(old);
     let blank = " ".repeat(MAX_TEXT - walk.len() - 1);
@@ -413,7 +413,7 @@ fn an_update_never_leaves_a_game_that_can_not_be_read_again() {
     assert_eq!(why, limit);
 
     // One more file, and there are too many.
-    let mut game = game_with(lava());
+    let mut game = game_with(acid());
     let there = game.keys().filter(|name| name.starts_with("playtests/"));
     for i in there.count()..100_000 {
         game.insert(format!("playtests/{i}.json"), String::new());
@@ -431,7 +431,7 @@ fn an_update_never_leaves_a_game_that_can_not_be_read_again() {
 #[test]
 fn a_merged_playtest_must_still_be_one() {
     const LONG_WALK: &str = "{\n  \"steps\": [\n    { \"advance\": 1.0 },\n    { \"observe\": \"a\" },\n    { \"advance\": 1.0 }\n  ]\n}\n";
-    let mut block = lava();
+    let mut block = acid();
     block.insert("playtests/walk.json".into(), LONG_WALK.into());
     let mut game = game_with(block.clone());
     // Each side gives the playtest a seed, at another place. Together it has two.
@@ -472,7 +472,7 @@ fn an_update_is_not_written_if_the_game_changed_since() {
             format!("{name}: somebody changed it in the meantime. Try again")
         );
         assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "# theirs\n");
-        let kept = Game::read(&root).unwrap().kept("lava").unwrap();
+        let kept = Game::read(&root).unwrap().kept("acid").unwrap();
         assert_eq!(kept.origin, origin("old"));
     }
 }
@@ -509,13 +509,13 @@ fn git(folder: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
-/// A repository with the lava in `blocks/`, and its address.
+/// A repository with the acid in `blocks/`, and its address.
 fn repository(name: &str) -> (PathBuf, String) {
     let root = folder(name);
-    write(&root.join("blocks/lava"), &lava());
+    write(&root.join("blocks/acid"), &acid());
     git(&root, &["init", "--quiet"]);
     git(&root, &["add", "."]);
-    git(&root, &["commit", "--quiet", "-m", "lava"]);
+    git(&root, &["commit", "--quiet", "-m", "acid"]);
     let address = format!("file://{}", root.display());
     (root, address)
 }
@@ -533,20 +533,20 @@ fn a_repository_is_a_registry() {
     let first = git(&root, &["rev-parse", "HEAD"]);
     assert_eq!(registry.origin().commit.as_ref(), Some(&first));
     assert_eq!(registry.origin().from, address);
-    assert_eq!(registry.names().unwrap(), ["lava"]);
+    assert_eq!(registry.names().unwrap(), ["acid"]);
     assert_eq!(
-        registry.read("lava").unwrap(),
-        Block::from_files(lava()).unwrap()
+        registry.read("acid").unwrap(),
+        Block::from_files(acid()).unwrap()
     );
 
     // The newest commit counts.
     let new = next(&[]);
-    write(&root.join("blocks/lava"), &new);
+    write(&root.join("blocks/acid"), &new);
     git(&root, &["commit", "--quiet", "-am", "more"]);
     let registry = Registry::open(&address).unwrap();
     assert_ne!(registry.origin().commit, Some(first));
     assert_eq!(
-        registry.read("lava").unwrap(),
+        registry.read("acid").unwrap(),
         Block::from_files(new).unwrap()
     );
     assert!(!ran.exists());
@@ -563,19 +563,19 @@ fn a_registry_that_can_not_be_used_says_why() {
     assert_eq!(why, "there is no such folder");
 
     // Without `blocks`, the folder itself is the registry.
-    write(&root.join("fire"), &lava());
-    write(&root.join("lava"), &lava());
+    write(&root.join("fire"), &acid());
+    write(&root.join("acid"), &acid());
     fs::create_dir(root.join("empty")).unwrap();
     fs::write(root.join("README.md"), "").unwrap();
     let registry = Registry::open(root.to_str().unwrap()).unwrap();
-    assert_eq!(registry.names().unwrap(), ["fire", "lava"]);
+    assert_eq!(registry.names().unwrap(), ["acid", "fire"]);
     let why = |name: &str| registry.read(name).unwrap_err().to_string();
     assert_eq!(
         why("fire"),
-        "the block in the folder `fire` says that it is `lava`"
+        "the block in the folder `fire` says that it is `acid`"
     );
     assert_eq!(why("water"), "there is no block `water`");
-    for name in ["../lava", "lava/../lava", "", ".", "/lava", "Lava"] {
+    for name in ["../acid", "acid/../acid", "", ".", "/acid", "Acid"] {
         assert!(
             why(name).ends_with("can't be the name of a block"),
             "{name}"
@@ -588,15 +588,15 @@ fn a_registry_that_can_not_be_used_says_why() {
 fn links_in_a_repository_lead_nowhere() {
     use std::os::unix::fs::symlink;
     let (root, address) = repository("update-git-links");
-    let burn = root.join("blocks/lava/entities/burn.yaml");
+    let burn = root.join("blocks/acid/entities/burn.yaml");
     fs::remove_file(&burn).unwrap();
     symlink("/etc/passwd", &burn).unwrap();
-    symlink("lava", root.join("blocks/fire")).unwrap();
+    symlink("acid", root.join("blocks/fire")).unwrap();
     git(&root, &["add", "."]);
     git(&root, &["commit", "--quiet", "-m", "links"]);
     let registry = Registry::open(&address).unwrap();
-    assert_eq!(registry.names().unwrap(), ["lava"]);
-    let why = registry.read("lava").unwrap_err().to_string();
+    assert_eq!(registry.names().unwrap(), ["acid"]);
+    let why = registry.read("acid").unwrap_err().to_string();
     assert_eq!(
         why,
         "\"entities/burn.yaml\" is a link or a device, not a file"

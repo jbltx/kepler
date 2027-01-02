@@ -539,8 +539,8 @@ mod tests {
         // A valid name, but too long for a pattern `{folder}/**`, and so for any playtest in it.
         let long = format!("playtests/{}", "a".repeat(117));
         let cases: [(&str, Make); 4] = [
-            ("playtests/walk into lava.json", |project, _| {
-                write_playtests(project, &[("walk into lava.json", "{}")]);
+            ("playtests/walk into acid.json", |project, _| {
+                write_playtests(project, &[("walk into acid.json", "{}")]);
             }),
             (&format!("{long}/a.json"), |project, _| {
                 let long = project.0.join("playtests").join("a".repeat(117));

@@ -12,7 +12,7 @@ use kepler_protocol::{
 use serde_json::{Value, json};
 use support::{Agent, Project};
 
-/// One game with a goblin that can be driven and a hero that can't. It writes down each action.
+/// One game with a dummy that can be driven and a walker that can't. It writes down each action.
 #[derive(Default)]
 struct Toy {
     tick: u64,
@@ -28,7 +28,7 @@ fn refusal(code: Code, message: &str) -> Refusal {
 
 impl Toy {
     fn find(game: &GameId, character: &str) -> Result<(), Refusal> {
-        if game.0 != "g" || !["goblin", "hero"].contains(&character) {
+        if game.0 != "g" || !["dummy", "walker"].contains(&character) {
             return Err(refusal(Code::NotFound, "no such game or character"));
         }
         Ok(())
@@ -38,8 +38,8 @@ impl Toy {
 impl Stage for Toy {
     fn drive(&mut self, game: &GameId, character: &str) -> Result<u64, Refusal> {
         Self::find(game, character)?;
-        if character == "hero" {
-            return Err(refusal(Code::NotAllowed, "the hero has its keys"));
+        if character == "walker" {
+            return Err(refusal(Code::NotAllowed, "the walker has its keys"));
         }
         Ok(120)
     }
@@ -81,13 +81,13 @@ fn a_player_drives_one_character_and_the_journal_has_each_decision() {
 
     assert_eq!(pat.code(&mut hub, Request::Sense {}), Code::BadRequest);
     assert_eq!(pat.code(&mut hub, drive("nobody")), Code::NotFound);
-    assert_eq!(pat.code(&mut hub, drive("hero")), Code::NotAllowed);
-    let driving = pat.call(&mut hub, drive("goblin")).unwrap();
+    assert_eq!(pat.code(&mut hub, drive("walker")), Code::NotAllowed);
+    let driving = pat.call(&mut hub, drive("dummy")).unwrap();
     assert_eq!(driving, Reply::Driving { deadline: 120 });
 
     toy.lock().unwrap().tick = 30;
     let sensed = pat.call(&mut hub, Request::Sense {}).unwrap();
-    let sight = json!({ "me": "goblin" });
+    let sight = json!({ "me": "dummy" });
     assert_eq!(sensed, Reply::Sensed { tick: 30, sight });
     let acted = pat.call(&mut hub, act(json!({ "walk": [1, 0] }))).unwrap();
     assert_eq!(acted, Reply::Acted { tick: 30 });
@@ -101,12 +101,12 @@ fn a_player_drives_one_character_and_the_journal_has_each_decision() {
     assert_eq!(pat.code(&mut hub, act(long)), Code::BadRequest);
 
     let journal = toy.lock().unwrap().journal.clone();
-    let goblin = String::from("goblin");
+    let dummy = String::from("dummy");
     assert_eq!(
         journal,
         [
-            (30, goblin.clone(), json!({ "walk": [1, 0] })),
-            (45, goblin, json!("stand")),
+            (30, dummy.clone(), json!({ "walk": [1, 0] })),
+            (45, dummy, json!("stand")),
         ]
     );
 }
@@ -118,13 +118,13 @@ fn a_character_has_one_driver_until_that_session_closes() {
     hub.play_on(Box::new(Toy::default()));
     let mut pat = Agent::join(&mut hub, "pat");
     let mut other = Agent::join(&mut hub, "pat");
-    pat.call(&mut hub, drive("goblin")).unwrap();
+    pat.call(&mut hub, drive("dummy")).unwrap();
     // Taking it again changes nothing.
-    pat.call(&mut hub, drive("goblin")).unwrap();
-    assert_eq!(other.code(&mut hub, drive("goblin")), Code::Claimed);
+    pat.call(&mut hub, drive("dummy")).unwrap();
+    assert_eq!(other.code(&mut hub, drive("dummy")), Code::Claimed);
     assert_eq!(other.code(&mut hub, act(json!("stand"))), Code::BadRequest);
     pat.call(&mut hub, Request::Close {}).unwrap();
-    other.call(&mut hub, drive("goblin")).unwrap();
+    other.call(&mut hub, drive("dummy")).unwrap();
     other.call(&mut hub, act(json!("stand"))).unwrap();
 }
 
@@ -133,13 +133,13 @@ fn only_players_drive_and_only_where_a_game_runs() {
     let project = Project::new(&[]);
     let mut hub = project.open();
     let mut pat = Agent::join(&mut hub, "pat");
-    assert_eq!(pat.code(&mut hub, drive("goblin")), Code::Unsupported);
+    assert_eq!(pat.code(&mut hub, drive("dummy")), Code::Unsupported);
     hub.play_on(Box::new(Toy::default()));
     for name in ["ada", "rev", "cora"] {
         let mut agent = Agent::join(&mut hub, name);
-        for request in [drive("goblin"), Request::Sense {}, act(json!("stand"))] {
+        for request in [drive("dummy"), Request::Sense {}, act(json!("stand"))] {
             assert_eq!(agent.code(&mut hub, request), Code::NotAllowed, "{name}");
         }
     }
-    pat.call(&mut hub, drive("goblin")).unwrap();
+    pat.call(&mut hub, drive("dummy")).unwrap();
 }

@@ -37,11 +37,11 @@ fn text_of(answer: Result<Reply, Refusal>) -> (Revision, Option<String>) {
 
 #[test]
 fn an_agent_reads_and_writes_a_text_file() {
-    let project = Project::new(&[("README.md", "# Arena\r\n\nIt burns. \u{e9}\n")]);
+    let project = Project::new(&[("README.md", "# Yard\r\n\nIt burns. \u{e9}\n")]);
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
     let (base, now) = text_of(ada.call(hub, read_text("README.md", None)));
-    assert_eq!(now.as_deref(), Some("# Arena\r\n\nIt burns. \u{e9}\n"));
+    assert_eq!(now.as_deref(), Some("# Yard\r\n\nIt burns. \u{e9}\n"));
     // Case doesn't count, as for documents.
     let (_, same) = text_of(ada.call(hub, read_text("readme.MD", None)));
     assert_eq!(same, now);
@@ -49,18 +49,18 @@ fn an_agent_reads_and_writes_a_text_file() {
 
     let kb = "# Fire\n\nWhat an agent must know.\n";
     let write = vec![
-        set_text("README.md", "# Arena\n"),
+        set_text("README.md", "# Yard\n"),
         set_text("blocks/fire/KB.md", kb),
         set_text("notes.txt", ""),
     ];
     let revision = ada.applied(hub, edit(base, &[], write, "write the docs"));
-    assert_eq!(project.text("README.md").as_deref(), Some("# Arena\n"));
+    assert_eq!(project.text("README.md").as_deref(), Some("# Yard\n"));
     assert_eq!(project.text("blocks/fire/KB.md").as_deref(), Some(kb));
     assert_eq!(project.text("notes.txt").as_deref(), Some(""));
     let (at, now) = text_of(ada.call(hub, read_text("blocks/fire/KB.md", None)));
     assert_eq!((at, now.as_deref()), (revision, Some(kb)));
     // `read` sees the whole text as one string.
-    assert_eq!(ada.read(hub, "README.md").1, Some(json!("# Arena\n")));
+    assert_eq!(ada.read(hub, "README.md").1, Some(json!("# Yard\n")));
 
     let gone = edit(revision, &[], vec![remove("notes.txt")], "not needed");
     ada.applied(hub, gone);

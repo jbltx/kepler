@@ -168,14 +168,14 @@ fn paths_are_those_that_the_author_wrote() {
 name: Vitals
 attributes:
   Health: {default: full}
-  Mana: {default: 5, colour: blue}
+  Energy: {default: 5, colour: blue}
 ",
     );
     assert_eq!(
         found(&report.problems),
         [
             ("type", "/attributes/Health/default"),
-            ("additionalProperties", "/attributes/Mana"),
+            ("additionalProperties", "/attributes/Energy"),
         ]
     );
     assert_eq!(
@@ -183,13 +183,13 @@ attributes:
         [
             ("spelling", "/attributes"),
             ("spelling", "/attributes/Health/default"),
-            ("spelling", "/attributes/Mana/default"),
+            ("spelling", "/attributes/Energy/default"),
         ]
     );
 
     let report = yaml(
         "kind: Controller
-name: Hero
+name: Walker
 attributeSets:
   - {set: Vitals, initial: {Health: full}}
 ",
@@ -202,7 +202,7 @@ attributeSets:
     // `~` and `/` in a key have to be escaped in a JSON pointer.
     let report = json(
         r#"{"kind": "Scene", "name": "A", "placements": [
-        {"controller": "Hero", "attributeOverrides": {"a/b~c": "x"}}]}"#,
+        {"controller": "Walker", "attributeOverrides": {"a/b~c": "x"}}]}"#,
     );
     let path = "/placements/0/attributeOverrides/a~1b~0c";
     assert_eq!(found(&report.problems), [("type", path)]);
@@ -211,14 +211,14 @@ attributeSets:
 #[test]
 fn a_set_and_an_attribute_of_a_controller_have_a_name() {
     let report =
-        yaml("kind: Controller\nname: Hero\nattributeSets: [{attributes: [{baseValue: 1}]}]\n");
+        yaml("kind: Controller\nname: Walker\nattributeSets: [{attributes: [{baseValue: 1}]}]\n");
     let missing = [
         ("required", "/attributeSets/0"),
         ("required", "/attributeSets/0/attributes/0"),
     ];
     assert_eq!(found(&report.problems), missing);
     let named = "attributeSets: [Vitals, {name: Stats, attributes: [{name: Speed, baseValue: 1}]}]";
-    assert!(yaml(&format!("kind: Controller\nname: Hero\n{named}\n")).is_valid());
+    assert!(yaml(&format!("kind: Controller\nname: Walker\n{named}\n")).is_valid());
 }
 
 #[test]
@@ -372,11 +372,11 @@ fn aliases_repeat_what_their_anchor_holds() {
     let report = yaml("kind: Curve\nname: A\npoints: [&p {in: 1, out: 1}, {in: 2, out: 1}]\n");
     assert!(report.is_valid());
     let report =
-        yaml("kind: Scene\nname: A\nplacements:\n  - &hero {controller: Hero}\n  - *hero\n");
-    let hero = serde_json::json!({"controller": "Hero"});
+        yaml("kind: Scene\nname: A\nplacements:\n  - &walker {controller: Walker}\n  - *walker\n");
+    let walker = serde_json::json!({"controller": "Walker"});
     assert_eq!(
         long_form(&report)["placements"],
-        serde_json::json!([hero, hero])
+        serde_json::json!([walker, walker])
     );
     // An anchor ends with its document.
     let report = yaml("a: &a 1\n---\nb: *a\n");

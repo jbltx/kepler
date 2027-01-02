@@ -43,13 +43,13 @@ pub const KINDS: [(&str, &[&str]); 8] = [
 /// What a block says about itself.
 ///
 /// ```toml
-/// name = "lava"
+/// name = "acid"
 /// version = "1.0.0"
 /// about = "Ground that burns whoever stands on it."
 /// license = "MIT"
 /// adds = [
-///     "entities/lava_burn_effect.yaml",
-///     "playtests/walk-into-lava.json",
+///     "entities/acid_burn_effect.yaml",
+///     "playtests/walk-into-acid.json",
 ///     "systems/heat/Cargo.toml",
 ///     "systems/heat/src/lib.rs",
 /// ]
@@ -60,7 +60,7 @@ pub const KINDS: [(&str, &[&str]); 8] = [
 /// [[insert]]
 /// into = "scene"
 /// list = "regions"
-/// value = { name = "LavaPit", shape = "Sphere", origin = [0, 0, 10], radius = 4 }
+/// value = { name = "AcidPit", shape = "Sphere", origin = [0, 0, 10], radius = 4 }
 ///
 /// [[system]]
 /// name = "Heat"

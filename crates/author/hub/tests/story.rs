@@ -75,7 +75,7 @@ fn two_agents_conflict_and_settle_it() {
     };
 
     // Ada hears it with her next call, whatever that is. She follows the link and answers.
-    ada.read(hub, "scenes/arena.json");
+    ada.read(hub, "scenes/yard.json");
     let (link, message) = match ada.heard()[..] {
         [Event::Said { links, message, .. }] => (links[0].clone(), message),
         ref other => panic!("{other:?}"),
@@ -137,12 +137,12 @@ fn two_agents_conflict_and_settle_it() {
 fn an_edit_moves_on_top_of_others() {
     let project = Project::new(&[
         (BURN, r#"{ "period": 1.0, "damage": 5 }"#),
-        ("scenes/arena.json", r#"{ "blocks": ["floor"] }"#),
+        ("scenes/yard.json", r#"{ "blocks": ["floor"] }"#),
     ]);
     let hub = &mut project.open();
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let (base, _) = ada.read(hub, BURN);
-    bob.read(hub, "scenes/arena.json");
+    bob.read(hub, "scenes/yard.json");
 
     let same_file = |field: &str| {
         let at = format!("{BURN}#/{field}");
@@ -150,13 +150,10 @@ fn an_edit_moves_on_top_of_others() {
     };
     ada.applied(hub, same_file("period"));
     bob.applied(hub, same_file("damage"));
-    let lava = vec![support::insert(
-        "scenes/arena.json#/blocks/-",
-        json!("lava"),
-    )];
+    let acid = vec![support::insert("scenes/yard.json#/blocks/-", json!("acid"))];
     let last = bob.applied(
         hub,
-        edit(base, &["scenes/arena.json"], lava, "a lava block"),
+        edit(base, &["scenes/yard.json"], acid, "an acid block"),
     );
 
     assert_eq!(last, Revision(base.0 + 3));
@@ -165,7 +162,7 @@ fn an_edit_moves_on_top_of_others() {
         Some(json!({ "period": 2, "damage": 2 }))
     );
     assert_eq!(
-        project.json("scenes/arena.json"),
-        Some(json!({ "blocks": ["floor", "lava"] }))
+        project.json("scenes/yard.json"),
+        Some(json!({ "blocks": ["floor", "acid"] }))
     );
 }

@@ -27,11 +27,11 @@ fn files(reply: Reply) -> Option<Vec<(String, String)>> {
 #[test]
 fn a_block_comes_from_a_folder_of_the_project() {
     let project = Project::new(&[
-        ("registry/lava/block.toml", "name = \"lava\"\n"),
-        ("registry/lava/entities/heat.yaml", "kind: TagRegistry\n"),
-        ("registry/lava/.DS_Store", "\0"),
-        ("games/blocks/fire/block.toml", "name = \"fire\"\n"),
-        ("games/fire/block.toml", "name = \"not this one\"\n"),
+        ("registry/acid/block.toml", "name = \"acid\"\n"),
+        ("registry/acid/entities/heat.yaml", "kind: TagRegistry\n"),
+        ("registry/acid/.DS_Store", "\0"),
+        ("other/blocks/fire/block.toml", "name = \"fire\"\n"),
+        ("other/fire/block.toml", "name = \"not this one\"\n"),
         ("registry/file.toml", ""),
         ("big/huge/a.md", &"\"".repeat(3 << 20)),
     ]);
@@ -41,15 +41,15 @@ fn a_block_comes_from_a_folder_of_the_project() {
         Agent::join(hub, "rev"),
         Agent::join(hub, "pat"),
     );
-    let found = files(ada.call(hub, read_block("registry", "lava")).unwrap());
+    let found = files(ada.call(hub, read_block("registry", "acid")).unwrap());
     let expected = [
-        ("block.toml", "name = \"lava\"\n"),
+        ("block.toml", "name = \"acid\"\n"),
         ("entities/heat.yaml", "kind: TagRegistry\n"),
     ];
     let expected = expected.map(|(a, b)| (a.to_owned(), b.to_owned()));
     assert_eq!(found, Some(expected.to_vec()));
     // Its folder `blocks` holds the blocks, as for `kepler block`.
-    let found = files(ada.call(hub, read_block("Games", "fire")).unwrap()).unwrap();
+    let found = files(ada.call(hub, read_block("Other", "fire")).unwrap()).unwrap();
     assert_eq!(found[0].1, "name = \"fire\"\n");
     assert_eq!(
         files(ada.call(hub, read_block("registry", "ice")).unwrap()),
@@ -61,7 +61,7 @@ fn a_block_comes_from_a_folder_of_the_project() {
         let call = Call {
             id: 1,
             session: Some(agent.session.id.clone()),
-            request: read_block(registry, "lava"),
+            request: read_block(registry, "acid"),
         };
         assert!(serde_json::from_value::<Call>(serde_json::to_value(&call).unwrap()).is_err());
         match hub.call(call) {
@@ -74,7 +74,7 @@ fn a_block_comes_from_a_folder_of_the_project() {
     assert_eq!(direct(hub, &ada, "registry#/a"), Code::BadRequest);
 
     let mut code = |agent: &mut Agent, request| agent.call(hub, request).unwrap_err();
-    let refused = code(&mut ada, read_block("nowhere", "lava"));
+    let refused = code(&mut ada, read_block("nowhere", "acid"));
     assert_eq!(refused.code, Code::NotFound);
     assert!(
         refused.message.contains("hub's machine"),
@@ -87,7 +87,7 @@ fn a_block_comes_from_a_folder_of_the_project() {
         assert_eq!(refused.code, Code::BadRequest, "{name}");
     }
     assert_eq!(
-        code(&mut ada, read_block("registry/file.toml", "lava")).code,
+        code(&mut ada, read_block("registry/file.toml", "acid")).code,
         Code::BadRequest
     );
     assert_eq!(
@@ -96,7 +96,7 @@ fn a_block_comes_from_a_folder_of_the_project() {
     );
     // Only who may edit adds a block.
     for agent in [&mut rev, &mut pat] {
-        let refused = code(agent, read_block("registry", "lava"));
+        let refused = code(agent, read_block("registry", "acid"));
         assert_eq!(refused.code, Code::NotAllowed);
     }
 }
@@ -104,14 +104,14 @@ fn a_block_comes_from_a_folder_of_the_project() {
 #[cfg(unix)]
 #[test]
 fn a_block_with_a_link_stays_out() {
-    let project = Project::new(&[("registry/lava/block.toml", "name = \"lava\"\n")]);
+    let project = Project::new(&[("registry/acid/block.toml", "name = \"acid\"\n")]);
     let secret = project.root.join("secret.txt");
     std::fs::write(&secret, "secret").unwrap();
-    let link = project.root.join("registry/lava/KB.md");
+    let link = project.root.join("registry/acid/KB.md");
     std::os::unix::fs::symlink(&secret, link).unwrap();
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
-    let refused = ada.call(hub, read_block("registry", "lava")).unwrap_err();
+    let refused = ada.call(hub, read_block("registry", "acid")).unwrap_err();
     assert_eq!(refused.code, Code::BadRequest);
     assert!(!refused.message.contains("secret"));
 }
@@ -199,23 +199,23 @@ impl Disk for Vanishing {
 #[test]
 fn a_file_that_goes_away_while_the_hub_reads_refuses_the_read() {
     let project = Project::new(&[
-        ("registry/lava/block.toml", "name = \"lava\"\n"),
-        ("registry/lava/heat.yaml", "kind: TagRegistry\n"),
+        ("registry/acid/block.toml", "name = \"acid\"\n"),
+        ("registry/acid/heat.yaml", "kind: TagRegistry\n"),
     ]);
     let disk = Vanishing {
         folder: project.folder(),
         root: project.root.clone(),
-        file: "registry/lava/heat.yaml",
+        file: "registry/acid/heat.yaml",
     };
     let hub = &mut project.try_open(disk).unwrap();
     let mut ada = Agent::join(hub, "ada");
-    let refused = ada.call(hub, read_block("registry", "lava")).unwrap_err();
+    let refused = ada.call(hub, read_block("registry", "acid")).unwrap_err();
     assert_eq!(refused.code, Code::NotFound);
     assert!(refused.message.contains("again"), "{}", refused.message);
     // The read that comes next sees the block as it is now.
-    let found = files(ada.call(hub, read_block("registry", "lava")).unwrap()).unwrap();
+    let found = files(ada.call(hub, read_block("registry", "acid")).unwrap()).unwrap();
     assert_eq!(
         found,
-        [("block.toml".to_owned(), "name = \"lava\"\n".to_owned())]
+        [("block.toml".to_owned(), "name = \"acid\"\n".to_owned())]
     );
 }

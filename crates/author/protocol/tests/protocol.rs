@@ -282,10 +282,10 @@ fn playtests_use_the_ugas_format() {
         { "advance": 1.6 },
         { "expect": "player-1", "attributes": { "Health": 95.0 }, "tags": ["Burning"] },
         { "observe": "burnt" },
-        { "save": "in-lava" },
-        { "load": "in-lava" },
-        { "load": "in-lava", "elapsed": 30.0 },
-        { "destroy": "goblin-1" },
+        { "save": "in-acid" },
+        { "load": "in-acid" },
+        { "load": "in-acid", "elapsed": 30.0 },
+        { "destroy": "dummy-1" },
         { "unload": true },
     ] });
     let parsed: Script = from_value(script.clone()).unwrap();
@@ -581,7 +581,7 @@ fn requests_refuse_what_can_not_mean_anything() {
 fn every_link_can_be_followed() {
     let value = json!({ "type": "value", "path": "e/burn.json#/period", "revision": 4 });
     let replay = json!({ "type": "replay", "replay": "r", "tick": 9 });
-    let instance = json!({ "type": "instance", "game": "g", "instance": "goblin-1", "tick": 9 });
+    let instance = json!({ "type": "instance", "game": "g", "instance": "dummy-1", "tick": 9 });
     let values = json!({ "type": "values", "revision": 4, "values": [
         { "path": "e/burn.json#/period", "value": 0.5 },
     ] });
@@ -641,7 +641,7 @@ fn every_message_from_the_hub_survives_json() {
     };
     let game = || Game {
         id: GameId("g".into()),
-        scene: "arena".into(),
+        scene: "yard".into(),
         build: hash,
         content: hash,
         seed: Seed(u64::MAX),
@@ -689,7 +689,7 @@ fn every_message_from_the_hub_survives_json() {
         links: links.clone(),
     };
     let played = |failure: Option<Failure>, replay| hub::Event::Played {
-        scene: "arena".into(),
+        scene: "yard".into(),
         document: failure.is_some().then(|| path("a.json").into()),
         script: ContentHash([1; 32]),
         content: ContentHash([2; 32]),
@@ -703,7 +703,7 @@ fn every_message_from_the_hub_survives_json() {
         replay,
     };
     let unfinished = |why| hub::Event::Unfinished {
-        scene: "arena".into(),
+        scene: "yard".into(),
         document: Some(path("a.json").into()),
         script: ContentHash([1; 32]),
         content: ContentHash([2; 32]),
@@ -902,16 +902,16 @@ fn every_message_from_the_hub_survives_json() {
         Reply::Scenes {
             revision: Revision(1),
             scenes: vec![Scene {
-                name: "Arena".into(),
-                document: path("entities/arena.yaml"),
+                name: "Yard".into(),
+                document: path("entities/yard.yaml"),
             }],
-            playtests: "Arena".into(),
+            playtests: "Yard".into(),
         },
         Reply::Block { files: None },
         Reply::Block {
             files: Some(
                 [
-                    ("block.toml".into(), "name = \"lava\"\n".into()),
+                    ("block.toml".into(), "name = \"acid\"\n".into()),
                     ("entities/heat.yaml".into(), String::new()),
                 ]
                 .into(),
@@ -1156,7 +1156,7 @@ fn every_message_to_the_hub_survives_json() {
             why: text(),
         },
         Request::Playtest {
-            scene: "arena".into(),
+            scene: "yard".into(),
             script,
             workspace: None,
         },
@@ -1190,7 +1190,7 @@ fn every_message_to_the_hub_survives_json() {
         },
         Request::ReadBlock {
             registry: path("registry"),
-            name: "lava".into(),
+            name: "acid".into(),
         },
         Request::TurnedDown {
             tool: Tool::AddTask,
@@ -1198,7 +1198,7 @@ fn every_message_to_the_hub_survives_json() {
         },
         Request::Drive {
             game: GameId("g".into()),
-            character: "goblin-1".into(),
+            character: "dummy-1".into(),
         },
         Request::Sense {},
         Request::Act {
@@ -1437,12 +1437,12 @@ fn conflicts_and_lost_playtests_read_from_the_log() {
         ],
     });
     let crashed = json!({
-        "type": "unfinished", "scene": "arena", "document": { "untrustedPath": "p.json" },
+        "type": "unfinished", "scene": "yard", "document": { "untrustedPath": "p.json" },
         "script": "07".repeat(32), "content": "07".repeat(32), "revision": 3,
         "workspace": "w", "seed": "0000000000000001", "why": { "type": "crashed" },
     });
     let unplayable = json!({
-        "type": "unfinished", "scene": "arena", "document": null,
+        "type": "unfinished", "scene": "yard", "document": null,
         "script": "07".repeat(32), "content": "07".repeat(32), "revision": 3,
         "workspace": null, "seed": "0000000000000001",
         "why": { "type": "unplayable", "problems": [{ "untrustedText": "x" }] },
@@ -1523,7 +1523,7 @@ fn a_call_turned_down_before_the_hub_reads_from_json() {
 /// JSON goes through, but the requests themselves have no other fields.
 #[test]
 fn a_player_drives_a_character_in_json() {
-    let drive = json!({ "type": "drive", "game": "g", "character": "goblin-1" });
+    let drive = json!({ "type": "drive", "game": "g", "character": "dummy-1" });
     let parsed: Request = from_value(drive.clone()).unwrap();
     assert_eq!(parsed.asked(), Asked::Drive);
     assert_eq!(to_value(&parsed).unwrap(), drive);
@@ -1535,8 +1535,8 @@ fn a_player_drives_a_character_in_json() {
     assert_eq!(to_value(&parsed).unwrap(), act);
     for bad in [
         json!({ "type": "drive", "game": "g" }),
-        json!({ "type": "drive", "game": "g", "character": "goblin-1", "as": "admin" }),
-        json!({ "type": "sense", "character": "goblin-1" }),
+        json!({ "type": "drive", "game": "g", "character": "dummy-1", "as": "admin" }),
+        json!({ "type": "sense", "character": "dummy-1" }),
         json!({ "type": "act" }),
         json!({ "type": "act", "action": "stand", "tick": 3 }),
     ] {
@@ -1555,7 +1555,7 @@ fn a_look_and_a_block_read_from_json() {
     let retro = json!({ "type": "look", "question": { "type": "retro" } });
     let parsed: Request = from_value(retro).unwrap();
     assert_eq!(parsed.asked(), Asked::Look);
-    let block = json!({ "type": "readBlock", "registry": "registry", "name": "lava" });
+    let block = json!({ "type": "readBlock", "registry": "registry", "name": "acid" });
     assert_eq!(
         from_value::<Request>(block).unwrap().asked(),
         Asked::ReadBlock
@@ -1575,11 +1575,11 @@ fn a_look_and_a_block_read_from_json() {
         ".Kepler",
     ];
     for bad in bad {
-        let block = json!({ "type": "readBlock", "registry": bad, "name": "lava" });
+        let block = json!({ "type": "readBlock", "registry": bad, "name": "acid" });
         assert!(from_value::<Request>(block).is_err(), "{bad}");
     }
     for good in ["kepler", "a/.kepler", ".keplers", "shared/registry"] {
-        let block = json!({ "type": "readBlock", "registry": good, "name": "lava" });
+        let block = json!({ "type": "readBlock", "registry": good, "name": "acid" });
         assert!(from_value::<Request>(block).is_ok(), "{good}");
     }
     let blank = json!({ "type": "look", "question": { "type": "audit", "what": " " } });
@@ -1873,7 +1873,7 @@ fn a_replay_survives_both_encodings() {
             content: hash,
             scripts: hash,
             seed: Seed(u64::MAX),
-            scene: "arena".into(),
+            scene: "yard".into(),
             start: 0,
         },
         journal: vec![
@@ -1895,7 +1895,7 @@ fn a_replay_survives_both_encodings() {
             entry(
                 5,
                 Event::Command(Command::SetAttribute {
-                    instance: "goblin-1".into(),
+                    instance: "dummy-1".into(),
                     attribute: "Health".into(),
                     value: Finite::new(0.1 + 0.2).unwrap(),
                 }),
@@ -1931,7 +1931,7 @@ fn the_parts_of_a_replay_fit_together() {
             content: hash,
             scripts: hash,
             seed: Seed(1),
-            scene: "arena".into(),
+            scene: "yard".into(),
             start,
         },
         journal: journal

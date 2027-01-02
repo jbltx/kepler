@@ -3,7 +3,7 @@
 //! A block is a folder:
 //!
 //! ```text
-//! fireball/
+//! spark/
 //!   block.toml    what it is, needs and adds, see `Manifest`
 //!   KB.md         what an agent must know to use it
 //!   LICENSE       optional

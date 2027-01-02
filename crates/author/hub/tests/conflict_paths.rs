@@ -16,8 +16,8 @@ const NAME: &str = "scene.json#/name";
 const ABILITIES: &str = "scene.json#/controller/abilities";
 const REGIONS: &str = "scene.json#/regions";
 
-fn arena() -> Project {
-    let scene = r#"{ "name": "arena", "controller": { "abilities": [] }, "regions": [] }"#;
+fn yard() -> Project {
+    let scene = r#"{ "name": "yard", "controller": { "abilities": [] }, "regions": [] }"#;
     Project::new(&[(SCENE, scene)])
 }
 
@@ -59,36 +59,36 @@ fn places(conflicts: &[Conflict]) -> Vec<String> {
     conflicts.iter().map(|c| c.path.to_string()).collect()
 }
 
-/// `fire` and `lava` both change the scene, each its own part of it.
+/// `fire` and `acid` both change the scene, each its own part of it.
 fn fire(base: Revision, reads: &[&str]) -> Request {
-    let fireball = json!({ "abilityClass": "FireballAbility" });
+    let spark = json!({ "abilityClass": "SparkAbility" });
     edit(
         base,
         reads,
-        vec![insert(&format!("{ABILITIES}/-"), fireball)],
-        "fireball",
+        vec![insert(&format!("{ABILITIES}/-"), spark)],
+        "spark",
     )
 }
 
-fn lava(base: Revision, reads: &[&str]) -> Request {
-    let pit = json!({ "name": "LavaPit" });
+fn acid(base: Revision, reads: &[&str]) -> Request {
+    let pit = json!({ "name": "AcidPit" });
     edit(
         base,
         reads,
         vec![insert(&format!("{REGIONS}/-"), pit)],
-        "lava",
+        "acid",
     )
 }
 
 #[test]
 fn two_agents_change_different_paths_of_one_document_and_both_merge() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let (hers, his) = (fork(hub, &mut ada), fork(hub, &mut bob));
     let zero = Revision(0);
     ada.applied(hub, within(&hers, fire(zero, &[NAME])));
-    bob.applied(hub, within(&his, lava(zero, &[NAME])));
+    bob.applied(hub, within(&his, acid(zero, &[NAME])));
     ada.applied(hub, submit(&hers));
     bob.applied(hub, submit(&his));
     let scene = project.json(SCENE).unwrap();
@@ -101,18 +101,18 @@ fn two_agents_change_different_paths_of_one_document_and_both_merge() {
     // The same without workspaces.
     let now = ada.read(hub, NAME).0;
     ada.applied(hub, fire(now, &[NAME]));
-    bob.applied(hub, lava(now, &[NAME]));
+    bob.applied(hub, acid(now, &[NAME]));
 }
 
 #[test]
 fn the_same_path_still_conflicts() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let his = fork(hub, &mut bob);
     let zero = Revision(0);
-    bob.applied(hub, within(&his, lava(zero, &[])));
-    ada.applied(hub, lava(zero, &[]));
+    bob.applied(hub, within(&his, acid(zero, &[])));
+    ada.applied(hub, acid(zero, &[]));
     let (_, conflicts) = bob.conflicts(hub, submit(&his));
     assert_eq!(places(&conflicts), [REGIONS]);
     // A read counts as much as a write.
@@ -123,11 +123,11 @@ fn the_same_path_still_conflicts() {
 /// The conflict is at the smaller of the two paths: that is what changed, or what was read.
 #[test]
 fn a_parent_and_its_child_conflict() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let zero = Revision(0);
-    let one = ada.applied(hub, lava(zero, &[]));
+    let one = ada.applied(hub, acid(zero, &[]));
 
     // A read of the parent, and a change below it.
     let (_, conflicts) = bob.conflicts(hub, fire(zero, &["scene.json#/regions"]));
@@ -145,38 +145,38 @@ fn a_parent_and_its_child_conflict() {
 /// A read of a whole document still meets any change in it, but only where that change is.
 #[test]
 fn a_whole_document_read_conflicts_where_it_changed() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let zero = Revision(0);
-    ada.applied(hub, lava(zero, &[]));
+    ada.applied(hub, acid(zero, &[]));
     let (now, conflicts) = bob.conflicts(hub, fire(zero, &[SCENE]));
     assert_eq!(places(&conflicts), [REGIONS]);
-    assert_eq!(conflicts[0].now, Some(json!([{ "name": "LavaPit" }])));
+    assert_eq!(conflicts[0].now, Some(json!([{ "name": "AcidPit" }])));
     bob.applied(hub, fire(now, &[SCENE]));
 }
 
-/// Demo 1: `fire` read the whole scene to add a block, and `lava` added a region meanwhile.
+/// Demo 1: `fire` read the whole scene to add a block, and `acid` added a region meanwhile.
 #[test]
 fn a_region_of_another_agent_leaves_the_block_alone() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
-    // Ada is `fire` and Bob is `lava`.
-    let (mut fire_agent, mut lava_agent) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    // Ada is `fire` and Bob is `acid`.
+    let (mut fire_agent, mut acid_agent) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let zero = Revision(0);
 
     // What only rests on the controller merges.
     let block = fork(hub, &mut fire_agent);
     let reads = ["scene.json#/controller"];
     fire_agent.applied(hub, within(&block, fire(zero, &reads)));
-    lava_agent.applied(hub, lava(zero, &[]));
+    acid_agent.applied(hub, acid(zero, &[]));
     fire_agent.applied(hub, submit(&block));
 
     // What read all of it conflicts at the region only, and taking theirs there keeps the block.
     let block = fork(hub, &mut fire_agent);
     let base = fire_agent.read(hub, SCENE).0;
     fire_agent.applied(hub, within(&block, fire(base, &[SCENE])));
-    lava_agent.applied(hub, lava(base, &[]));
+    acid_agent.applied(hub, acid(base, &[]));
     let (now, conflicts) = fire_agent.conflicts(hub, submit(&block));
     assert_eq!(places(&conflicts), [REGIONS]);
     fire_agent.applied(hub, settle(&block, now, REGIONS, Take::Theirs));
@@ -192,13 +192,13 @@ fn a_region_of_another_agent_leaves_the_block_alone() {
 /// Theirs at the whole document would drop the block, and leave a step with nothing in it.
 #[test]
 fn a_settle_never_leaves_an_empty_workspace() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     let his = fork(hub, &mut bob);
     let zero = Revision(0);
     bob.applied(hub, within(&his, fire(zero, &[SCENE])));
-    ada.applied(hub, lava(zero, &[]));
+    ada.applied(hub, acid(zero, &[]));
     let (now, _) = bob.conflicts(hub, submit(&his));
     let refusal = bob
         .call(hub, settle(&his, now, SCENE, Take::Theirs))
@@ -225,7 +225,7 @@ fn replaced_controller(hub: &mut Hub) -> (Agent, WorkspaceId, Revision) {
     let controller = json!({ "abilities": ["dash"], "speed": 2 });
     let changes = vec![set(CONTROLLER, controller)];
     bob.applied(hub, within(&his, edit(zero, &[], changes, "faster")));
-    bob.applied(hub, within(&his, lava(zero, &[])));
+    bob.applied(hub, within(&his, acid(zero, &[])));
     let abilities = vec![set(ABILITIES, json!(["jump"]))];
     ada.applied(hub, edit(zero, &[], abilities, "jump"));
     let (now, conflicts) = bob.conflicts(hub, submit(&his));
@@ -240,7 +240,7 @@ fn replaced_controller(hub: &mut Hub) -> (Agent, WorkspaceId, Revision) {
 
 #[test]
 fn mine_at_a_replaced_parent_keeps_the_write() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
     let (mut bob, his, now) = replaced_controller(hub);
     bob.applied(hub, settle(&his, now, CONTROLLER, Take::Mine));
@@ -255,7 +255,7 @@ fn mine_at_a_replaced_parent_keeps_the_write() {
 
 #[test]
 fn theirs_at_a_replaced_parent_drops_the_whole_write() {
-    let project = arena();
+    let project = yard();
     let hub = &mut project.open();
     let (mut bob, his, now) = replaced_controller(hub);
     bob.applied(hub, settle(&his, now, CONTROLLER, Take::Theirs));
