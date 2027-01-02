@@ -1476,13 +1476,20 @@ fn entries_come_in_parts_of_a_limited_size() {
     let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
     bob.read(hub, "a.json");
     let start = bob.session.cursor;
-    // Each of these has about 250 KiB of paths.
+    // Each of these has about 250 KiB of paths. They share a long key, so the document stays
+    // small and an edit of it quick.
+    let long = "k".repeat(1000);
     let mut base = ada.applied(
         hub,
-        edit(Revision(0), &[], vec![set("a.json", json!({}))], "x"),
+        edit(
+            Revision(0),
+            &[],
+            vec![set("a.json", json!({ &long: {} }))],
+            "x",
+        ),
     );
     let changes = |n: i32| {
-        let key = |i| format!("a.json#/{i}{}", "k".repeat(1000));
+        let key = |i| format!("a.json#/{long}/{i}");
         (0..250).map(|i| set(&key(i), json!(n))).collect()
     };
     for n in 0..20 {
