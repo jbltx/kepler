@@ -1,21 +1,17 @@
-//! How long a frame of arena takes on the graphics card: the scene alone, with each post stage
-//! alone, and with all of them, against the budget of each stage. `kepler-player --bench` measures
-//! it natively, and `node apps/player/web/run.mjs bench` in a browser.
+//! How long a frame of a game takes on the graphics card: the scene alone, with each post stage
+//! alone, and with all of them, against the budget of each stage. `kepler-player --bench <project>`
+//! measures it natively, and `node apps/player/web/run.mjs bench` in a browser.
 
 use crate::{
     Result,
-    arena::{ArenaShow, look as sample_look},
-    figure::Characters,
-    follow::Follow,
+    look::Look,
     player::{Picture, Player},
-    show::Controls,
+    show::{Controls, Show},
     window,
 };
-use kepler_arena::{DOCUMENTS, Setup};
 use kepler_render::post::{Passes, Stages};
 use kepler_render::{Canvas, Gpu, Renderer, View};
 use std::fmt::Write;
-use std::sync::Arc;
 
 /// As a full HD screen.
 pub const SIZE: [u32; 2] = [1920, 1080];
@@ -37,12 +33,20 @@ pub struct Case {
     pub budget: Option<f64>,
 }
 
-/// The scene, each stage of arena's `post.toml` alone, and all of them.
+/// The cases of the sample that the web page measures until it loads a project (#948).
+///
+/// # Errors
+/// See [`cases_of`].
+#[cfg(target_arch = "wasm32")]
+pub fn cases() -> Result<Vec<Case>> {
+    cases_of(&crate::arena::look())
+}
+
+/// The scene, each stage of the game's `post.toml` alone, and all of them.
 ///
 /// # Errors
 /// If `post.toml` or a stage is wrong, or a stage has no budget.
-pub fn cases() -> Result<Vec<Case>> {
-    let look = sample_look();
+pub fn cases_of(look: &Look) -> Result<Vec<Case>> {
     let stages = look.stages();
     let mut cases = vec![Case {
         name: "scene".into(),
@@ -69,7 +73,7 @@ pub fn cases() -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-/// Arena after a few seconds, drawn again and again.
+/// A game after a few seconds, drawn again and again.
 pub struct Bench {
     canvas: Canvas,
     renderer: Renderer,
@@ -78,12 +82,25 @@ pub struct Bench {
 }
 
 impl Bench {
+    /// The sample that the web page measures until it loads a project (#948).
+    ///
     /// # Errors
-    /// If arena doesn't play.
+    /// If it doesn't play.
+    #[cfg(target_arch = "wasm32")]
     pub fn new(gpu: &Gpu) -> Result<Self> {
-        let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
-        let mut controls = Follow::new(&setup);
-        let show = ArenaShow::new(setup).with_characters(Some(Characters::arena()));
+        let (show, follow) = crate::arena::benched()?;
+        Self::played(gpu, show, follow)
+    }
+
+    /// `show` after two seconds, seen by `controls` as they follow it.
+    ///
+    /// # Errors
+    /// If the game doesn't play.
+    pub fn played<S: Show>(
+        gpu: &Gpu,
+        show: S,
+        mut controls: impl Controls<S::Game>,
+    ) -> Result<Self> {
         let mut player = Player::new(show);
         window::arrive(&player, &mut controls);
         for _ in 0..120 {
@@ -159,9 +176,17 @@ pub fn verdict(cases: &[Case], times: &[f64], gpu: &str) -> (String, bool) {
 mod tests {
     use super::*;
 
+    /// A game's look with two of kepler-render's stages, each with a budget, and one more.
+    fn look() -> Look {
+        Look::from_files(&[("post.toml", POST)])
+    }
+
+    const POST: &str = "[[stage]]\nuse = \"gtao\"\n\n[[stage]]\nuse = \"bloom\"\n\n\
+                        [[stage]]\nuse = \"tone_map\"\n";
+
     #[test]
-    fn each_stage_of_arena_and_all_of_them_are_measured() {
-        let cases = cases().unwrap();
+    fn each_stage_and_all_of_them_are_measured() {
+        let cases = cases_of(&look()).unwrap();
         let names: Vec<_> = cases.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names.first(), Some(&"scene"));
         assert_eq!(names.last(), Some(&"all"));
@@ -175,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_stage_or_a_frame_over_its_budget_fails() {
-        let cases = cases().unwrap();
+        let cases = cases_of(&look()).unwrap();
         let n = cases.len();
         let fine = |i: usize| {
             if i == 0 {
@@ -198,8 +223,9 @@ mod tests {
     #[test]
     fn every_case_draws() {
         let gpu = Gpu::noop();
-        let mut bench = Bench::new(&gpu).unwrap();
-        for case in cases().unwrap() {
+        let (show, drive) = crate::drive::neutral();
+        let mut bench = Bench::played(&gpu, show, drive).unwrap();
+        for case in cases_of(&look()).unwrap() {
             bench.set(&gpu, &case).unwrap();
             bench.draw(&gpu);
         }

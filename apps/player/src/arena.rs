@@ -10,8 +10,8 @@ use crate::{
 use kepler_anim::Doing;
 use kepler_anim::{Animator, Ik, States, TICKS_PER_SECOND};
 use kepler_arena::{
-    Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, RENDER, SCREEN_FLAGS,
-    SCREEN_NUMBERS, SCREENS, Setup, on_ground,
+    Actor, Arena, DOCUMENTS, GROUND, GROUND_POSITION, Happened, Input, Outcome, RENDER,
+    SCREEN_FLAGS, SCREEN_NUMBERS, SCREENS, Setup, on_ground,
 };
 use kepler_audio::{Cue, Kind, Sounds};
 use kepler_ecs::Entity;
@@ -1010,17 +1010,83 @@ fn is_down(actor: &Actor) -> bool {
     actor.is_down || actor.health.is_some_and(|health| health <= 0.0)
 }
 
+/// Keys of this sample, with the tick that each goes down or up before: a cast, another too early, a
+/// walk into harm and out to the side, and a cast again.
+pub const KEYS: [(u64, &str, bool); 12] = [
+    (10, "Mouse.LeftButton", true),
+    (14, "Mouse.LeftButton", false),
+    (50, "Key.S", true),
+    (90, "Mouse.LeftButton", true),
+    (95, "Mouse.LeftButton", false),
+    (150, "Key.S", false),
+    (280, "Key.S", true),
+    (290, "Key.D", true),
+    (330, "Mouse.LeftButton", true),
+    (370, "Key.S", false),
+    (420, "Mouse.LeftButton", false),
+    (430, "Key.D", false),
+];
+
+/// The state hash of each tick of this sample with [`KEYS`].
+pub fn hashes(ticks: u64) -> crate::Result<Vec<u64>> {
+    Ok(played(ticks)?.0)
+}
+
+/// The replay of the same run, to check that one build can play what another recorded.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn replay(ticks: u64) -> crate::Result<Vec<u8>> {
+    played(ticks)?.1.replay()
+}
+
+/// Plays a replay of this sample again, such as one that the native player wrote. Says what
+/// `kepler replay check` says, with the same state hash at the end.
+///
+/// # Errors
+/// If it is another run, or of other documents than those of this build.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn check(bytes: &[u8]) -> crate::Result<String> {
+    use kepler_replay::Replay;
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
+    let replay = Replay::<Input>::from_bytes(bytes)?;
+    let seed = replay.header.seed;
+    replay.fits(&setup.header(seed))?;
+    let fresh = || Arena::new(&setup, seed);
+    kepler_replay::play(&replay, fresh(), fresh)?;
+    // A replay that reads has at least one.
+    let hash = replay.hashes.last().copied().unwrap_or_default();
+    let (ticks, snapshots) = (replay.ticks(), replay.snapshots.len());
+    Ok(format!(
+        "the run is the same: {ticks} ticks, {snapshots} snapshots, state hash {hash:016x} at the end"
+    ))
+}
+
+fn played(ticks: u64) -> crate::Result<(Vec<u64>, crate::player::Player<impl Show>)> {
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
+    let follow = crate::follow::Follow::new(&setup);
+    crate::hashes::run(ArenaShow::new(setup), follow, ticks, |tick| {
+        let now = KEYS.iter().filter(|(at, ..)| *at == tick);
+        Some(now.map(|(_, key, down)| (*key, *down)).collect())
+    })
+}
+
+/// This sample with its characters, and the camera that follows, as the web page measures it.
+#[cfg(target_arch = "wasm32")]
+pub fn benched() -> crate::Result<(ArenaShow, crate::follow::Follow)> {
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
+    let follow = crate::follow::Follow::new(&setup);
+    let show = ArenaShow::new(setup).with_characters(Some(Characters::arena()));
+    Ok((show, follow))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         follow::Follow,
-        hashes,
         live::{Heard, Link},
         player::Player,
         show::Controls,
     };
-    use kepler_arena::DOCUMENTS;
     use kepler_replay::live::{Start, Step};
     use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 
@@ -1066,7 +1132,7 @@ mod tests {
     }
 
     /// What the hero does at each tick, by the clip of its model, with the keys of
-    /// [`hashes::ARENA`]. Also the state hash at the end.
+    /// [`KEYS`]. Also the state hash at the end.
     fn clips(
         characters: Option<Characters>,
         states: &States,
@@ -1080,7 +1146,7 @@ mod tests {
         let mut arena = show.start();
         let mut doing = vec![];
         for tick in 0..ticks {
-            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+            for (_, key, down) in KEYS.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
                     arena.input(&input).unwrap();
                 }
@@ -1097,7 +1163,7 @@ mod tests {
     fn the_heros_clip_follows_what_it_does_and_no_model_changes_the_state() {
         let (doing, hash) = clips(Some(Characters::test()), &states(), 200);
         let at = |tick: usize| doing[tick - 1].unwrap();
-        // Keys from `hashes::ARENA`: a cast from tick 10, and S from tick 50 into the lava, which
+        // Keys from `KEYS`: a cast from tick 10, and S from tick 50 into the lava, which
         // burns.
         let want = [
             (5, named().idle),
@@ -1238,9 +1304,9 @@ mod tests {
         let mut follow = Follow::new(&setup);
         let mut arena = show.start();
         let mut posed = None;
-        // Keys from `hashes::ARENA`: S from tick 50.
+        // Keys from `KEYS`: S from tick 50.
         for tick in 0..80 {
-            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+            for (_, key, down) in KEYS.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
                     arena.input(&input).unwrap();
                 }
@@ -1314,9 +1380,9 @@ mod tests {
         let mut start: BTreeMap<String, (Vec3, Vec3)> = BTreeMap::new();
         let (mut held, mut raw) = (0.0_f32, 0.0_f32);
         let mut windows = 0;
-        // Keys from `hashes::ARENA`: S from tick 50, and a hit from the lava at about 130.
+        // Keys from `KEYS`: S from tick 50, and a hit from the lava at about 130.
         for tick in 0..125 {
-            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+            for (_, key, down) in KEYS.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
                     arena.input(&input).unwrap();
                 }
@@ -1674,7 +1740,7 @@ mod tests {
         let mut arena = show.start();
         let (mut hits, mut burns) = (0, 0);
         for tick in 0..600 {
-            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+            for (_, key, down) in KEYS.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
                     arena.input(&input).unwrap();
                 }
@@ -1755,7 +1821,7 @@ mod tests {
         let (mut voices, mut actions) = (Voices::new(sounds()), vec![]);
         let (mut flashes, mut embers) = (0, 0);
         for tick in 0..600 {
-            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+            for (_, key, down) in KEYS.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
                     arena.input(&input).unwrap();
                 }
@@ -1892,7 +1958,7 @@ mod tests {
         let mut player = Player::new(ArenaShow::new(setup.clone()));
         let mut alone = Arena::new(&setup, SEED);
         for tick in 0..600 {
-            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+            for (_, key, down) in KEYS.iter().filter(|(at, ..)| *at == tick) {
                 let inputs = follow.key(key, *down);
                 inputs.iter().for_each(|i| alone.input(i).unwrap());
                 player.input(inputs);
@@ -2062,7 +2128,7 @@ mod tests {
         // The last key before the second hit: the fireball is on its way after it.
         let pressed = 330;
         for tick in 0..=pressed {
-            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+            for (_, key, down) in KEYS.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
                     server.input(&input).unwrap();
                 }
@@ -2501,5 +2567,72 @@ mod tests {
         }
         assert!(work[0].1 > 0);
         assert!(work.iter().all(|w| *w == work[0]), "{work:?}");
+    }
+    #[test]
+    fn a_replay_has_the_states_that_were_played() {
+        use kepler_replay::Replay;
+        let setup = setup();
+        let replay = Replay::<Input>::from_bytes(&replay(700).unwrap()).unwrap();
+        assert_eq!(replay.fits(&setup.header(7)), Ok(()));
+        let mut compared = 0;
+        for (tick, hash) in (1..).zip(hashes(700).unwrap()) {
+            // The replay takes the hash of a tick after its inputs, and `hashes` before them.
+            if replay.inputs_at(tick).count() == 0 {
+                assert_eq!(replay.hashes[tick as usize], hash, "tick {tick}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 680, "{compared}");
+        assert_eq!(replay.snapshots.len(), 2);
+        let fresh = || Arena::new(&setup, 7);
+        kepler_replay::play(&replay, fresh(), fresh).unwrap();
+    }
+
+    #[test]
+    fn a_replay_is_checked_here_as_natively() {
+        use kepler_replay::Replay;
+        let mut bytes = replay(300).unwrap();
+        let said = check(&bytes).unwrap();
+        let run = Replay::<Input>::from_bytes(&bytes).unwrap();
+        let end = format!("state hash {:016x} at the end", run.hashes[300]);
+        assert_eq!(
+            said,
+            format!("the run is the same: 300 ticks, 1 snapshots, {end}")
+        );
+        // The last byte is in the last hash.
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert!(check(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_replay_ends_where_the_player_is() {
+        use kepler_replay::Replay;
+        let mut player = Player::new(ArenaShow::new(setup()));
+        player.input(vec![Input::Press("Fire".into())]);
+        let size = |player: &Player<_>| {
+            let replay = Replay::<Input>::from_bytes(&player.replay().unwrap()).unwrap();
+            (replay.last(), replay.inputs.len())
+        };
+        // No tick applied this one yet, so it isn't part of the run.
+        assert_eq!(size(&player), (0, 0));
+        player.step().unwrap();
+        assert_eq!(size(&player), (1, 1));
+        player.restart();
+        assert_eq!(size(&player), (0, 0));
+        let pile = Player::new(crate::scene::Pile { bodies: 1 }).replay();
+        assert_eq!(pile.unwrap_err().to_string(), "only arena writes a replay");
+    }
+
+    /// The keys change the state from the first of them on.
+    #[test]
+    fn the_keys_change_the_state() {
+        let played = hashes(20).unwrap();
+        assert_eq!(played.len(), 20);
+        let mut alone = Player::new(ArenaShow::new(setup()));
+        for (tick, hash) in played.into_iter().enumerate() {
+            alone.step().unwrap();
+            assert_eq!(hash == alone.hash().unwrap(), tick < 10, "{tick}");
+        }
     }
 }

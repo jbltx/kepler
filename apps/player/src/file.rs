@@ -88,6 +88,13 @@ mod tests {
     use super::*;
     use crate::hashes;
 
+    /// What `save` takes for a replay: the first bytes of one, and `len` bytes in all.
+    fn replay(len: usize) -> Vec<u8> {
+        let mut bytes = b"KRPL".to_vec();
+        bytes.resize(len, 7);
+        bytes
+    }
+
     #[test]
     fn a_file_has_many_paths() {
         let here = |path: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
@@ -107,7 +114,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("kepler-player-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join("a.replay");
-        let (long, short) = (hashes::replay(9).unwrap(), hashes::replay(3).unwrap());
+        let (long, short) = (replay(90), replay(30));
         for replay in [&long, &short] {
             save(&path, replay).unwrap();
             assert_eq!(&fs::read(&path).unwrap(), replay);
@@ -150,7 +157,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
         // Root reads it anyway, and then the file shows that it has no hashes.
         assert!(save_restored(&path, &[(1, 2)]).is_err());
-        assert!(save(&path, &hashes::replay(3).unwrap()).is_err());
+        assert!(save(&path, &replay(30)).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"my notes");
         fs::remove_dir_all(&folder).unwrap();

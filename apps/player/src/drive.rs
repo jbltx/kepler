@@ -206,6 +206,14 @@ impl Controls<Played> for Drive {
     }
 }
 
+/// The runtime's neutral test project, whose K pushes, with its native code and its keys: for the
+/// tests of code that plays any project.
+#[cfg(test)]
+pub fn neutral() -> (crate::project::ProjectShow, Drive) {
+    let project = tests::project(false);
+    (tests::show(project.clone()), Drive::new(&project))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,7 +242,7 @@ bindings:
         input: Key.K
 ";
 
-    fn project(camera: bool) -> Project {
+    pub(super) fn project(camera: bool) -> Project {
         let folder =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/sim/runtime/tests/project");
         let mut project =
@@ -262,7 +270,7 @@ bindings:
         project
     }
 
-    fn show(project: Project) -> ProjectShow {
+    pub(super) fn show(project: Project) -> ProjectShow {
         let scripts: Scripts = Box::new(|| {
             let script =
                 Script::native(kepler_runtime_test_drift::SCRIPT).map_err(|e| e.to_string())?;

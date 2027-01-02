@@ -30,7 +30,8 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
   <project folder>      plays the project in this folder, the one with its project.toml. Its
                         InputMapping documents bind the keys to the actions of its first role, its
                         screens read its resources by name, and its first camera rig follows. Goes
-                        alone, or with --frames, --script, --screenshot and --no-post. With --join,
+                        alone, or with --frames, --script, --screenshot and --no-post, with --hashes
+                        and --script, or with --bench. With --join,
                         it joins the server of the project, such as `kepler serve-game <project>`,
                         and the keys send the actions of the role that the server gives
 
@@ -40,8 +41,8 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
   --screenshot <file>   writes the last of these frames as a PNG
   --replay <file>       writes a replay of arena when the run ends or the window closes. `kepler
                         replay` can check, branch, compare and explain it
-  --hashes <n>          plays with fixed keys, prints the state hash of each of this many ticks, and
-                        draws nothing
+  --hashes <n>          prints the state hash of each of this many ticks, and draws nothing. A project
+                        plays the keys of --script, or none, and arena or a pile fixed keys
   --model <file>        draws arena's characters with this glTF model, a GLB file, instead of
                         arena's hero and goblin. Its clips named idle, walk, cast, hit and death
                         follow what each character does. A file beside it with `.markers.json`
@@ -61,8 +62,8 @@ const USAGE: &str = "usage: kepler-player [options] [project folder]
   --no-post             draws without post effects, which games/arena/render/post.toml lists
   --preset <name>       without a window: draws with this preset of the game's
                         presets, and its settings menu open
-  --bench               measures a frame of arena with each post effect, and fails if one takes
-                        longer than its budget
+  --bench               with a project folder: measures a frame of the project with each post effect
+                        of its look, and fails if one takes longer than its budget
   --join <url>          joins the arena that a server runs, such as `kepler serve-game`, at an
                         address such as https://127.0.0.1:4433. It shows the server's run, and the
                         first player that joined drives the hero. Needs --cert-hash
@@ -87,12 +88,13 @@ In the window:
   C            put the camera back, or only the zoom in arena
   E            post effects off, and on again
   V            write a replay since the start, to --replay or else to arena.replay. Once
-               joined: the hashes restored from the server, to --hashes or else to arena.hashes
+               joined: the hashes restored from the server, to --hashes or else to restored.hashes
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 
 /// What may go with a project folder.
 const PROJECT_GOES: &str = "a project folder goes alone, with --frames, --script, --screenshot or \
---no-post, or with --join, --cert-hash, --hashes, --no-post or --trace";
+--no-post, with --hashes and --script, with --bench, or with --join, --cert-hash, --hashes, --no-post \
+or --trace";
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
@@ -184,7 +186,20 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         trace: options.trace,
         ..Options::default()
     };
-    if options.project.is_some() && options != project && options != joins_project {
+    let hashes_project = Options {
+        project: options.project.clone(),
+        hashes: options.hashes,
+        script: options.script.clone(),
+        ..Options::default()
+    };
+    let bench_project = Options {
+        project: options.project.clone(),
+        bench: true,
+        ..Options::default()
+    };
+    if options.project.is_some()
+        && ![&project, &joins_project, &hashes_project, &bench_project].contains(&&options)
+    {
         return Err(PROJECT_GOES.into());
     }
     let joins = Options {
@@ -216,8 +231,11 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     {
         return Err("--screenshot and --replay need two files".into());
     }
-    if options.script.is_some() && options.frames.is_none() {
-        return Err("--script needs --frames".into());
+    if options.script.is_some() && options.frames.is_none() && options.hashes.is_none() {
+        return Err("--script needs --frames or --hashes".into());
+    }
+    if options.script.is_some() && options.hashes.is_some() && options.project.is_none() {
+        return Err("--hashes plays a --script only in a project folder".into());
     }
     if options.hashes.is_some() && options.frames.is_some() {
         return Err("--hashes draws no --frames".into());
@@ -271,12 +289,11 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.bubble.is_some() && options != alone {
         return Err("--bubble goes alone".into());
     }
-    let bench = Options {
-        bench: true,
-        ..Options::default()
-    };
-    if options.bench && options != bench {
-        return Err("--bench goes alone".into());
+    if options.bench && options != bench_project {
+        return Err("--bench goes alone with a project folder".into());
+    }
+    if options.bench && options.project.is_none() {
+        return Err("--bench needs a project folder".into());
     }
     Ok(Some(options))
 }
@@ -325,9 +342,6 @@ fn play(options: &Options, natives: Option<crate::Natives>) -> Result {
         let over = rows.iter().filter(|r| !r.is_within_limit()).count();
         println!("{over} of {} markers over their limit", rows.len());
         return Ok(());
-    }
-    if options.bench {
-        return measure();
     }
     if let Some(ticks) = options.figure {
         for hash in figure::digests(ticks) {
@@ -382,8 +396,9 @@ fn beside() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(BESIDE))
 }
 
-/// Plays the project in `folder`, in a window or for `--frames` without one. With `natives`, its
-/// blocks' systems are native code, else their code is cooked to wasm.
+/// Plays the project in `folder`, in a window or for `--frames` without one, or prints its
+/// `--hashes`, or measures it for `--bench`. With `natives`, its blocks' systems are native code,
+/// else their code is cooked to wasm.
 fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives>) -> Result {
     let (show, screens, table) = match natives {
         Some(natives) => crate::project::open_native(folder, PROJECT_SEED, natives)?,
@@ -391,6 +406,17 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
     };
     let controls = crate::drive::Drive::new(show.project());
     let look = Look::read(folder, &show.project().presentation)?;
+    let presses = options.script.as_deref().map(script::read).transpose()?;
+    let presses = presses.unwrap_or_default();
+    if let Some(ticks) = options.hashes {
+        return print(hashes::pressed(show, controls, &presses, ticks)?);
+    }
+    if options.bench {
+        let gpu = pollster::block_on(Gpu::new())?;
+        let cases = bench::cases_of(&look)?;
+        let drawn = bench::Bench::played(&gpu, show, controls)?;
+        return measure(&gpu, &cases, drawn);
+    }
     let Some(frames) = options.frames else {
         let server = join_project(options)?;
         let restored = options.restored.clone();
@@ -403,7 +429,6 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
             restored,
         );
     };
-    let presses = options.script.as_deref().map(script::read).transpose()?;
     let gpu = pollster::block_on(Gpu::new())?;
     let out = picture::Out {
         look: &look,
@@ -412,7 +437,6 @@ fn play_project(folder: &Path, options: &Options, natives: Option<crate::Natives
         post: !options.no_post,
         preset: options.preset.as_deref(),
     };
-    let presses = presses.unwrap_or_default();
     picture::play(&gpu, show, controls, &presses, frames, out, screens)
 }
 
@@ -507,35 +531,32 @@ fn without_window(options: &Options, frames: u64) -> Result {
 
 /// See [`bench`]. Each try measures every case once, so that a graphics card that speeds up or
 /// slows down meanwhile treats them alike. The fastest try counts for each case.
-fn measure() -> Result {
+fn measure(gpu: &Gpu, cases: &[bench::Case], mut drawn: bench::Bench) -> Result {
     use std::time::Instant;
-    let gpu = pollster::block_on(Gpu::new())?;
-    let cases = bench::cases()?;
-    let mut drawn = bench::Bench::new(&gpu)?;
     let mut times = vec![f64::MAX; cases.len()];
     // A graphics card that rested runs slower at first.
     let warm = Instant::now();
     while warm.elapsed().as_secs_f64() < bench::WARM_UP {
-        drawn.draw(&gpu);
+        drawn.draw(gpu);
         gpu.wait()?;
     }
     for _ in 0..bench::TRIES {
         for (case, best) in cases.iter().zip(&mut times) {
-            drawn.set(&gpu, case)?;
+            drawn.set(gpu, case)?;
             for _ in 0..5 {
-                drawn.draw(&gpu);
+                drawn.draw(gpu);
             }
             gpu.wait()?;
             let start = Instant::now();
             for _ in 0..bench::FRAMES {
-                drawn.draw(&gpu);
+                drawn.draw(gpu);
             }
             gpu.wait()?;
             let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(bench::FRAMES);
             *best = best.min(each);
         }
     }
-    let (table, fits) = bench::verdict(&cases, &times, &gpu.name());
+    let (table, fits) = bench::verdict(cases, &times, &gpu.name());
     print!("{table}");
     if fits {
         Ok(())
@@ -556,8 +577,16 @@ fn change_keys(options: &Options) -> Result {
     Ok(())
 }
 
+/// Of a pile with `bodies`, or else of the sample that the web page checks (#948).
 fn print_hashes(bodies: Option<u16>, ticks: u64) -> Result {
-    for hash in hashes::hashes(bodies, ticks)? {
+    print(match bodies {
+        Some(bodies) => hashes::pile(bodies, ticks)?,
+        None => crate::arena::hashes(ticks)?,
+    })
+}
+
+fn print(hashes: Vec<u64>) -> Result {
+    for hash in hashes {
         println!("{hash:016x}");
     }
     Ok(())
@@ -791,7 +820,11 @@ mod tests {
             .unwrap();
         assert_eq!(key.key.as_deref(), Some("Fire:Mouse.LeftButton:Key.F"));
         assert!(parse(&["--reset-keys"]).unwrap().unwrap().reset_keys);
-        assert!(parse(&["--bench"]).unwrap().unwrap().bench);
+        let bench = parse(&["--bench", "my-project"]).unwrap().unwrap();
+        assert!(bench.bench && bench.project.is_some());
+        let hashes = parse(&["my-project", "--hashes", "5", "--script", "a.json"]);
+        let hashes = hashes.unwrap().unwrap();
+        assert_eq!((hashes.hashes, hashes.script.is_some()), (Some(5), true));
         for bad in [
             &["--screenshot", "a.png"][..],
             &["--script", "a.json"],
@@ -805,7 +838,10 @@ mod tests {
             &["a", "b"],
             &["my-project", "--bodies", "5"],
             &["my-project", "--replay", "a.replay"],
-            &["my-project", "--hashes", "5"],
+            &["my-project", "--hashes", "5", "--frames", "9"],
+            &["my-project", "--bench", "--hashes", "5"],
+            &["--hashes", "5", "--script", "a.json"],
+            &["--bench"],
             &["my-project", "--model", "a.glb"],
             &["--key", "Fire:Mouse.LeftButton:Key.F", "--frames", "9"],
             &["--reset-keys", "--bodies", "5"],
