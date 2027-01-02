@@ -1,0 +1,11 @@
+# A neutral project for the server's tests: a role controls an entity that no `playerIndex` names,
+# and an action held down runs an ability on it at each tick.
+name = "seated-hum"
+documents = ["entities"]
+input = ["input"]
+
+[[roles]]
+name = "pilot"
+seats = 1
+sets = ["Humming"]
+controls = ["thing"]

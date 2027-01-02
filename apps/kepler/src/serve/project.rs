@@ -4,7 +4,12 @@
 //!
 //! A player asks reliably with [`TAKE`] and `person` or `agent`. The server answers with [`SEAT`],
 //! the player's number in the runtime's [`Actions`] and the role's name, such as `seat 0 pilot`, or
-//! with [`WATCH`] if no role takes it. Until it asks, a player watches.
+//! with [`WATCH`] if no role takes it. Until it asks, a player watches. A seat with a role reaches
+//! the run as an input, so that its replay gives the same seats.
+//!
+//! A player sends its actions when they change. The runtime forgets them after each tick, so the
+//! server gives the run again, before each tick, the last actions of each player that still plays.
+//! Those go in the replay too.
 
 use std::{
     cell::RefCell,
@@ -19,7 +24,7 @@ use std::{
 };
 
 use kepler_replay::Game;
-use kepler_runtime::{Actions, Seats, Taker};
+use kepler_runtime::{Input, Seat as Given, Seats, Taker};
 use kepler_server::{Config, Host, Note, Player, Rules};
 
 use super::{Options, Pace, SEED, Seat, linger, listen, micros, next_out, pump, stop_on_signal};
@@ -53,37 +58,76 @@ impl Seating {
     }
 
     /// The answer to what a player sent reliably: a seat for [`TAKE`], the same answer if it asked
-    /// already. `None` for anything else, and for a player that watches.
+    /// already. `None` for anything else, and for a player that watches. With it, the seat to give
+    /// the run, the first time a role takes the player.
     ///
     /// Each join takes one of the runtime's players, also one that watches, so a player on the
     /// wire joins once: asking again never takes another.
-    fn take(&self, player: Player, bytes: &[u8]) -> Option<String> {
-        let taker = match std::str::from_utf8(bytes).ok()?.strip_prefix(TAKE)? {
-            "person" => Taker::Person,
-            "agent" => Taker::Agent,
-            _ => return None,
+    fn take(&self, player: Player, bytes: &[u8]) -> (Option<String>, Option<Input>) {
+        let taker = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.strip_prefix(TAKE));
+        let taker = match taker {
+            Some("person") => Taker::Person,
+            Some("agent") => Taker::Agent,
+            _ => return (None, None),
         };
         let mut seats = self.seats.borrow_mut();
         let mut players = self.players.borrow_mut();
         if let Some(number) = players.get(&player) {
-            let role = seats.role(*number)?;
-            return Some(format!("{SEAT}{number} {role}"));
+            let answer = seats
+                .role(*number)
+                .map(|role| format!("{SEAT}{number} {role}"));
+            return (answer, None);
         }
         let (number, role) = seats.join(taker);
         let role = role.map(str::to_owned);
         players.insert(player, number);
-        Some(format!("{SEAT}{number} {}", role?))
+        let Some(role) = role else {
+            return (None, None);
+        };
+        let given = Input::Seat(Given {
+            seat: number,
+            role: Some(role.clone()),
+        });
+        (Some(format!("{SEAT}{number} {role}")), Some(given))
+    }
+
+    /// The player on the wire left: its actions are no longer held.
+    fn leave(&self, player: Player) {
+        self.players.borrow_mut().remove(&player);
     }
 }
 
-impl Rules<Actions> for Seating {
-    /// Only a player with a seat, for its own number, and only actions of its role.
-    fn allows(&self, player: Player, input: &Actions) -> bool {
+impl Rules<Input> for Seating {
+    /// Only a player with a seat, for its own number, and only actions of its role. Never a seat:
+    /// only the server gives those.
+    fn allows(&self, player: Player, input: &Input) -> bool {
+        let Input::Actions(actions) = input else {
+            return false;
+        };
         let Some(number) = self.players.borrow().get(&player).copied() else {
             return false;
         };
-        self.seats.borrow().allows(number, input)
+        self.seats.borrow().allows(number, actions)
     }
+}
+
+/// Gives the run, for its next tick, the last actions of each player that still plays: the runtime
+/// forgets them after each tick, and a player sends them only when they change. Those it sends for
+/// the tick come after, and replace them.
+fn hold(host: &mut Host<Run, Seating>, seating: &Seating) -> Result<(), Failure> {
+    let playing: Vec<u32> = seating.players.borrow().values().copied().collect();
+    let held: Vec<Input> = host
+        .game()
+        .held()
+        .filter(|actions| playing.contains(&actions.player) && !actions.values.is_empty())
+        .map(|actions| actions.clone().into())
+        .collect();
+    for input in held {
+        host.input(input).map_err(|e| wrong(e.to_string()))?;
+    }
+    Ok(())
 }
 
 pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
@@ -141,6 +185,7 @@ pub(super) fn serve(options: &Options, folder: &Path) -> Result<u8, Failure> {
         }
         let now = micros(start.elapsed());
         receive(&mut host, &mut seats, &seating, now)?;
+        hold(&mut host, &seating)?;
         for (player, note) in host.tick(now).map_err(|e| failed(e.to_string()))? {
             if let Note::Input { refused, .. } = note {
                 eprintln!("{player}: {refused}");
@@ -253,10 +298,12 @@ fn receive(
                     if !text.starts_with(TAKE) {
                         continue;
                     }
-                    let answer = seating
-                        .take(seat.player, &bytes)
-                        .unwrap_or_else(|| WATCH.to_owned());
+                    let (answer, given) = seating.take(seat.player, &bytes);
+                    let answer = answer.unwrap_or_else(|| WATCH.to_owned());
                     println!("{} takes {answer}", seat.player);
+                    if let Some(given) = given {
+                        host.input(given).map_err(|e| wrong(e.to_string()))?;
+                    }
                     let bytes = answer.into_bytes();
                     if let Err(e) = host.send_reliable(seat.player, &mut seat.connection, bytes) {
                         eprintln!("{}: {e}", seat.player);
@@ -271,6 +318,7 @@ fn receive(
     for player in gone {
         let joined = host.players().any(|p| p == player);
         host.disconnect(player);
+        seating.leave(player);
         seats.retain(|seat| seat.player != player);
         if joined {
             println!("{player} left");
@@ -282,6 +330,7 @@ fn receive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kepler_runtime::Actions;
 
     fn still() -> Seating {
         Seating::new(Seats::new(&still_project()))
@@ -293,11 +342,83 @@ mod tests {
         project.project().clone()
     }
 
-    fn push(player: u32) -> Actions {
-        Actions {
+    fn push(player: u32) -> Input {
+        Input::Actions(Actions {
             player,
             values: BTreeMap::from([("Push".to_owned(), 1.0)]),
-        }
+        })
+    }
+
+    fn hum(value: f64) -> Input {
+        Input::Actions(Actions {
+            player: 0,
+            values: BTreeMap::from([("Hum".to_owned(), value)]),
+        })
+    }
+
+    /// How often the entity that the pilot controls hummed.
+    fn hums(folder: &Folder, run: &Run) -> serde_json::Value {
+        let controlled = crate::project::controlled(folder.project(), "pilot", run.world());
+        controlled[0]["attributes"]["Hums"].clone()
+    }
+
+    /// The role of `seated` controls an entity that no `playerIndex` names. A seat reaches the run
+    /// as an input, the server holds the pilot's one press until it lets go or leaves, and the
+    /// replay of the run gives its hashes again.
+    #[test]
+    fn the_run_gets_the_seats_and_the_held_actions_and_its_replay_too() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/seated");
+        let folder = Folder::read(&folder).unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        let seating = Seating::new(Seats::new(folder.project()));
+        let start = || {
+            folder
+                .start(SEED)
+                .unwrap_or_else(|Failure(_, why)| panic!("{why}"))
+        };
+        let header = folder
+            .header(SEED)
+            .unwrap_or_else(|Failure(_, why)| panic!("{why}"));
+        let mut host = Host::with_rules(start(), header, Config::DEFAULT, seating.clone()).unwrap();
+        let mut now = 0;
+        let mut ticks = |host: &mut Host<Run, Seating>, count: u32| {
+            for _ in 0..count {
+                hold(host, &seating).unwrap();
+                now += 16_667;
+                host.tick(now).unwrap();
+            }
+        };
+        // Before the seat, the press reaches no entity.
+        host.input(hum(1.0)).unwrap();
+        ticks(&mut host, 1);
+        assert_eq!(hums(&folder, host.game()), 0.0);
+        let pilot = Player(3);
+        let (answer, given) = seating.take(pilot, b"take agent");
+        assert_eq!(answer.as_deref(), Some("seat 0 pilot"));
+        let given = given.expect("a new seat for the run");
+        assert!(
+            !seating.allows(pilot, &given),
+            "only the server gives seats"
+        );
+        assert_eq!(seating.take(pilot, b"take agent").1, None, "given once");
+        host.input(given).unwrap();
+        // One press, held for 5 ticks.
+        host.input(hum(1.0)).unwrap();
+        ticks(&mut host, 5);
+        assert_eq!(hums(&folder, host.game()), 5.0);
+        host.input(hum(0.0)).unwrap();
+        ticks(&mut host, 3);
+        assert_eq!(hums(&folder, host.game()), 5.0, "let go");
+        // A player that leaves holds nothing.
+        host.input(hum(1.0)).unwrap();
+        ticks(&mut host, 2);
+        seating.leave(pilot);
+        ticks(&mut host, 3);
+        assert_eq!(hums(&folder, host.game()), 7.0);
+
+        let (replay, run) = host.finish().unwrap();
+        let again = kepler_replay::play(&replay, start(), start).unwrap();
+        assert_eq!(again.world().hash().unwrap(), run.world().hash().unwrap());
+        assert_eq!(hums(&folder, &again), 7.0);
     }
 
     #[test]
@@ -309,19 +430,19 @@ mod tests {
             "a player without a seat watches"
         );
         assert_eq!(
-            seating.take(a, b"take agent").as_deref(),
+            seating.take(a, b"take agent").0.as_deref(),
             Some("seat 0 pilot")
         );
         assert_eq!(
-            seating.take(a, b"take agent").as_deref(),
+            seating.take(a, b"take agent").0.as_deref(),
             Some("seat 0 pilot")
         );
         assert_eq!(
-            seating.take(b, b"take person").as_deref(),
+            seating.take(b, b"take person").0.as_deref(),
             Some("seat 1 watcher")
         );
-        assert_eq!(seating.take(c, b"hello"), None);
-        assert_eq!(seating.take(c, b"take robot"), None);
+        assert_eq!(seating.take(c, b"hello"), (None, None));
+        assert_eq!(seating.take(c, b"take robot"), (None, None));
 
         assert!(seating.allows(a, &push(0)));
         assert!(!seating.allows(a, &push(1)), "only for its own number");
@@ -340,15 +461,15 @@ mod tests {
         let seating = Seating::new(Seats::new(&project));
         let (pilot, asks, late) = (Player(1), Player(2), Player(3));
         assert_eq!(
-            seating.take(pilot, b"take agent").as_deref(),
+            seating.take(pilot, b"take agent").0.as_deref(),
             Some("seat 0 pilot")
         );
         // No role left for an agent: it watches, however often it asks.
         for _ in 0..kepler_runtime::MAX_PLAYERS * 2 {
-            assert_eq!(seating.take(asks, b"take agent"), None);
+            assert_eq!(seating.take(asks, b"take agent"), (None, None));
         }
         assert_eq!(
-            seating.take(late, b"take person").as_deref(),
+            seating.take(late, b"take person").0.as_deref(),
             Some("seat 2 watcher"),
             "the one that watches took one number"
         );

@@ -6,7 +6,8 @@
 //! - `{"type": "sense"}` gives the tick, the agent's player and role, the actions it may send, and
 //!   a general view of the entities that its role controls, from the newest snapshot.
 //! - `{"type": "act", "action": {"Push": 1}}` sends the values of actions for a tick soon, and
-//!   gives that tick. An action it doesn't send is 0 at that tick.
+//!   gives that tick. The server holds them until the next `act`: an action that one doesn't send
+//!   is 0 from its tick on.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},

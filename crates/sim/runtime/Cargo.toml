@@ -32,6 +32,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 kepler-cook = { workspace = true }
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-server = { workspace = true }
+serde_json = { workspace = true }
 kepler-example-motion = { path = "../../../sdk/examples/motion" }
 kepler-example-nearest = { path = "../../../sdk/examples/nearest" }
 kepler-runtime-test-drift = { path = "tests/project/blocks/drift/systems/drift" }

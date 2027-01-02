@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use kepler_cook::{Cook, Store};
 use kepler_project::{Project, Role, Step};
 use kepler_replay::{Game, Recorder, play};
-use kepler_runtime::{Actions, Runtime};
+use kepler_runtime::{Actions, Input, Runtime, Seat};
 use kepler_script::{Engine, Script};
 use kepler_ugas::AttributeId;
 
@@ -237,6 +237,121 @@ fn input_goes_to_the_entities_of_the_role_a_player_holds() {
     runtime.input(&press(0, &["Zap"])).unwrap();
     runtime.tick().unwrap();
     assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
+}
+
+/// A runtime whose inputs are seats as well as actions, as the run of a server records them.
+struct Served(Runtime);
+
+impl Game for Served {
+    const NAME: &'static str = Runtime::NAME;
+    type Input = Input;
+    type Error = kepler_runtime::Error;
+
+    fn input(&mut self, input: &Input) -> Result<(), Self::Error> {
+        self.0.apply(input)
+    }
+
+    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.0.tick()
+    }
+
+    fn world(&self) -> &kepler_ecs::World {
+        self.0.world()
+    }
+
+    fn world_mut(&mut self) -> &mut kepler_ecs::World {
+        self.0.world_mut()
+    }
+}
+
+fn seat(player: u32, role: Option<&str>) -> Input {
+    Input::Seat(Seat {
+        seat: player,
+        role: role.map(str::to_owned),
+    })
+}
+
+/// The entity that a role `controls` and no `playerIndex` names gets the role holder's input once
+/// a seat input gives the role, and a replay of those inputs gives the same hashes.
+#[test]
+fn a_seat_is_an_input_that_a_replay_plays_again() {
+    let project = by_role();
+    let runtime = native(&project);
+    let header = runtime.header();
+    let mut recorder = Recorder::new(Served(runtime), header, 4);
+    let mut hashes = vec![];
+    for tick in 0..30 {
+        match tick {
+            2 => recorder.input(seat(0, Some("pilot"))).unwrap(),
+            20 => recorder.input(seat(0, None)).unwrap(),
+            _ => {}
+        }
+        if tick % 7 == 3 {
+            recorder.input(press(0, &["Zap"]).into()).unwrap();
+        }
+        recorder.advance(1).unwrap();
+        hashes.push(recorder.game().world().hash().unwrap());
+    }
+    let (replay, played) = recorder.finish().unwrap();
+    // Zaps at ticks 3, 10 and 17, with the pilot's seat; none at 24, after it ended.
+    assert_eq!(counts(&played.0, "mine"), [0.0, 3.0, 0.0, 0.0]);
+    assert_eq!(counts(&played.0, "free"), [3.0, 0.0, 0.0, 0.0]);
+    let fresh = || Served(native(&project));
+    let again = play(&replay, fresh(), fresh).unwrap();
+    assert_eq!(again.world().hash().unwrap(), hashes[29]);
+}
+
+/// A seat for a player who can't play, or a role the project lacks, changes nothing.
+#[test]
+fn a_seat_the_project_cant_give_is_refused() {
+    let mut runtime = native(&by_role());
+    let before = runtime.world().hash().unwrap();
+    let max = kepler_runtime::MAX_PLAYERS;
+    let refused = runtime.apply(&seat(max, Some("pilot"))).unwrap_err();
+    assert_eq!(refused, kepler_runtime::Error::NoPlayer(max));
+    let refused = runtime.apply(&seat(0, Some("nobody"))).unwrap_err();
+    assert_eq!(refused, kepler_runtime::Error::NoRole("nobody".into()));
+    assert_eq!(refused.to_string(), "the project has no role named nobody");
+    assert_eq!(runtime.world().hash().unwrap(), before);
+    let refused = runtime.apply(&press(0, &["Nothing"]).into()).unwrap_err();
+    assert_eq!(refused, kepler_runtime::Error::NoAction("Nothing".into()));
+    assert_eq!(runtime.apply(&seat(0, Some("pilot"))), Ok(()));
+    assert_ne!(runtime.world().hash().unwrap(), before);
+}
+
+/// Players send actions as JSON, as before there were seats. A replay, which doesn't describe
+/// itself, names which input it holds.
+#[test]
+fn an_input_is_bare_in_json_and_named_in_a_replay() {
+    let actions: Input = press(1, &["Zap"]).into();
+    let json = serde_json::to_string(&actions).unwrap();
+    assert_eq!(json, r#"{"player":1,"values":{"Zap":1.0}}"#);
+    assert_eq!(serde_json::from_str::<Input>(&json).unwrap(), actions);
+    let given = seat(2, Some("pilot"));
+    let json = serde_json::to_string(&given).unwrap();
+    assert_eq!(json, r#"{"seat":2,"role":"pilot"}"#);
+    assert_eq!(serde_json::from_str::<Input>(&json).unwrap(), given);
+    let neither = [
+        r#"{"player":1}"#,
+        r#"{"values":{}}"#,
+        r#"{"role":"pilot"}"#,
+        r#"{"player":1,"values":{},"seat":1}"#,
+        r#"{"player":1,"values":{},"role":"pilot"}"#,
+        r#"{"player":1,"seat":1}"#,
+        r#"{"values":{},"seat":1}"#,
+    ];
+    for json in neither {
+        assert!(serde_json::from_str::<Input>(json).is_err(), "{json}");
+    }
+    let watcher: Input = serde_json::from_str(r#"{"seat":3}"#).unwrap();
+    assert_eq!(watcher, seat(3, None));
+    for input in [actions, given, seat(0, None)] {
+        let mut bytes = kepler_ecs::codec::Writer::new();
+        bytes.value(&input).unwrap();
+        let bytes = bytes.into_bytes();
+        let mut reader = kepler_ecs::codec::Reader::new(&bytes);
+        assert_eq!(reader.value::<Input>().unwrap(), input);
+    }
 }
 
 /// Who holds a role is state of the world: a snapshot restores it.

@@ -2237,6 +2237,7 @@ dependencies = [
  "kepler-spatial",
  "kepler-ugas",
  "serde",
+ "serde_json",
  "xxhash-rust",
 ]
 

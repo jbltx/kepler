@@ -13,7 +13,7 @@ use kepler_cook::{Cook, Store};
 use kepler_project::Project;
 use kepler_protocol::{InputValue, playtest};
 use kepler_replay::{Game, Header, Recorder, why::Explain};
-use kepler_runtime::{Actions, MAX_PLAYERS, Runtime};
+use kepler_runtime::{Actions, Input, MAX_PLAYERS, Runtime};
 use kepler_script::{Engine, Script};
 use kepler_ugas::Time;
 use xxhash_rust::xxh3::xxh3_64;
@@ -91,8 +91,9 @@ pub fn is_project(path: &Path) -> bool {
 }
 
 /// A running project, and the failures of its systems so far. The runtime can't know the
-/// replay's questions, so this answers them.
-pub struct Run(Runtime, Vec<String>);
+/// replay's questions, so this answers them. Its inputs are actions, and the seats that a server
+/// gives, so that its replay holds both.
+pub struct Run(Runtime, Vec<String>, BTreeMap<u32, Actions>);
 
 impl Run {
     /// Each system that failed, with its tick. A failed system changes nothing and the tick goes on.
@@ -103,15 +104,25 @@ impl Run {
     pub fn runtime(&self) -> &Runtime {
         &self.0
     }
+
+    /// The last actions that each player gave the run, which the runtime forgets after each tick.
+    /// Only a server reads them: a replay holds each tick's actions.
+    pub fn held(&self) -> impl Iterator<Item = &Actions> {
+        self.2.values()
+    }
 }
 
 impl Game for Run {
     const NAME: &'static str = Runtime::NAME;
-    type Input = Actions;
+    type Input = Input;
     type Error = kepler_runtime::Error;
 
-    fn input(&mut self, input: &Actions) -> Result<(), Self::Error> {
-        self.0.input(input)
+    fn input(&mut self, input: &Input) -> Result<(), Self::Error> {
+        self.0.apply(input)?;
+        if let Input::Actions(actions) = input {
+            self.2.insert(actions.player, actions.clone());
+        }
+        Ok(())
     }
 
     fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
@@ -174,7 +185,7 @@ impl Start for Folder {
         None
     }
 
-    fn play(script: &Path, documents: Option<&Path>) -> Result<Played<Actions>, Failure> {
+    fn play(script: &Path, documents: Option<&Path>) -> Result<Played<Input>, Failure> {
         let folder = documents.ok_or_else(|| wrong("say which project to play"))?;
         let from = Self::read(folder)?;
         let script: playtest::Script = read_json(script)?;
@@ -198,7 +209,7 @@ impl Start for Folder {
         }
         let runtime = Runtime::new(&self.project, scripts, seed)
             .map_err(|e| wrong(format!("the project can't start: {e}")))?;
-        Ok(Run(runtime, Vec::new()))
+        Ok(Run(runtime, Vec::new(), BTreeMap::new()))
     }
 
     fn can_follow(&self, before: &Self) -> Result<(), Failure> {
@@ -332,6 +343,7 @@ fn press(
                             player: *player,
                             values: values.clone(),
                         };
+                        let input = input.into();
                         recorder.input(input).map_err(|e| fail(e.to_string()))?;
                     }
                     recorder.advance(1).map_err(|e| fail(e.to_string()))?;

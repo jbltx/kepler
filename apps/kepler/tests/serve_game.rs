@@ -14,6 +14,7 @@ use std::{
 };
 
 use kepler_replay::Replay;
+use kepler_runtime::{Input, Seat};
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -166,20 +167,28 @@ fn an_agent_joins_a_project_through_its_roles_and_actions() {
         said.ends_with("each of the 1 clients has the server's hashes\n"),
         "{said}"
     );
-    // Each push of the burst is in the journal, alone at the tick that the agent was given: the
+    // Each push of the burst is in the journal, last at the tick that the agent was given: the
     // runtime keeps one set of actions for each player and tick, so a second would replace it.
+    // Before it, the server may give the run the actions that the agent holds from before.
     let bytes = std::fs::read(&out).unwrap();
-    let replay: Replay<kepler_runtime::Actions> = Replay::from_bytes(&bytes).unwrap();
+    let replay: Replay<Input> = Replay::from_bytes(&bytes).unwrap();
     let ticks = [1, 2].map(|i| answers[i]["tick"].as_u64().unwrap());
     assert!(ticks[0] < ticks[1], "{answers:?}");
     for (tick, value) in ticks.into_iter().zip([1.0, 2.0]) {
         let pushed: Vec<_> = replay.inputs_at(tick).collect();
-        let push = kepler_runtime::Actions {
+        let push = Input::Actions(kepler_runtime::Actions {
             player: 0,
             values: [("Push".to_owned(), value)].into(),
-        };
-        assert_eq!(pushed, [&push], "at tick {tick}");
+        });
+        assert_eq!(pushed.last(), Some(&&push), "at tick {tick}");
     }
+    // The seat that the server gave is in the journal too, before the first push.
+    let seat = Input::Seat(Seat {
+        seat: 0,
+        role: Some("pilot".into()),
+    });
+    let seated = (replay.first()..ticks[0]).find(|t| replay.inputs_at(*t).any(|i| *i == seat));
+    assert!(seated.is_some(), "the seat before tick {}", ticks[0]);
 }
 
 /// A burst longer than the ticks the server takes early: each action has its own tick, so the last
@@ -217,17 +226,17 @@ fn a_burst_longer_than_the_early_window_reaches_the_replay() {
     assert!(server.child.wait().unwrap().success(), "{stopped}");
 
     let bytes = std::fs::read(&out).unwrap();
-    let replay: Replay<kepler_runtime::Actions> = Replay::from_bytes(&bytes).unwrap();
+    let replay: Replay<Input> = Replay::from_bytes(&bytes).unwrap();
     for (answer, value) in answers.iter().zip(1..=PUSHES) {
         let tick = answer["tick"]
             .as_u64()
             .unwrap_or_else(|| panic!("{answer}"));
-        let push = kepler_runtime::Actions {
+        let push = Input::Actions(kepler_runtime::Actions {
             player: 0,
             values: [("Push".to_owned(), value as f64)].into(),
-        };
+        });
         let pushed: Vec<_> = replay.inputs_at(tick).collect();
-        assert_eq!(pushed, [&push], "push {value} at tick {tick}");
+        assert_eq!(pushed.last(), Some(&&push), "push {value} at tick {tick}");
     }
 }
 

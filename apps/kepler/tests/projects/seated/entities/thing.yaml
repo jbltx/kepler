@@ -1,0 +1,37 @@
+kind: AttributeSet
+name: Counts
+attributes:
+  - name: Hums
+    defaultBaseValue: 0.0
+---
+kind: GameplayEffect
+name: Hummed
+durationPolicy: Instant
+modifiers:
+  - attribute: Hums
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: 1.0
+---
+kind: GameplayAbility
+name: HumAbility
+tasks:
+  - type: ApplyEffectToOwner
+    params:
+      effectClass: Hummed
+---
+kind: GameplayController
+name: Thing
+attributeSets:
+  - name: Counts
+abilities:
+  - abilityClass: HumAbility
+    inputId: Hum
+---
+kind: Scene
+name: Field
+placements:
+  - controller: Thing
+    instanceId: thing
+    position: [0, 0, 0]

@@ -1,0 +1,9 @@
+kind: InputAction
+name: Hum
+valueType: Digital
+triggerBehavior: WhileHeld
+---
+kind: InputActionSet
+name: Humming
+actions:
+  - Hum

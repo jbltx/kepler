@@ -343,7 +343,7 @@ impl Game for Running {
                 player: *player,
                 values: values.clone(),
             };
-            run.input(&input).map_err(|e| e.to_string())?;
+            run.input(&input.into()).map_err(|e| e.to_string())?;
         }
         let failed = run.failures().len();
         run.tick().map_err(|e| e.to_string())?;

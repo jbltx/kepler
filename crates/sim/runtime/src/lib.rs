@@ -30,6 +30,8 @@
 //!   `WhileHeld` one is on. An action is on while its value isn't 0.
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
 //!   an input. A server's `Rules` is a closure over it.
+//! - An [`Input`] is actions or a seat, so that the replay of a server's run records the seats it
+//!   gave. [`Runtime::apply`] takes either.
 //! - [`Runtime::session`] says how many times the world started again, and the outcome that the
 //!   project's systems set, with the players it's for. A HUD shows them without knowing the game.
 //!   Systems write them with `kepler_sdk::session`.
@@ -79,6 +81,88 @@ pub struct Actions {
 /// One player's actions for one tick, as rollback sends them between peers.
 pub type Pad = BTreeMap<String, f64>;
 
+/// A role that a server gives a player, for [`Runtime::seat`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seat {
+    /// The player, as in [`Actions::player`].
+    pub seat: u32,
+    /// The role's name, or `None` for no role.
+    pub role: Option<String>,
+}
+
+/// What a run of a project takes, so that its replay holds it: a player's actions, or a seat that
+/// the server gives. See [`Runtime::apply`].
+///
+/// In JSON, as players send it, it is the [`Actions`] or the [`Seat`] alone. In the binary of a
+/// replay, which doesn't describe itself, it names its variant.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Actions(Actions),
+    Seat(Seat),
+}
+
+impl From<Actions> for Input {
+    fn from(actions: Actions) -> Self {
+        Self::Actions(actions)
+    }
+}
+
+/// The form of [`Input`] in a binary encoding.
+#[derive(Serialize, Deserialize)]
+enum Tagged<A, S> {
+    Actions(A),
+    Seat(S),
+}
+
+/// The form of [`Input`] in JSON: an [`Actions`] has `player` and `values`, a [`Seat`] has `seat`.
+#[derive(Deserialize)]
+struct Bare {
+    player: Option<u32>,
+    values: Option<BTreeMap<String, f64>>,
+    seat: Option<u32>,
+    role: Option<String>,
+}
+
+impl Serialize for Input {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let human = serializer.is_human_readable();
+        match (self, human) {
+            (Self::Actions(a), true) => a.serialize(serializer),
+            (Self::Seat(s), true) => s.serialize(serializer),
+            (Self::Actions(a), false) => Tagged::<_, &Seat>::Actions(a).serialize(serializer),
+            (Self::Seat(s), false) => Tagged::<&Actions, _>::Seat(s).serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Input {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !deserializer.is_human_readable() {
+            return Ok(match Tagged::deserialize(deserializer)? {
+                Tagged::Actions(a) => Self::Actions(a),
+                Tagged::Seat(s) => Self::Seat(s),
+            });
+        }
+        match Bare::deserialize(deserializer)? {
+            Bare {
+                player: Some(player),
+                values: Some(values),
+                seat: None,
+                role: None,
+            } => Ok(Self::Actions(Actions { player, values })),
+            Bare {
+                player: None,
+                values: None,
+                seat: Some(seat),
+                role,
+            } => Ok(Self::Seat(Seat { seat, role })),
+            _ => Err(serde::de::Error::custom(
+                "an input has `player` and `values`, or `seat` and maybe `role`",
+            )),
+        }
+    }
+}
+
 /// Why the runtime can't take an input or a project. Nothing changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -88,6 +172,8 @@ pub enum Error {
     NotFinite(String),
     /// The player is [`MAX_PLAYERS`] or more.
     NoPlayer(u32),
+    /// The project has no role of this name.
+    NoRole(String),
     /// A block names systems, but the caller gave no script for it.
     NoScript(String),
     /// The script of a block lacks a system that the project's tick names.
@@ -115,6 +201,7 @@ impl fmt::Display for Error {
             Self::NoPlayer(player) => {
                 write!(f, "player {player} is too many: at most {MAX_PLAYERS} play")
             }
+            Self::NoRole(name) => write!(f, "the project has no role named {name}"),
             Self::NoScript(block) => write!(f, "block {block} has systems but no script"),
             Self::NoSystem { block, system } => {
                 write!(f, "the script of block {block} has no system {system}")
@@ -572,6 +659,27 @@ impl Runtime {
             on.clear();
         }
         true
+    }
+
+    /// Takes an input of a run: actions as [`Game::input`] takes them, a seat as [`Runtime::seat`]
+    /// gives it.
+    ///
+    /// # Errors
+    /// If the actions aren't the project's, or the seat is for a player who can't play or a role
+    /// the project lacks. Nothing changed.
+    pub fn apply(&mut self, input: &Input) -> Result<(), Error> {
+        match input {
+            Input::Actions(actions) => self.input(actions),
+            Input::Seat(Seat { seat, role }) => {
+                if self.seat(*seat, role.as_deref()) {
+                    Ok(())
+                } else if *seat >= MAX_PLAYERS {
+                    Err(Error::NoPlayer(*seat))
+                } else {
+                    Err(Error::NoRole(role.clone().unwrap_or_default()))
+                }
+            }
+        }
     }
 
     /// The entities whose abilities the input of `player` activates.
