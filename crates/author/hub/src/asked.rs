@@ -143,8 +143,7 @@ impl Hub {
         let open = self.state.tasks.iter().filter(|task| is_open(task));
         let asked: Vec<_> = open.filter(|task| task.block.is_some()).cloned().collect();
         for task in asked {
-            let Some(name) = &task.block else { continue };
-            if !self.has_block(name)? {
+            if !self.has_block(task.block.as_deref().unwrap_or_default())? {
                 continue;
             }
             let done = Task {
