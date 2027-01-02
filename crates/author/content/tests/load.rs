@@ -927,14 +927,14 @@ tasks:
 /// UGAS §10.8: a target can need tags, and may not have others.
 #[test]
 fn a_target_is_filtered_by_its_tags() {
-    let params = "{effectClass: LavaBurnEffect, maxRange: 4, affiliation: Hostile, requireTags: [State.Alive], excludeTags: [State.Dead, State.Casting]}";
+    let params = "{effectClass: GE_X, maxRange: 4, affiliation: Hostile, requireTags: [State.Alive], excludeTags: [State.Dead, State.Casting]}";
     let text = format!(
-        "kind: Ability\nname: GA_X\ntasks: [{{type: ApplyEffectToTarget, params: {params}}}]\n"
+        "kind: Effect\nname: GE_X\n---\nkind: Ability\nname: GA_X\ntasks: [{{type: ApplyEffectToTarget, params: {params}}}]\n"
     );
     let definitions = example_with("x.yaml", &text).game.unwrap().definitions;
     let ability = definitions.abilities.iter().find(|a| a.name == "GA_X");
     let expected = Task::ApplyEffectToTagged {
-        effect: EffectId::of("LavaBurnEffect"),
+        effect: EffectId::of("GE_X"),
         max_range: Some(4.0),
         affiliation: Some(Affiliation::Hostile),
         require: vec![TagId::of("State.Alive")],
