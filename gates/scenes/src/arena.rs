@@ -424,8 +424,10 @@ mod tests {
         let mut counts = [[0_u32; 3]; 3];
         let (mut ends, mut restarts, mut over) = (0, 0, false);
         let mut moved = [0_f32; 3];
-        while playtests.world().tick() < playtests.ticks() {
+        for _ in 0..playtests.ticks() {
             playtests.tick().unwrap();
+            // Now: the next playtest drops this runtime.
+            assert!(playtests.runtime.take_failures().is_empty());
             let runtime = &playtests.runtime;
             for (u, unit) in units.iter().enumerate() {
                 for (t, tag) in tags.iter().enumerate() {
@@ -441,7 +443,6 @@ mod tests {
             restarts += u32::from(over && !now);
             over = now;
         }
-        assert!(playtests.runtime.take_failures().is_empty());
         let [hero, first, second] = counts;
         assert!(hero[0] > 300 && hero[1] > 1000 && hero[2] > 500, "{hero:?}");
         assert!(first[2] > 0 && second[2] > 0, "{first:?} {second:?}");
