@@ -108,10 +108,10 @@ fn build(options: Options) -> Result<u8, Failure> {
             .unwrap_or_else(|| "cargo".into())
             .into()
     });
-    let built = compile(&cargo, &out, &name).map_err(failed)?;
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let copied = copy_file(&built, &out, &file, &mut made);
-    // Again, since cargo may have changed the lock file.
+    let copied =
+        compile(&cargo, &out, &name).and_then(|built| copy_file(&built, &out, &file, &mut made));
+    // Again, since cargo may have changed the lock file, also when it then failed.
     list(&out, &made).map_err(failed)?;
     copied.map_err(failed)?;
     println!("built {}", out.join(file).display());
@@ -1015,6 +1015,35 @@ mod tests {
         std::fs::remove_file(project.join("new")).unwrap();
         assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         assert!(!out.join(DATA).join("new").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// Cargo may change the lock file and then fail: the list names the lock file as it is now,
+    /// so that the next build replaces it rather than keep it as the user's.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_compile_never_blocks_the_next_build() {
+        let project = neutral("failed-compile");
+        let scratch = project.parent().unwrap().to_owned();
+        let out = scratch.join("out");
+        let cargo = fake_cargo(
+            &scratch,
+            &format!(
+                "echo '# resolved' >> {}\nexit 101",
+                quoted(&out.join("Cargo.lock"))
+            ),
+        );
+        let Err(Failure(code, said)) = compiled(&project, &out, cargo) else {
+            panic!("a failed cargo built");
+        };
+        assert_eq!(code, FAILED);
+        assert!(said.starts_with("cargo couldn't build"), "{said}");
+        let lock = std::fs::read_to_string(out.join("Cargo.lock")).unwrap();
+        assert!(
+            lock.ends_with("# resolved\n"),
+            "cargo didn't write the lock file"
+        );
+        assert_eq!(no_compile(&project, &out).ok(), Some(DONE));
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
