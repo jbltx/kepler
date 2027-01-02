@@ -14,7 +14,8 @@ pub enum Kind {
 }
 
 /// Where the files of a native package go, in its folder. `{name}` stands for the project's crate
-/// name, `{title}` for the project's name.
+/// name, `{title}` for the project's name, and `{id}` for the crate name as a part of an
+/// identifier, such as a bundle's: letters, digits and `-` only.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Native {
     /// The system it is built on, as `std::env::consts::OS` names it: it is always the system it
@@ -48,7 +49,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 	<key>CFBundleExecutable</key>
 	<string>{name}</string>
 	<key>CFBundleIdentifier</key>
-	<string>kepler.game.{name}</string>
+	<string>kepler.game.{id}</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -140,7 +141,22 @@ fn native_on(os: &str) -> Option<&'static Format> {
         .find(|f| matches!(&f.kind, Kind::Native(n) if n.os == os))
 }
 
-/// `text` with `{name}` and `{title}` replaced, the title escaped for XML when `xml` is set.
+/// `name` as a part of an identifier: each character but an ASCII letter, a digit or `-` becomes
+/// `-`, as Apple's bundle identifiers allow only those and `.`, which separates the parts.
+fn identifier(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// `text` with `{name}`, `{id}` and `{title}` replaced, the title escaped for XML when `xml` is
+/// set.
 pub fn filled(text: &str, name: &str, title: &str, xml: bool) -> String {
     let title = if xml {
         title
@@ -152,7 +168,9 @@ pub fn filled(text: &str, name: &str, title: &str, xml: bool) -> String {
     } else {
         title.to_owned()
     };
-    text.replace("{name}", name).replace("{title}", &title)
+    text.replace("{name}", name)
+        .replace("{id}", &identifier(name))
+        .replace("{title}", &title)
 }
 
 /// The platform's own files of the package `native` of the project `title`, whose crate is
@@ -243,5 +261,24 @@ mod tests {
             "{text}"
         );
         assert_eq!(filled("{name}/{title}", "a", "B&", false), "a/B&");
+    }
+
+    /// A crate name may hold `_`, which a bundle identifier can't: the identifier has `-`
+    /// there, and the bundle still runs the program by its own name.
+    #[test]
+    fn a_bundle_identifier_holds_only_what_apple_allows() {
+        let Kind::Native(macos) = &format("macos").unwrap().kind else {
+            panic!("macos isn't native");
+        };
+        let (_, text) = &files(macos, "my_game", "My Game")[0];
+        assert!(
+            text.contains("<key>CFBundleExecutable</key>\n\t<string>my_game</string>"),
+            "{text}"
+        );
+        assert!(
+            text.contains("<key>CFBundleIdentifier</key>\n\t<string>kepler.game.my-game</string>"),
+            "{text}"
+        );
+        assert_eq!(identifier("a_b.c-9"), "a-b-c-9");
     }
 }
