@@ -332,3 +332,25 @@ fn an_update_on_disk_writes_the_bytes_and_keeps_those_of_the_game() {
     assert_eq!(fs::read(root.join("models/glow.glb")).unwrap(), OURS_GLB);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A block's own tables stay in its folder, where a project joins them with its own.
+#[test]
+fn a_block_keeps_its_tables_in_its_folder() {
+    let table =
+        "[[sound]]\ntag = \"Cue.Hum\"\nfile = \"sounds/hum.wav\"\nplaceholder = \"knock\"\n";
+    let mut own = texts("1.0.0");
+    own.insert("sounds.toml".into(), table.into());
+    let block = Block::from_parts(own.clone(), glow_bytes()).unwrap();
+    let plan = add(&block, &Game::default(), &origin(), &Targets::default()).unwrap();
+    assert_eq!(
+        plan.texts["blocks/glow/sounds.toml"].as_deref(),
+        Some(table)
+    );
+    assert!(!plan.texts.contains_key("sounds.toml"));
+
+    own.insert("figures.toml".into(), "[[figure]\n".into());
+    let why = Block::from_parts(own, glow_bytes())
+        .unwrap_err()
+        .to_string();
+    assert!(why.starts_with("figures.toml: it isn't TOML"), "{why}");
+}

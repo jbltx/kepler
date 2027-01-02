@@ -7,6 +7,8 @@
 //!   block.toml    what it is, needs and adds, see `Manifest`
 //!   KB.md         what an agent must know to use it
 //!   LICENSE       optional
+//!   sounds.toml   optional, and so are states.toml, figures.toml and cameras.toml: tables that a
+//!                 project joins with its own, see `TABLES`
 //!   entities/     UGAS documents
 //!   playtests/    scripts that show that it works
 //!   systems/      `kepler-sdk` crates, each with the systems that `block.toml` names
@@ -45,7 +47,7 @@ mod registry;
 mod update;
 
 pub use add::{Edit, Plan, Targets, add};
-pub use block::{Block, MAX_FILE, MAX_FILES, MAX_TOTAL};
+pub use block::{Block, MAX_FILE, MAX_FILES, MAX_TOTAL, TABLES};
 pub use game::{Form, Game};
 pub use manifest::{
     BINARY, Holder, Insert, KINDS, MAX_INSERTS, MAX_MANIFEST, MAX_SYSTEMS, Manifest, Needs, Parts,

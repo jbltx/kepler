@@ -9,6 +9,7 @@
 mod file;
 mod look;
 mod paths;
+mod tables;
 
 pub use look::{Axis, Camera, Control, Drawn, Figure, Turns, figure_of};
 
@@ -50,6 +51,11 @@ pub struct Project {
     pub figures: Vec<Figure>,
     /// From `presentation.cameras`, in the order of the file.
     pub cameras: Vec<Camera>,
+    /// The sound table of `presentation.sounds` joined with those of the blocks, as one
+    /// `sounds.toml` whose files are relative to the project. `None` if there is no table.
+    pub sound_table: Option<String>,
+    /// The same for the animation states of `presentation.states`.
+    pub state_table: Option<String>,
 }
 
 /// A block of a project.
@@ -286,13 +292,46 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
     let blocks = blocks(files, folder, &file, &mut problems);
     let (tick, order) = tick(&file, &blocks, &mut problems);
     let presentation = presentation(files, folder, &file.presentation, &mut problems);
+    // A block's tables join the project's own, see `tables`.
+    let folders = blocks.iter().map(|b| b.path.clone());
+    let folders: Vec<_> = folders
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    let mut joined = |own: &Option<PathBuf>, name, list, named, file| {
+        let mut sources: Vec<_> = own.iter().cloned().collect();
+        for block in &folders {
+            sources.extend(tables::of_block(
+                files,
+                folder,
+                block,
+                name,
+                &mut problems.0,
+            ));
+        }
+        tables::join(files, folder, &sources, list, named, file, &mut problems.0)
+    };
+    let sound_table = joined(
+        &presentation.sounds,
+        "sounds.toml",
+        "sound",
+        tables::sound_name,
+        Some("file"),
+    );
+    let state_table = joined(
+        &presentation.states,
+        "states.toml",
+        "state",
+        tables::state_name,
+        None,
+    );
     let look = look::read(
         files,
         folder,
         presentation.figures.as_deref(),
         presentation.cameras.as_deref(),
-        presentation.states.as_deref(),
+        state_table.as_deref(),
         &presentation.models,
+        &folders,
         &mut problems.0,
     );
 
@@ -328,6 +367,8 @@ pub fn load_in(files: &dyn Files, folder: &Path) -> Result<Project, Vec<Problem>
         roles,
         figures,
         cameras,
+        sound_table,
+        state_table,
     })
 }
 

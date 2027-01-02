@@ -20,8 +20,14 @@ pub const MAX_TOTAL: usize = 8 << 20;
 
 pub(crate) const MANIFEST: &str = "block.toml";
 const KB: &str = "KB.md";
-/// The files that aren't in `adds`. The last one is optional.
-const OWN: [&str; 3] = [MANIFEST, KB, "LICENSE"];
+/// The tables that a block may have of its own: its sounds, its animation states, its figure map and
+/// its camera rigs. They stay in its folder, and a project joins each with its own. Their paths are
+/// relative to that folder.
+pub const TABLES: [&str; 4] = ["sounds.toml", "states.toml", "figures.toml", "cameras.toml"];
+/// The files that aren't in `adds`. All but the first two are optional.
+const OWN: [&str; 7] = [
+    MANIFEST, KB, "LICENSE", TABLES[0], TABLES[1], TABLES[2], TABLES[3],
+];
 
 /// Everything in it is checked: the names, the sizes and the form of each document. Whether it fits
 /// a game is another question, see [`add`](crate::add).
@@ -119,6 +125,14 @@ impl Block {
                     problems.push(format!("{doc}: it has more than {MAX_FILE} bytes"));
                 }
                 Some(text) => check_file(doc, text, &mut problems),
+            }
+        }
+        for (name, text) in files
+            .iter()
+            .filter(|(name, _)| TABLES.contains(&name.as_str()))
+        {
+            if let Err(why) = text.parse::<toml::Table>() {
+                problems.push(format!("{name}: it isn't TOML: {}", why.message()));
             }
         }
         let known =

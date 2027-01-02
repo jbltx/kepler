@@ -44,6 +44,12 @@ A crate that no system names is refused: nobody would know how to run it. The ga
 
 After the plan, `kepler-content` loads the whole game in memory. A block that causes a new problem is refused before any file changes.
 
+## Tables of its own
+
+The engine reads one sound table, one table of animation states, one figure map and one set of camera rigs per project. A block can have its own, as `sounds.toml`, `states.toml`, `figures.toml` and `cameras.toml` at the top of its folder. They stay in that folder, also in the copy in `blocks/<name>/`, and each path in them is relative to it. So a block's figure draws a model of the block, and its sound plays a file of the block.
+
+The project joins each table of its blocks with its own, in the order of `project.toml`. A name that two tables define, such as a sound for the same cue, a state, a figure for the same entity, a camera or a key at the top such as `rest`, is a problem that names both files. Neither wins without a word: rename one, or leave the block's table out of the copy.
+
 ## Updates
 
 `blocks/<name>/origin.json` has the registry, the commit if there is one, and a hash of the copy. An update compares three versions of each file: the copy, the game's file, and the new one.
@@ -120,6 +126,5 @@ The game's own files in these folders are read too, so a block never replaces on
 - A limit for the size of a repository. `git` has none for a clone.
 - A choice of version. It is always the newest commit of the main branch.
 - Adding a block through the hub. While a hub runs, `kepler block` changes the files by hand, and the hub notices it like any such change.
-- Sound and animation tables of a block's own, figure maps and camera rigs. The engine reads one table of each per project, so a block's table needs a place that the project joins first.
 - Running a block's system in a playtest. That needs the project to name its blocks in tick order, and a runtime that builds and runs them (M3 part 2, step 4).
 - Blocks that need other blocks. `needs` names what has to be there, not where it comes from.

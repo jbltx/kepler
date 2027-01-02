@@ -48,6 +48,17 @@ pub(crate) fn shown(path: &Path) -> String {
     parts.join("/")
 }
 
+/// Whether a path is relative, with `/`, and without `.` or `..`, so that it stays in the folder
+/// that it is relative to.
+pub(crate) fn is_plain(text: &str) -> bool {
+    let path = Path::new(text);
+    // `Path` drops a `.` inside a path, so the text itself is checked for it.
+    !(text.is_empty()
+        || text.contains('\\')
+        || text.split('/').any(|part| part == "." || part == "..")
+        || !path.components().all(|c| matches!(c, Component::Normal(_))))
+}
+
 fn find(
     files: &dyn Files,
     root: &Path,
@@ -57,12 +68,7 @@ fn find(
     problems: &mut Problems,
 ) -> Option<PathBuf> {
     let path = Path::new(text);
-    // `Path` drops a `.` inside a path, so the text itself is checked for it.
-    if text.is_empty()
-        || text.contains('\\')
-        || text.split('/').any(|part| part == "." || part == "..")
-        || !path.components().all(|c| matches!(c, Component::Normal(_)))
-    {
+    if !is_plain(text) {
         let rule = "must be a path inside the project, relative, with / and without . or ..";
         problems.add(field, format!("{text:?} {rule}"));
         return None;

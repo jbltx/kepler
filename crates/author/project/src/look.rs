@@ -3,7 +3,7 @@
 //! behind or from above is a rig that a project writes.
 
 use crate::file::read_toml;
-use crate::{Problem, name_rule, paths, valid_name};
+use crate::{Problem, name_rule, paths, tables, valid_name};
 use kepler_content::Files;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -220,32 +220,46 @@ struct StateName {
 
 /// The files of the look, read but not yet checked against the documents.
 pub(crate) struct Read<'a> {
-    figures: Option<(String, FiguresFile)>,
-    cameras: Option<(String, CamerasFile)>,
-    /// The states of `presentation.states`, if it is there and names them.
+    /// The project's own first, then those of its blocks, each with the block's folder.
+    figures: Vec<(String, Option<PathBuf>, FiguresFile)>,
+    cameras: Vec<(String, CamerasFile)>,
+    /// The states of the joined states, if there are any and a figure map can name them.
     states: Option<BTreeSet<String>>,
     models: Vec<PathBuf>,
     files: &'a dyn Files,
     folder: PathBuf,
 }
 
-/// Reads the figure map and the camera rigs that `presentation` names. Each one is a path that
-/// was found.
+/// Reads the figure map and the camera rigs that `presentation` names, and those in the folders of
+/// `blocks`. Each one is a path that was found. `states` is the text of the joined states.
+#[allow(clippy::too_many_arguments)] // Each is one file or list that the look reads.
 pub(crate) fn read<'a>(
     files: &'a dyn Files,
     folder: &Path,
     figures: Option<&Path>,
     cameras: Option<&Path>,
-    states: Option<&Path>,
+    states: Option<&str>,
     models: &[PathBuf],
+    blocks: &[PathBuf],
     problems: &mut Vec<Problem>,
 ) -> Read<'a> {
-    let figures = take(files, folder, figures, problems);
-    let cameras = take(files, folder, cameras, problems);
-    // Only a figure map names states.
-    let states = states.filter(|_| figures.is_some());
-    let states = take(files, folder, states, problems)
-        .map(|(_, file): (String, StatesFile)| file.state.into_iter().map(|s| s.name).collect());
+    let mut all_figures: Vec<_> = take(files, folder, figures, problems)
+        .map(|(file, figures)| (file, None, figures))
+        .into_iter()
+        .collect();
+    let mut all_cameras: Vec<_> = take(files, folder, cameras, problems).into_iter().collect();
+    for block in blocks {
+        let table = tables::of_block(files, folder, block, "figures.toml", problems);
+        let found = take(files, folder, table.as_deref(), problems);
+        all_figures.extend(found.map(|(file, figures)| (file, Some(block.clone()), figures)));
+        let table = tables::of_block(files, folder, block, "cameras.toml", problems);
+        all_cameras.extend(take(files, folder, table.as_deref(), problems));
+    }
+    // Only a figure map names states. The joined text comes from tables that parse.
+    let states = states.filter(|_| !all_figures.is_empty());
+    let states = states.and_then(|text| toml::from_str::<StatesFile>(text).ok());
+    let states = states.map(|file| file.state.into_iter().map(|s| s.name).collect());
+    let (figures, cameras) = (all_figures, all_cameras);
     Read {
         figures,
         cameras,
@@ -287,26 +301,38 @@ pub(crate) fn check(
     names: &Names<'_>,
     problems: &mut Vec<Problem>,
 ) -> (Vec<Figure>, Vec<Camera>) {
-    let figures = read
-        .figures
-        .as_ref()
-        .map_or_else(Vec::new, |(file, figures)| {
-            check_figures(file, figures, &read, names, problems)
-        });
-    let cameras = read
-        .cameras
-        .as_ref()
-        .map_or_else(Vec::new, |(file, cameras)| {
-            check_cameras(file, cameras, names, problems)
-        });
+    // What each file draws or names, so that another one can't as well.
+    let mut drawn = BTreeMap::new();
+    let mut figures = vec![];
+    for (file, block, found) in &read.figures {
+        let one = (file.as_str(), block.as_deref());
+        figures.extend(check_figures(
+            one, found, &read, names, &mut drawn, problems,
+        ));
+    }
+    let mut seen = BTreeMap::new();
+    let mut cameras = vec![];
+    for (file, found) in &read.cameras {
+        cameras.extend(check_cameras(file, found, names, &mut seen, problems));
+    }
     (figures, cameras)
 }
 
-fn check_figures(
-    file: &str,
-    figures: &FiguresFile,
+/// The message for a name that a table shares with another one, or with another entry of its own.
+fn again(what: String, here: &str, other: &str, same: &str) -> String {
+    if here == other {
+        same.to_owned()
+    } else {
+        format!("{what} is also in {other}: rename one of them")
+    }
+}
+
+fn check_figures<'n>(
+    (file, block): (&str, Option<&Path>),
+    figures: &'n FiguresFile,
     read: &Read<'_>,
     names: &Names<'_>,
+    drawn: &mut BTreeMap<(&'static str, &'n str), String>,
     problems: &mut Vec<Problem>,
 ) -> Vec<Figure> {
     let mut add = |field: String, message: String| {
@@ -317,7 +343,6 @@ fn check_figures(
         });
     };
     let mut found = Vec::new();
-    let mut drawn = BTreeSet::new();
     for (i, entry) in figures.figure.iter().enumerate() {
         let field = format!("figure[{i}]");
         let picks = [
@@ -340,11 +365,12 @@ fn check_figures(
             [(key, Some(name), known, missing)] => {
                 if !known.contains(name.as_str()) {
                     add(format!("{field}.{key}"), format!("{missing} {name}"));
-                } else if !drawn.insert((*key, name.as_str())) {
-                    add(
-                        format!("{field}.{key}"),
-                        format!("another figure draws the {key} {name}"),
-                    );
+                } else if let Some(other) = drawn.get(&(*key, name.as_str())) {
+                    let same = format!("another figure draws the {key} {name}");
+                    let what = format!("a figure of the {key} {name}");
+                    add(format!("{field}.{key}"), again(what, file, other, &same));
+                } else {
+                    drawn.insert((*key, name.as_str()), file.to_owned());
                 }
                 let name = name.clone();
                 match *key {
@@ -361,19 +387,33 @@ fn check_figures(
                 continue;
             }
         };
-        let model = Path::new(&entry.model);
+        // A block's model is one of its own files, in its folder.
+        let model = match block {
+            Some(block) if paths::is_plain(&entry.model) => block.join(&entry.model),
+            Some(_) => {
+                let rule = "must be a path inside the block's folder, relative, with / and \
+                            without . or ..";
+                add(
+                    format!("{field}.model"),
+                    format!("{:?} {rule}", entry.model),
+                );
+                continue;
+            }
+            None => PathBuf::from(&entry.model),
+        };
         let mut local = crate::Problems::default();
         let there = paths::file(
             read.files,
             &read.folder,
-            &entry.model,
+            &paths::shown(&model),
             &format!("{field}.model"),
             &mut local,
         );
         for problem in local.0 {
             add(problem.field, problem.message);
         }
-        if there.is_some() && !read.models.iter().any(|m| model.starts_with(m)) {
+        let is_listed = block.is_some() || read.models.iter().any(|m| model.starts_with(m));
+        if there.is_some() && !is_listed {
             add(
                 format!("{field}.model"),
                 format!("{} isn't one of presentation.models", entry.model),
@@ -401,7 +441,7 @@ fn check_figures(
         }
         found.push(Figure {
             draws,
-            model: model.to_path_buf(),
+            model,
             scale: entry.scale,
             clips: entry.clips.clone(),
         });
@@ -409,10 +449,11 @@ fn check_figures(
     found
 }
 
-fn check_cameras(
+fn check_cameras<'n>(
     file: &str,
-    cameras: &CamerasFile,
+    cameras: &'n CamerasFile,
     names: &Names<'_>,
+    seen: &mut BTreeMap<&'n str, String>,
     problems: &mut Vec<Problem>,
 ) -> Vec<Camera> {
     let mut add = |field: String, message: String| {
@@ -422,17 +463,17 @@ fn check_cameras(
             message,
         });
     };
-    let mut seen = BTreeSet::new();
     let mut found = Vec::new();
     for (i, entry) in cameras.camera.iter().enumerate() {
         let field = format!("camera[{i}]");
         if !valid_name(&entry.name) {
             add(format!("{field}.name"), name_rule(&entry.name));
-        } else if !seen.insert(entry.name.as_str()) {
-            add(
-                format!("{field}.name"),
-                format!("another camera is named {}", entry.name),
-            );
+        } else if let Some(other) = seen.get(entry.name.as_str()) {
+            let same = format!("another camera is named {}", entry.name);
+            let what = format!("the camera {}", entry.name);
+            add(format!("{field}.name"), again(what, file, other, &same));
+        } else {
+            seen.insert(entry.name.as_str(), file.to_owned());
         }
         if let Some(follow) = &entry.follow
             && !names.entities.contains(follow.as_str())

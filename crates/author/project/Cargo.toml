@@ -14,4 +14,4 @@ workspace = true
 kepler-blocks = { workspace = true }
 kepler-content = { workspace = true }
 serde = { workspace = true }
-toml = { workspace = true }
+toml = { workspace = true, features = ["display"] }
