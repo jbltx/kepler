@@ -3,7 +3,7 @@ use crate::cull::{Batch, Culler, split_cost};
 use crate::cull::{EARLY, LATE, PYRAMID, SCENE_EARLY};
 use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, ProbeBox};
 use crate::light::lamps;
-use crate::mesh::{Mesh, Vertex, capsule, cube};
+use crate::mesh::{Mesh, Paint, Point, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
 use crate::shadow::{Atlas, CASTER_STRIDE, Plan, ShadowBudget, seen};
 use crate::skin::Skinner;
@@ -172,8 +172,13 @@ impl Variant {
 /// Figures that share a mesh and a material on the graphics card: one instanced draw.
 struct Draw {
     indices: Range<u32>,
-    /// Its first vertex.
+    /// Its first vertex, and how many it has.
     base: i32,
+    vertices: u32,
+    /// The index of its figure in the frame, if that has a skin: its mesh is then on the card.
+    skin: Option<usize>,
+    /// Which of [`Figures::sources`] holds its mesh.
+    source: usize,
     /// One for each figure, next to each other.
     instances: Range<u32>,
     /// Its pictures and their samplers.
@@ -185,17 +190,103 @@ struct Draw {
     cutout: bool,
 }
 
-/// The meshes of all [`Figure`]s of a frame, one after the other. The indices of each count from
-/// its first vertex. Figures with the same mesh and material share it.
+/// The meshes of the [`Figure`]s of a frame without a skin, one after the other. The indices of each
+/// count from its first vertex. Figures with the same mesh and material share it.
 #[derive(Default)]
 struct Figures {
-    vertices: Vec<Vertex>,
+    points: Vec<Point>,
+    paint: Vec<Paint>,
     indices: Vec<u32>,
     /// Those that blend last, the farthest from the eye first, as each shows what is behind it.
     draws: Vec<Draw>,
-    /// The vertices that a skin moves, and the matrices of the joints, for [`Skinner`].
-    skinned: Vec<crate::skin::Item>,
-    matrices: Vec<[f32; 16]>,
+    /// The buffers that the draws read, once they are on the card.
+    sources: Vec<Source>,
+}
+
+/// The buffers of a mesh on the graphics card, or of several, one after the other.
+pub(crate) struct Source {
+    /// Its [`Point`]s from this byte on.
+    pub points: (wgpu::Buffer, u64),
+    pub paint: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+}
+
+impl Source {
+    fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let (points, at) = &self.points;
+        pass.set_vertex_buffer(0, points.slice(*at..));
+        pass.set_vertex_buffer(2, self.paint.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+    }
+}
+
+/// Which part of [`Figures::points`] and of [`Figures::indices`] goes into one buffer.
+#[derive(Debug, Default, PartialEq)]
+struct Page {
+    points: Range<usize>,
+    indices: Range<usize>,
+}
+
+/// Spreads the meshes of `draws` without a skin over pages of at most `most` bytes for each
+/// buffer, and makes each draw count from the start of its page. A mesh stays whole.
+///
+/// # Errors
+/// If a mesh alone is larger. Its draw is then empty, and the others stay.
+fn pages(draws: &mut [Draw], most: u64) -> (Vec<Page>, Result<(), String>) {
+    let mut said = Ok(());
+    let mut pages: Vec<Page> = vec![];
+    let mut plain: Vec<&mut Draw> = draws
+        .iter_mut()
+        .filter(|d| d.skin.is_none() && !d.indices.is_empty())
+        .collect();
+    // As the meshes lie: the blends were sorted.
+    plain.sort_by_key(|d| d.indices.start);
+    // Of the two parts of a vertex, the larger.
+    let vertex = size_of::<Paint>().max(size_of::<Point>()) as u64;
+    for draw in plain {
+        #[allow(clippy::cast_sign_loss)] // It counts vertices.
+        let first = draw.base as usize;
+        let points = first..first + draw.vertices as usize;
+        let indices = draw.indices.start as usize..draw.indices.end as usize;
+        let bytes = (points.len() as u64 * vertex).max(indices.len() as u64 * 4);
+        if let Err(why) = over("a mesh", bytes, most) {
+            draw.indices = 0..0;
+            said = Err(why);
+            continue;
+        }
+        let fits = pages.last().is_some_and(|p| {
+            (points.end - p.points.start) as u64 * vertex <= most
+                && (indices.end - p.indices.start) as u64 * 4 <= most
+        });
+        if !fits {
+            pages.push(Page {
+                points: points.start..points.start,
+                indices: indices.start..indices.start,
+            });
+        }
+        draw.source = pages.len() - 1;
+        let page = pages.last_mut().expect("pushed above");
+        page.points.end = points.end;
+        page.indices.end = indices.end;
+        let count = |n: usize| u32::try_from(n).expect("fewer indices than memory holds");
+        draw.base = i32::try_from(points.start - page.points.start).expect("as above");
+        draw.indices =
+            count(indices.start - page.indices.start)..count(indices.end - page.indices.start);
+    }
+    (pages, said)
+}
+
+/// Whether `what` of `bytes` fits a buffer of at most `most`.
+///
+/// # Errors
+/// That it doesn't, with the limit, for a person.
+pub(crate) fn over(what: &str, bytes: u64, most: u64) -> Result<(), String> {
+    if bytes <= most {
+        return Ok(());
+    }
+    Err(format!(
+        "{what} needs a buffer of {bytes} bytes, and this graphics card allows at most {most}"
+    ))
 }
 
 /// What a figure needs from its draw, besides its own instance.
@@ -286,7 +377,11 @@ impl Figures {
     /// The figures of `casting` may cast shadows and those of `shown` don't. They never share a
     /// draw, and the instances of those that cast come first. The figures of `shown` count on
     /// after those of `casting`, as their looks do. The opaque draws keep the order of [`grouped`].
+    /// `sphere` gives [`Figure::own_sphere`]. The mesh of a figure with a skin stays out: the card
+    /// has it.
+    #[allow(clippy::too_many_arguments)] // Two lists in, two out, and how.
     fn new(
+        mut sphere: impl FnMut(&Figure) -> (Option<Vec3>, f32),
         casting: &[Figure],
         shown: &[Figure],
         instances: &mut Vec<Instance>,
@@ -317,37 +412,32 @@ impl Figures {
         let mut far = vec![];
         for (kind, members) in &groups {
             let figure = kind.figure;
-            let uv = |i: usize| figure.uvs.get(i).copied().unwrap_or_default();
-            let uv1 = |i: usize| figure.uvs1.get(i).copied().unwrap_or_default();
-            let color = |i: usize| figure.colors.get(i).copied().unwrap_or([1.0; 4]);
-            let base = i32::try_from(all.vertices.len()).expect("fewer vertices than memory holds");
+            let base = i32::try_from(all.points.len()).expect("fewer vertices than memory holds");
             let start = count(all.indices.len());
-            all.vertices.extend(
-                figure
-                    .positions
-                    .iter()
-                    .zip(figure.normals.iter())
-                    .enumerate()
-                    .map(|(i, (p, n))| Vertex {
-                        position: [p.x, p.y, p.z],
-                        normal: [n.x, n.y, n.z],
-                        end: 0.0,
-                        uv: uv(i),
-                        uv1: uv1(i),
-                        color: color(i),
-                    }),
-            );
-            all.indices.extend(figure.indices.iter());
-            let base_vertex = u32::try_from(base).expect("fewer vertices than memory holds");
-            crate::skin::items(figure, base_vertex, &mut all.skinned, &mut all.matrices);
+            let skinned = figure.skin.is_some();
+            if !skinned {
+                let points = figure.positions.iter().zip(figure.normals.iter());
+                all.points.extend(points.map(|(&p, &n)| Point::new(p, n)));
+                let paint = (0..figure.positions.len()).map(|v| Paint::of(figure, v));
+                all.paint.extend(paint);
+                all.indices.extend(figure.indices.iter());
+            }
+            let indices = if skinned {
+                0..count(figure.indices.len())
+            } else {
+                start..count(all.indices.len())
+            };
             let first = count(instances.len());
             instances.extend(members.iter().map(|f| Instance::figure(f)));
             // The members share their positions: one pass over them serves all.
-            let sphere = figure.own_sphere();
+            let sphere = sphere(figure);
             bounds.extend(members.iter().map(|f| f.placed(sphere)));
             all.draws.push(Draw {
-                indices: start..count(all.indices.len()),
-                base,
+                indices,
+                base: if skinned { 0 } else { base },
+                vertices: count(figure.positions.len()),
+                skin: skinned.then_some(kind.index),
+                source: 0,
                 instances: first..count(instances.len()),
                 set: kind.set,
                 look: Textures::offset(Some(kind.index)),
@@ -406,7 +496,8 @@ fn distance(figure: &Figure, eye: Vec3) -> f32 {
 
 /// A mesh on the graphics card.
 struct Model {
-    vertices: wgpu::Buffer,
+    points: wgpu::Buffer,
+    paint: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
 }
@@ -423,7 +514,8 @@ impl Model {
                 })
         };
         Self {
-            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), BufferUsages::VERTEX),
+            points: buffer(bytemuck::cast_slice(&mesh.points), BufferUsages::VERTEX),
+            paint: buffer(bytemuck::cast_slice(&mesh.paint), BufferUsages::VERTEX),
             indices: buffer(bytemuck::cast_slice(&mesh.indices), BufferUsages::INDEX),
             count: u32::try_from(mesh.indices.len()).expect("a small mesh"),
         }
@@ -501,11 +593,13 @@ pub struct Renderer {
     cube: Model,
     capsule: Model,
     instances: wgpu::Buffer,
-    /// For [`Figure`]s: vertices and indices, which grow as needed.
-    figure_vertices: wgpu::Buffer,
-    /// Moves the vertices of figures with a skin in `figure_vertices`.
+    /// For [`Figure`]s without a skin: [`Point`]s, [`Paint`] and indices, which grow as needed. More
+    /// than one only if a frame has more than a buffer may hold.
+    figure_pages: Vec<[wgpu::Buffer; 3]>,
+    /// Keeps the meshes of figures with a skin, and moves their vertices.
     skinner: Skinner,
-    figure_indices: wgpu::Buffer,
+    /// What the last frame left out, see [`Renderer::complete`].
+    left_out: Option<String>,
     /// The pictures of figures, and plain ones for things.
     textures: Textures,
     /// The samples of each pixel of the picture and of its layers.
@@ -734,13 +828,9 @@ impl Renderer {
             occlusion: Culling::Off,
             culler: Culler::new(gpu),
             shadow_instances: instance_buffer(device, 1024),
-            figure_vertices: buffer(
-                device,
-                1 << 16,
-                BufferUsages::VERTEX | BufferUsages::STORAGE,
-            ),
+            figure_pages: vec![],
             skinner: Skinner::new(device),
-            figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
+            left_out: None,
             textures,
             samples: SAMPLES,
             layers: None,
@@ -1068,6 +1158,105 @@ impl Renderer {
         self.draw_with_figures(gpu, frame, view, things, signs, &[]);
     }
 
+    /// Whether the last frame drew all it was given.
+    ///
+    /// # Errors
+    /// If the frame has more than the buffers of the graphics card may hold, with the limit it
+    /// met. The frame then drew the rest.
+    pub fn complete(&self) -> Result<(), Error> {
+        match &self.left_out {
+            Some(why) => Err(Error::new(format!("the frame isn't complete: {why}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Skinned meshes on the card, those sent so far, and buffers of moved vertices.
+    #[cfg(test)]
+    pub(crate) fn skinned_meshes(&self) -> (usize, usize, usize) {
+        self.skinner.counts()
+    }
+
+    /// Sends the meshes of `figures` to the card and moves those with a skin, which are in `all`
+    /// by their index in the frame. Each draw then knows its buffers.
+    fn place(&mut self, gpu: &Gpu, figures: &mut Figures, all: &[Figure]) {
+        let (pages, said) = pages(&mut figures.draws, gpu.most_bytes());
+        if let Err(why) = said {
+            self.left_out = Some(why);
+        }
+        const USES: [BufferUsages; 3] = [
+            BufferUsages::VERTEX,
+            BufferUsages::VERTEX,
+            BufferUsages::INDEX,
+        ];
+        for (i, page) in pages.into_iter().enumerate() {
+            if self.figure_pages.len() == i {
+                let new = USES.map(|usage| buffer(&gpu.device, 1 << 12, usage));
+                self.figure_pages.push(new);
+            }
+            let to = &mut self.figure_pages[i];
+            let bytes: [&[u8]; 3] = [
+                bytemuck::cast_slice(&figures.points[page.points.clone()]),
+                bytemuck::cast_slice(&figures.paint[page.points]),
+                bytemuck::cast_slice(&figures.indices[page.indices]),
+            ];
+            for ((to, bytes), usage) in to.iter_mut().zip(bytes).zip(USES) {
+                write(gpu, to, bytes, usage);
+            }
+            let [points, paint, indices] = to.clone();
+            figures.sources.push(Source {
+                points: (points, 0),
+                paint,
+                indices,
+            });
+        }
+        let skinned: Vec<(usize, &Figure)> = (figures.draws.iter().enumerate())
+            .filter_map(|(d, draw)| Some((d, all.get(draw.skin?)?)))
+            .collect();
+        let moved: Vec<&Figure> = skinned.iter().map(|&(_, f)| f).collect();
+        for ((d, _), source) in skinned.iter().zip(self.skinner.run(gpu, &moved)) {
+            let draw = &mut figures.draws[*d];
+            match source {
+                Ok(Some(source)) => {
+                    draw.source = figures.sources.len();
+                    figures.sources.push(source);
+                }
+                Ok(None) => draw.indices = 0..0,
+                Err(why) => {
+                    draw.indices = 0..0;
+                    self.left_out = Some(why);
+                }
+            }
+        }
+    }
+
+    /// As many of each of `things`, `signs` and `figures` as fit the buffer of the instances and
+    /// that of the looks, beside `shown` area lights.
+    fn fitting<'a>(
+        &mut self,
+        gpu: &Gpu,
+        (things, signs, figures): (&'a [Thing], &'a [Thing], &'a [Figure]),
+        shown: usize,
+    ) -> (&'a [Thing], &'a [Thing], &'a [Figure]) {
+        let most = |bytes: u64, each: u64| usize::try_from(bytes / each).unwrap_or(usize::MAX);
+        // The culling reads the instances in a shader.
+        let instances = most(gpu.most_bound(), size_of::<Instance>() as u64);
+        // The first look is that of things.
+        let looks = most(gpu.most_bytes(), crate::texture::LOOK_STRIDE).saturating_sub(1 + shown);
+        let given = (things.len(), signs.len(), figures.len());
+        let mut room = instances.saturating_sub(shown);
+        let things = &things[..things.len().min(room)];
+        room -= things.len();
+        let signs = &signs[..signs.len().min(room)];
+        room -= signs.len();
+        let figures = &figures[..figures.len().min(room).min(looks)];
+        if (things.len(), signs.len(), figures.len()) != given {
+            self.left_out = Some(format!(
+                "this graphics card allows {instances} things and {looks} figures in a frame"
+            ));
+        }
+        (things, signs, figures)
+    }
+
     /// Sends what a frame draws to the graphics card.
     /// `eye` sorts the figures that blend.
     fn prepare(
@@ -1085,6 +1274,8 @@ impl Renderer {
             .filter_map(crate::area::surfaces)
             .flatten()
             .collect();
+        self.left_out = None;
+        let (things, signs, figures) = self.fitting(gpu, (things, signs, figures), shown.len());
         let count = things.len() + signs.len() + figures.len() + shown.len();
         let mut instances = Vec::with_capacity(count);
         let mut bounds = Vec::with_capacity(count);
@@ -1096,8 +1287,12 @@ impl Renderer {
         let textures = &mut self.textures;
         let plain = textures.prepare(gpu, [None; 5], [&crate::Sampling::default(); 5]);
         let instanced = self.instanced;
-        let figures = Figures::new(
-            figures,
+        let skinner = &mut self.skinner;
+        skinner.start();
+        let all = figures;
+        let mut figures = Figures::new(
+            |f| skinner.sphere(gpu, f),
+            all,
             &shown,
             &mut instances,
             &mut bounds,
@@ -1133,23 +1328,13 @@ impl Renderer {
         }
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
-            self.instances = instance_buffer(&gpu.device, instances.len().next_power_of_two());
+            let most = gpu.most_bound() / size_of::<Instance>() as u64;
+            let count = (instances.len().next_power_of_two() as u64).min(most);
+            let count = usize::try_from(count).expect("no more than twice the instances");
+            self.instances = instance_buffer(&gpu.device, count);
         }
         gpu.queue.write_buffer(&self.instances, 0, bytes);
-        write(
-            gpu,
-            &mut self.figure_vertices,
-            bytemuck::cast_slice(&figures.vertices),
-            BufferUsages::VERTEX | BufferUsages::STORAGE,
-        );
-        let vertices = &self.figure_vertices;
-        (self.skinner).run(gpu, vertices, &figures.skinned, &figures.matrices);
-        write(
-            gpu,
-            &mut self.figure_indices,
-            bytemuck::cast_slice(&figures.indices),
-            BufferUsages::INDEX,
-        );
+        self.place(gpu, &mut figures, all);
         Drawn {
             things,
             signs,
@@ -1169,7 +1354,7 @@ impl Renderer {
         };
         let mut list: Vec<Instance> = vec![];
         let count = |n: usize| u32::try_from(n).expect("fewer things than memory holds");
-        let casting = (0..plan.drawn.len())
+        let mut casting: Vec<Casting> = (0..plan.drawn.len())
             .map(|slot| {
                 let sees = |i: usize| {
                     let (middle, radius) = drawn.bounds[i];
@@ -1202,6 +1387,16 @@ impl Renderer {
                 Casting { things, figures }
             })
             .collect();
+        // Each view has its own copy of what it sees, so these may be more than a frame's.
+        let bytes = size_of_val(&list[..]) as u64;
+        if let Err(why) = over("what casts shadows", bytes, gpu.most_bytes()) {
+            self.left_out = Some(why);
+            list.clear();
+            for view in &mut casting {
+                view.figures.clear();
+                view.things = [(true, 0..0), (false, 0..0)];
+            }
+        }
         write(
             gpu,
             &mut self.shadow_instances,
@@ -1696,7 +1891,8 @@ impl Renderer {
         // A browser warns about a draw of nothing.
         for (boxes, instances) in parts.iter().filter(|(_, some)| !some.is_empty()) {
             let model = if *boxes { &self.cube } else { &self.capsule };
-            pass.set_vertex_buffer(0, model.vertices.slice(..));
+            pass.set_vertex_buffer(0, model.points.slice(..));
+            pass.set_vertex_buffer(2, model.paint.slice(..));
             pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed(0..model.count, 0, instances.clone());
             count.draws += 1;
@@ -1734,9 +1930,8 @@ impl Renderer {
         if some.is_empty() {
             return count;
         }
-        pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
         pass.set_vertex_buffer(1, instances.slice(..));
-        pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut source = None;
         let mut current = None;
         let mut cutting = None;
         for (draw, instances) in some.iter().map(|(f, i)| (&figures.draws[*f], i)) {
@@ -1768,6 +1963,10 @@ impl Renderer {
                     }
                 }
             }
+            if source != Some(draw.source) {
+                figures.sources[draw.source].bind(pass);
+                source = Some(draw.source);
+            }
             pass.draw_indexed(draw.indices.clone(), draw.base, instances.clone());
             count.draws += 1;
             if draw.variant.topology == Topology::Triangles {
@@ -1791,8 +1990,7 @@ impl Renderer {
         let mut count = Count::default();
         let out = self.culler.out();
         let multi = self.culler.multi();
-        pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
-        pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut source = None;
         if multi {
             pass.set_vertex_buffer(1, out.slice(..));
         }
@@ -1811,12 +2009,17 @@ impl Renderer {
                 current = Some(key);
             }
             pass.set_bind_group(2, self.textures.group(&draw.set), &[draw.look]);
+            if source != Some(draw.source) {
+                figures.sources[draw.source].bind(pass);
+                source = Some(draw.source);
+            }
             let mut end = i + 1;
             if multi {
-                // Batches with the same pipeline and pictures go out as one.
+                // Batches with the same pipeline, pictures and buffers go out as one.
                 while culled.get(end).is_some_and(|&f| {
                     let next = &figures.draws[f];
-                    (next.variant, next.set, next.look) == (draw.variant, draw.set, draw.look)
+                    (next.variant, next.set, next.look, next.source)
+                        == (draw.variant, draw.set, draw.look, draw.source)
                 }) {
                     end += 1;
                 }
@@ -1841,10 +2044,13 @@ impl Renderer {
     }
 }
 
-/// Writes `bytes` to the start of `buffer`, which first grows if they don't fit.
+/// Writes `bytes` to the start of `buffer`, which first grows if they don't fit. Never more than
+/// [`Gpu::most_bytes`]: see [`over`].
 pub(crate) fn write(gpu: &Gpu, buffer: &mut wgpu::Buffer, bytes: &[u8], usage: BufferUsages) {
     if bytes.len() as u64 > buffer.size() {
-        *buffer = self::buffer(&gpu.device, bytes.len().next_power_of_two(), usage);
+        let most = usize::try_from(gpu.most_bytes()).unwrap_or(usize::MAX);
+        let size = bytes.len().next_power_of_two().min(most);
+        *buffer = self::buffer(&gpu.device, size, usage);
     }
     if !bytes.is_empty() {
         gpu.queue.write_buffer(buffer, 0, bytes);
@@ -2061,15 +2267,12 @@ fn group(
     (layout, group)
 }
 
-/// How the shader finds the parts of a [`Vertex`] and an [`Instance`].
-const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
+/// How the shader finds the parts of a [`Point`], an [`Instance`] and a [`Paint`].
+const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 3] = [
     wgpu::VertexBufferLayout {
-        array_stride: size_of::<Vertex>() as u64,
+        array_stride: size_of::<Point>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32x3, 2 => Float32, 8 => Float32x2, 11 => Float32x2,
-            12 => Float32x4
-        ],
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
     },
     wgpu::VertexBufferLayout {
         array_stride: size_of::<Instance>() as u64,
@@ -2077,6 +2280,13 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
         attributes: &wgpu::vertex_attr_array![
             3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4,
             9 => Float32, 10 => Float32x2
+        ],
+    },
+    wgpu::VertexBufferLayout {
+        array_stride: size_of::<Paint>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            2 => Float32, 8 => Float32x2, 11 => Float32x2, 12 => Float32x4
         ],
     },
 ];
@@ -2306,6 +2516,7 @@ mod tests {
         let mut asked = 0;
         let mut bounds = vec![];
         let all = Figures::new(
+            Figure::own_sphere,
             &figures,
             &[],
             &mut instances,
@@ -2321,12 +2532,12 @@ mod tests {
             bounds,
             figures.iter().map(Figure::bounds).collect::<Vec<_>>()
         );
-        assert_eq!(all.vertices.len(), 7);
-        assert_eq!(all.vertices[6].uv, [0.5, 0.25]);
-        assert_eq!(all.vertices[6].uv1, [0.75, 1.0]);
+        assert_eq!(all.points.len(), 7);
+        assert_eq!(all.paint[6].uv, [0.5, 0.25]);
+        assert_eq!(all.paint[6].uv1, [0.75, 1.0]);
         // White without colors of its own.
-        assert_eq!(all.vertices[0].color, [1.0; 4]);
-        assert_eq!(all.vertices[6].color, [0.5, 0.25, 0.125, 1.0]);
+        assert_eq!(all.paint[0].color, [1.0; 4]);
+        assert_eq!(all.paint[6].color, [0.5, 0.25, 0.125, 1.0]);
         assert_eq!(all.indices, [0, 1, 2, 0, 1, 2, 0, 2, 3]);
         let draws: Vec<_> = all
             .draws
@@ -2381,6 +2592,7 @@ mod tests {
             at(4.0, Alpha::Blend),
         ];
         let all = Figures::new(
+            Figure::own_sphere,
             &figures,
             &[],
             &mut vec![],
@@ -2396,9 +2608,16 @@ mod tests {
         assert_eq!(all.draws[2].look, Textures::offset(Some(2)));
         // Seen from the other side, the other way round.
         let eye = Vec3::X * 10.0;
-        let all = Figures::new(&figures, &[], &mut vec![], &mut vec![], eye, true, |_| {
-            set(0)
-        });
+        let all = Figures::new(
+            Figure::own_sphere,
+            &figures,
+            &[],
+            &mut vec![],
+            &mut vec![],
+            eye,
+            true,
+            |_| set(0),
+        );
         let order: Vec<u32> = all.draws.iter().map(|d| d.instances.start).collect();
         assert_eq!(order, [1, 3, 0, 4, 2]);
     }
@@ -2425,6 +2644,7 @@ mod tests {
         };
         let order = |a: f32, b: f32| {
             let all = Figures::new(
+                Figure::own_sphere,
                 &[part(a), part(b)],
                 &[],
                 &mut vec![],
@@ -2461,6 +2681,7 @@ mod tests {
         let (mut instances, mut bounds) = (vec![], vec![]);
         let cast = |casting| {
             let all = Figures::new(
+                Figure::own_sphere,
                 &figures[..casting],
                 &figures[casting..],
                 &mut vec![],
@@ -2479,6 +2700,7 @@ mod tests {
         assert_eq!(cast(0), vec![0..3]);
         // The bounds follow the instances.
         Figures::new(
+            Figure::own_sphere,
             &figures[..2],
             &figures[2..],
             &mut instances,
@@ -2498,6 +2720,7 @@ mod tests {
             ..figure(3.0)
         }];
         let all = Figures::new(
+            Figure::own_sphere,
             &scene,
             &lights,
             &mut vec![],
@@ -2697,7 +2920,7 @@ mod tests {
 
     #[test]
     fn the_shader_finds_the_parts_of_a_vertex_and_a_thing() {
-        let [vertex, instance] = VERTEX_BUFFERS;
+        let [point, instance, paint] = VERTEX_BUFFERS;
         let offsets = |buffer: &wgpu::VertexBufferLayout<'_>| -> Vec<usize> {
             buffer
                 .attributes
@@ -2706,14 +2929,16 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            offsets(&vertex),
+            offsets(&point),
+            [offset_of!(Point, position), offset_of!(Point, normal)]
+        );
+        assert_eq!(
+            offsets(&paint),
             [
-                offset_of!(Vertex, position),
-                offset_of!(Vertex, normal),
-                offset_of!(Vertex, end),
-                offset_of!(Vertex, uv),
-                offset_of!(Vertex, uv1),
-                offset_of!(Vertex, color)
+                offset_of!(Paint, end),
+                offset_of!(Paint, uv),
+                offset_of!(Paint, uv1),
+                offset_of!(Paint, color)
             ]
         );
         assert_eq!(
@@ -2731,9 +2956,10 @@ mod tests {
         // The shader takes as many numbers for each as we give.
         let module = parsed();
         let (members, _) = members(&module, "Input");
-        let given: Vec<_> = vertex
+        let given: Vec<_> = point
             .attributes
             .iter()
+            .chain(paint.attributes)
             .chain(instance.attributes)
             .collect();
         assert_eq!(members.len(), given.len());
@@ -2886,6 +3112,7 @@ mod tests {
         let pictures = |f: &Figure| set(f.base_color.as_ref().map_or(0, |t| t.rgba.len()));
         let (mut instances, mut bounds) = (vec![], vec![]);
         let all = Figures::new(
+            Figure::own_sphere,
             &figures,
             &[],
             &mut instances,
@@ -2913,7 +3140,7 @@ mod tests {
             ]
         );
         // The vertices of each draw are sent once.
-        assert_eq!(all.vertices.len(), 3 * 7);
+        assert_eq!(all.points.len(), 3 * 7);
         // Each instance and its sphere are those of one figure, in the order of the draw.
         let x: Vec<f32> = instances.iter().map(|i| i.center[0]).collect();
         assert_eq!(x, [0.0, 1.0, 7.0, 2.0, 3.0, 6.0, 4.0, 5.0, 8.0, 9.0]);
@@ -2925,6 +3152,7 @@ mod tests {
         assert_eq!(instances[1].material, [0.2, 1.0]);
         // Without instancing, each figure has a draw.
         let alone = Figures::new(
+            Figure::own_sphere,
             &figures,
             &[],
             &mut vec![],
@@ -3027,6 +3255,7 @@ mod tests {
             .collect();
         let (mut instances, mut bounds) = (vec![], vec![]);
         let all = Figures::new(
+            Figure::own_sphere,
             &figures,
             &[],
             &mut instances,
@@ -3078,6 +3307,7 @@ mod tests {
         let figures = [a1, b, a2];
         let order = |instanced: bool| -> Vec<u32> {
             let all = Figures::new(
+                Figure::own_sphere,
                 &figures,
                 &[],
                 &mut vec![],

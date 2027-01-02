@@ -67,12 +67,13 @@ impl Gpu {
     /// # Errors
     /// If there is no graphics card that works.
     pub async fn new() -> Result<Self, Error> {
-        Self::open(instance(), None).await
+        Self::open(instance(), None, |limits| limits).await
     }
 
     async fn open(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
+        limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits,
     ) -> Result<Self, Error> {
         let options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -88,7 +89,9 @@ impl Gpu {
         let descriptor = wgpu::DeviceDescriptor {
             required_features: features | specific_formats(&adapter, features),
             // Little is enough, but a large screen needs large textures.
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            required_limits: limits(
+                wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ),
             ..Default::default()
         };
         let (device, queue) = adapter
@@ -125,18 +128,35 @@ impl Gpu {
     #[cfg(any(test, feature = "noop"))]
     #[must_use]
     pub fn noop() -> Self {
-        Self::noop_with(None)
+        Self::noop_with(None, |limits| limits)
+    }
+
+    /// As [`Gpu::new`], and as [`Gpu::noop`], with buffers of at most `bytes`, as a small card.
+    #[cfg(test)]
+    pub fn small(bytes: u64) -> [Result<Self, Error>; 2] {
+        let limits = move |limits| wgpu::Limits {
+            max_buffer_size: bytes,
+            max_storage_buffer_binding_size: bytes,
+            ..limits
+        };
+        [
+            pollster::block_on(Self::open(instance(), None, limits)),
+            Ok(Self::noop_with(None, limits)),
+        ]
     }
 
     /// As [`Gpu::noop`], as a card without timestamps, such as many phones.
     #[cfg(any(test, feature = "noop"))]
     #[must_use]
     pub fn noop_without_timestamps() -> Self {
-        Self::noop_with(Some(wgpu::Features::empty()))
+        Self::noop_with(Some(wgpu::Features::empty()), |limits| limits)
     }
 
     #[cfg(any(test, feature = "noop"))]
-    fn noop_with(features: Option<wgpu::Features>) -> Self {
+    fn noop_with(
+        features: Option<wgpu::Features>,
+        limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits,
+    ) -> Self {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::NOOP;
         descriptor.backend_options.noop = wgpu::NoopBackendOptions {
@@ -144,7 +164,7 @@ impl Gpu {
             features,
             ..Default::default()
         };
-        pollster::block_on(Self::open(wgpu::Instance::new(descriptor), None))
+        pollster::block_on(Self::open(wgpu::Instance::new(descriptor), None, limits))
             .expect("a noop device")
     }
 
@@ -189,6 +209,17 @@ impl Gpu {
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| Error(format!("the graphics card stopped: {e}")))?;
         self.check()
+    }
+
+    /// The most bytes that a buffer may have.
+    pub(crate) fn most_bytes(&self) -> u64 {
+        self.device.limits().max_buffer_size / 4 * 4
+    }
+
+    /// The most bytes that a buffer may have for a shader to read all of it.
+    pub(crate) fn most_bound(&self) -> u64 {
+        let bound = self.device.limits().max_storage_buffer_binding_size / 4 * 4;
+        bound.min(self.most_bytes())
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -262,7 +293,7 @@ impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
     pub async fn new(window: W, size: [u32; 2]) -> Result<(Gpu, Self), Error> {
         let instance = instance();
         let surface = surface(&instance, &window)?;
-        let gpu = Gpu::open(instance, Some(&surface)).await?;
+        let gpu = Gpu::open(instance, Some(&surface), |limits| limits).await?;
         let [width, height] = size.map(|s| s.max(1));
         let mut config = surface
             .get_default_config(&gpu.adapter, width, height)

@@ -5,7 +5,9 @@ use kepler_anim::{
     Animator, Clips, Doing, Ik, Image, Map, Matrix, Mode, Model, Pose, Skinned, States, TEST_FIGURE,
 };
 use kepler_math::{Quat, Transform, Vec3};
-use kepler_render::{Figure, Filter, Sampling, Samplings, Skin, Texture, Topology, Wrap};
+use kepler_render::{
+    Figure, Filter, MorphTarget, Morphs, Sampling, Samplings, Skin, Texture, Topology, Wrap,
+};
 use std::sync::Arc;
 
 /// The states that the player plays in its own way: those with the `role` `walk`, `run` and
@@ -59,6 +61,8 @@ pub struct Mesh {
     pub normals: Arc<[Vec3]>,
     pub joints: Arc<[[u16; 4]]>,
     pub weights: Arc<[[f32; 4]]>,
+    /// Its morph targets, empty without.
+    pub targets: Arc<[MorphTarget]>,
 }
 
 impl Mesh {
@@ -76,6 +80,12 @@ impl Mesh {
             normals: part.normals.as_slice().into(),
             joints: joints.into(),
             weights: weights.into(),
+            targets: (part.targets.iter())
+                .map(|t| MorphTarget {
+                    positions: t.positions.clone(),
+                    normals: t.normals.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -313,23 +323,27 @@ impl Posed {
             ..at
         };
         let c = &self.character;
-        let pose = self.pose(at, part);
+        let mut pose = self.pose(at, part);
+        // The card adds the morph targets, so the rig of a pose without their weights does.
+        let shown = std::mem::take(&mut pose.weights);
         let rigs = c.model.rig(&pose);
         let stretch = Matrix::from_trs(Vec3::ZERO, Quat::IDENTITY, self.stretch);
         (c.model.parts.iter().zip(&c.meshes).zip(rigs))
             .map(|((part, mesh), rig)| {
-                let (positions, normals) = match rig.morphed {
-                    Some((p, n)) => (p.into(), n.into()),
-                    None => (mesh.positions.clone(), mesh.normals.clone()),
-                };
+                let morphs = (!mesh.targets.is_empty()).then(|| Morphs {
+                    targets: mesh.targets.clone(),
+                    weights: shown.get(part.node).map_or(&[][..], Vec::as_slice).into(),
+                    flat: part.flat,
+                });
                 let skin = Skin {
                     joints: mesh.joints.clone(),
                     weights: mesh.weights.clone(),
                     matrices: (rig.matrices.iter()).map(|m| (stretch * *m).0).collect(),
+                    morphs,
                 };
                 Figure {
-                    positions,
-                    normals,
+                    positions: mesh.positions.clone(),
+                    normals: mesh.normals.clone(),
                     skin: Some(skin),
                     ..figure(at, self.scale, part.unmoved())
                 }

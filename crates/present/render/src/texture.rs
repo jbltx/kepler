@@ -189,7 +189,9 @@ impl Textures {
         all.extend(figures.into_iter().map(Look::of));
         let count = all.len() as u64;
         if count * LOOK_STRIDE > self.looks.size() {
-            self.looks = looks(&gpu.device, all.len().next_power_of_two());
+            let most = gpu.most_bytes() / LOOK_STRIDE;
+            let count = (all.len().next_power_of_two() as u64).min(most);
+            self.looks = looks(&gpu.device, count);
             // They name the buffer that went.
             self.groups.clear();
         }
@@ -300,10 +302,10 @@ impl Textures {
     }
 }
 
-fn looks(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+fn looks(device: &wgpu::Device, count: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("looks"),
-        size: count as u64 * LOOK_STRIDE,
+        size: count * LOOK_STRIDE,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })

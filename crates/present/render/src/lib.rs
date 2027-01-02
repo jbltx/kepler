@@ -35,7 +35,7 @@ pub use light::{LIGHTS, temperature};
 pub use overlay::{Batch, Made, Overlay, Quad};
 pub use renderer::{Culling, Renderer};
 pub use shadow::ShadowBudget;
-pub use skin::Skin;
+pub use skin::{MorphTarget, Morphs, Skin};
 pub use stats::{Culled, Heard, Stats, Times};
 pub use view::View;
 

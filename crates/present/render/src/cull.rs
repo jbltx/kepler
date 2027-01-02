@@ -449,7 +449,7 @@ impl Culler {
         if answer.buffer.size() < bytes {
             answer.buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cull answer"),
-                size: bytes.next_power_of_two(),
+                size: bytes.next_power_of_two().min(gpu.most_bytes()),
                 usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
