@@ -400,6 +400,11 @@ bindings:
             Input::Seat(Seat { seat: 0, role })
         };
         let (mut host, mut unseated) = (show().start(), show().start());
+        // Alone, the person has the first role. The host gives it only in a step, and its state
+        // takes it from the player below.
+        for run in [&mut host, &mut unseated] {
+            run.input(&seat(None)).unwrap();
+        }
         let start = Start {
             start: 0,
             hash: host.world().hash().unwrap(),
