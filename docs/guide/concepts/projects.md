@@ -362,7 +362,7 @@ Planted feet are held where they touch the ground, in any state. Nothing of this
 | `own/<ability>/short` | None of these, but the entity can't pay its cost, at the level of any grant |
 | `own/<ability>/ready` | None of these: it can start |
 
-The own entity is the one of the person's seat. Of the entities that the seat's role `controls`, in the order of the scenes, each seat has its own: the player with the smallest number who holds the role has the first, the next one the second, and so on. Who comes after the last has the first again. Without a server, the person has the first seat of the first role. Where no ability is bound to an input, the seats of a role share its first entity. Exactly one of the five flags of an ability holds for an entity that has it. With several grants of it, one that runs makes it `active`, and one that the entity can pay for makes it `ready`.
+The own entity is the one of the person's seat. Seats are numbered over the roles in the order of the file: with a role of 1 seat first, the 2 seats of the next role are players 1 and 2. A player whose number is among the seats of their role has the entity that the role `controls` at that place, in the order of the scenes, so a seat keeps its entity when another player leaves. Another holder, such as one who chose the role, has the first entity that no such seat has, by their numbers, and the first one if none is left. A role without `seats` has the numbers from its first on, as a join gives it every newcomer then; a role after it has no numbered seats. Without a server, the person has the first seat of the first role. Where no ability is bound to an input, the seats of a role share its first entity. Exactly one of the five flags of an ability holds for an entity that has it. With several grants of it, one that runs makes it `active`, and one that the entity can pay for makes it `ready`.
 
 Someone who watches, or whose role controls nothing, has no own entity: each `own` flag is off, and each `own` number shows as `-`. In a screen of a [mark](#marks), the own entity is the one that the mark goes with. Put `"when": "own"` on a box to hide it from who has none. An attribute or ability that the own entity lacks shows the same way.
 
@@ -401,7 +401,7 @@ min = 0.5                         # the value stays between min and max; each ca
 max = 2
 ```
 
-Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`, or `"own"`: the [own entity](#screens) of the seat that looks through the camera. So two seats of one role each follow their own entity with one camera. For who watches, a camera that follows `"own"` follows what the first role controls. `turns` says how much of the turn of what it follows the camera's offset and facing take: `all` of it, only the `heading`, its turn about the up axis, so that the camera stays level behind a body that rolls, or `none`. Only a camera with `follow` can have `heading` or `none`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
+Each camera has a unique `name`. `follow` is a placement instance or a controller, as in a role's `controls`, or `"own"`: the [own entity](#screens) of the seat that looks through the camera. So two seats of one role each follow their own entity with one camera. A project whose placement instance or controller is named `own` can't have such a camera: rename it. For who watches, a camera that follows `"own"` follows what the first role controls. `turns` says how much of the turn of what it follows the camera's offset and facing take: `all` of it, only the `heading`, its turn about the up axis, so that the camera stays level behind a body that rolls, or `none`. Only a camera with `follow` can have `heading` or `none`. `x`, `y` and `z` move the `position`. A camera has at most one control for each axis, and its value at the start is between `min` and `max`. Every number is finite.
 
 ## A block's own tables
 
@@ -430,6 +430,7 @@ figures.toml: figure[0].clips.flying: no animation state is named flying
 figures.toml: figure[0].extra[1].model: models/push.glb isn't there
 states.toml: state[0].when.tags[0]: no tag is named State.Flying
 cameras.toml: camera[0].control[0].action: no InputAction is named Peek
+cameras.toml: camera[1].follow: "own" is the entity of the seat, but a placement instance or controller is named own too: rename it
 ```
 
 What needs the blocks' code is checked when the game starts:

@@ -241,28 +241,81 @@ fn input_goes_to_the_entities_of_the_role_a_player_holds() {
     assert_eq!(counts(&runtime, "mine"), [2.0, 1.0, 0.0, 0.0]);
 }
 
-/// Two seats of a role that controls two entities each have their own: the first holder the first
-/// entity, the next the second, whoever sits between them. A third holder gets the first.
-#[test]
-fn each_seat_of_a_role_has_its_own_entity() {
+/// The abilities project with a role `lead` of 1 seat first, then `pilot`, which controls both
+/// `mine` and `free` and has `seats`: its seats are players 1 and 2 with 2 seats.
+fn numbered(seats: Option<u32>) -> Project {
     let mut project = by_role();
-    project.roles[0].seats = None;
+    let mut lead = project.roles[1].clone();
+    (lead.name, lead.seats) = ("lead".into(), Some(1));
+    project.roles[0].seats = seats;
     project.roles[0].controls = vec!["Bound".into()];
+    project.roles.insert(0, lead);
+    project
+}
+
+/// Each numbered seat of a role has the entity at its place, and keeps it when another one leaves.
+#[test]
+fn a_seat_keeps_its_entity_when_another_leaves() {
+    let mut runtime = native(&numbered(Some(2)));
+    let (mine, free) = (runtime.entity("mine"), runtime.entity("free"));
+    assert_eq!(runtime.seat_entity(1), None, "no role yet");
+    assert!(runtime.seat(0, Some("lead")));
+    assert!(runtime.seat(1, Some("pilot")));
+    assert!(runtime.seat(2, Some("pilot")));
+    assert_eq!(runtime.seat_entity(0), None, "its role controls nothing");
+    assert_eq!(runtime.seat_entity(1), mine);
+    assert_eq!(runtime.seat_entity(2), free);
+    // Player 1 leaves: player 2 keeps what they drive.
+    assert!(runtime.seat(1, None));
+    assert_eq!(runtime.seat_entity(1), None);
+    assert_eq!(runtime.seat_entity(2), free);
+    // A new player 1 gets the first again.
+    assert!(runtime.seat(1, Some("pilot")));
+    assert_eq!(runtime.seat_entity(1), mine);
+    assert_eq!(runtime.seat_entity(2), free);
+    assert_eq!(runtime.seat_entity(kepler_runtime::MAX_PLAYERS), None);
+}
+
+/// A holder whose number is outside of the seats of the role, such as one who chose it, has the
+/// first entity that no numbered seat has, by their numbers, and the first one if none is left.
+#[test]
+fn a_holder_outside_of_the_seats_takes_a_free_entity() {
+    let mut runtime = native(&numbered(Some(2)));
+    let (mine, free) = (runtime.entity("mine"), runtime.entity("free"));
+    assert!(runtime.seat(2, Some("pilot")));
+    assert!(runtime.seat(0, Some("pilot")));
+    assert!(runtime.seat(4, Some("pilot")));
+    assert_eq!(runtime.seat_entity(2), free);
+    assert_eq!(
+        runtime.seat_entity(0),
+        mine,
+        "the one that player 1 would have"
+    );
+    assert_eq!(runtime.seat_entity(4), mine, "none is left");
+    assert!(runtime.seat(1, Some("pilot")));
+    assert_eq!(runtime.seat_entity(1), mine, "a numbered seat goes first");
+    assert_eq!(runtime.seat_entity(0), mine, "none is left");
+}
+
+/// A role without a limit has the numbers from its first seat on, and a role after it has none.
+#[test]
+fn a_role_without_a_limit_has_the_numbers_from_its_first_on() {
+    let mut project = numbered(None);
+    let mut after = project.roles[1].clone();
+    (after.name, after.seats) = ("after".into(), Some(1));
+    project.roles.push(after);
     let mut runtime = native(&project);
     let (mine, free) = (runtime.entity("mine"), runtime.entity("free"));
-    assert_eq!(runtime.seat_entity(0), None, "no role yet");
-    assert!(runtime.seat(0, Some("pilot")));
-    assert!(runtime.seat(1, Some("watcher")));
+    assert!(runtime.seat(1, Some("pilot")));
     assert!(runtime.seat(2, Some("pilot")));
     assert!(runtime.seat(3, Some("pilot")));
-    assert_eq!(runtime.seat_entity(0), mine);
-    assert_eq!(runtime.seat_entity(1), None, "its role controls nothing");
+    assert_eq!(runtime.seat_entity(1), mine);
     assert_eq!(runtime.seat_entity(2), free);
-    assert_eq!(runtime.seat_entity(3), mine);
-    assert_eq!(runtime.seat_entity(kepler_runtime::MAX_PLAYERS), None);
-    // A person who changes seats changes the entity.
-    assert!(runtime.seat(2, Some("watcher")));
-    assert_eq!(runtime.seat_entity(3), free);
+    assert_eq!(runtime.seat_entity(3), mine, "past its entities");
+    assert!(runtime.seat(0, Some("after")));
+    assert!(runtime.seat(4, Some("after")));
+    assert_eq!(runtime.seat_entity(0), mine, "no numbered seat");
+    assert_eq!(runtime.seat_entity(4), free);
 }
 
 /// Where input goes by `playerIndex`, no seat has an entity of its role.

@@ -275,6 +275,9 @@ fn each_goblin_mind_sees_its_own_goblin() {
     assert_eq!(runtime.seat_entity(0), runtime.entity("player-1"));
     assert_eq!(runtime.seat_entity(1), runtime.entity("goblin-1"));
     assert_eq!(runtime.seat_entity(2), runtime.entity("goblin-2"));
+    // The first leaves: the second still sees the goblin that it drives.
+    assert!(runtime.seat(1, None));
+    assert_eq!(runtime.seat_entity(2), runtime.entity("goblin-2"));
 }
 
 /// A sound whose file isn't there plays a placeholder and no error, so this looks for each.

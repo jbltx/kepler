@@ -33,7 +33,7 @@
 //! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
 //!   an input. A server's `Rules` is a closure over it.
 //! - [`Runtime::seat_entity`] says which entity a seat controls, for its camera and screens: the
-//!   one of its role's entities at its place among the holders of the role.
+//!   one of its role's entities at the seat's place, with the seats numbered over the roles.
 //! - An [`Input`] is actions or a seat, so that the replay of a server's run records the seats it
 //!   gave. [`Runtime::apply`] takes either.
 //! - [`Runtime::session`] says how many times the world started again, and the outcome that the
@@ -367,6 +367,10 @@ pub struct Runtime {
     roles: BTreeMap<String, Vec<Entity>>,
     /// Whether some role `controls` an entity: then input goes by role, never by `playerIndex`.
     by_role: bool,
+    /// The numbers of the seats of each role, numbered over the roles in the project's order: the
+    /// first and the one after the last, `None` for a role without a limit. See
+    /// [`Runtime::seat_entity`].
+    numbered: BTreeMap<String, (u32, Option<u32>)>,
     content: u64,
     scripts_hash: u64,
     seed: u64,
@@ -555,6 +559,7 @@ impl Runtime {
             controlled,
             roles,
             by_role,
+            numbered: numbered(&project.roles),
             content,
             scripts_hash: if scripts_bytes.is_empty() {
                 0
@@ -616,11 +621,15 @@ impl Runtime {
         &self.placements
     }
 
-    /// The entity of `player`'s seat, for a camera and a screen of that person: of the entities
-    /// that the player's role `controls`, the one at the player's place among those who hold the
-    /// role, by their numbers. The first if more hold it than it controls. Reads the world only, so
-    /// who watches changes no state. `None` for a player without a role, or in a world where input
-    /// doesn't go by role.
+    /// The entity of `player`'s seat, for a camera and a screen of that person. Seats are numbered
+    /// over the roles in the project's order: with a role of 1 seat first, the 2 seats of the next
+    /// are players 1 and 2. A player whose number is among the seats of their role has the entity
+    /// that the role `controls` at that place, so a seat keeps its entity when another one leaves.
+    /// Another holder, such as one who chose the role, has the first entity that no such holder
+    /// has, by their numbers, and the first one if none is left. A role without a limit has the
+    /// numbers from its first on, as [`Seats`] gives it every newcomer then: a role after it has
+    /// none. Reads the world only, so who watches changes no state. `None` for a player without a
+    /// role, or in a world where input doesn't go by role.
     #[must_use]
     pub fn seat_entity(&self, player: u32) -> Option<Entity> {
         if !self.by_role {
@@ -629,12 +638,31 @@ impl Runtime {
         let seated = self.world.resource::<Seated>();
         let index = usize::try_from(player).ok()?;
         let role = seated.0.get(index)?.as_ref()?;
-        let place = seated.0[..index]
-            .iter()
-            .filter(|other| other.as_ref() == Some(role))
-            .count();
         let entities = self.roles.get(role)?;
-        entities.get(place).or(entities.first()).copied()
+        // The place of a holder among the numbered seats, where the role has an entity.
+        let place = |holder: usize| {
+            let (first, end) = *self.numbered.get(role)?;
+            let number = u32::try_from(holder).ok()?;
+            if number < first || end.is_some_and(|end| number >= end) {
+                return None;
+            }
+            let at = usize::try_from(number - first).ok()?;
+            (at < entities.len()).then_some(at)
+        };
+        if let Some(at) = place(index) {
+            return entities.get(at).copied();
+        }
+        let holders = (seated.0.iter().enumerate())
+            .filter(|(_, held)| held.as_ref() == Some(role))
+            .map(|(holder, _)| holder);
+        let mut taken: BTreeSet<usize> = holders.clone().filter_map(place).collect();
+        let free = |taken: &BTreeSet<usize>| (0..entities.len()).find(|at| !taken.contains(at));
+        for _ in holders.filter(|holder| *holder < index && place(*holder).is_none()) {
+            if let Some(at) = free(&taken) {
+                taken.insert(at);
+            }
+        }
+        entities.get(free(&taken).unwrap_or(0)).copied()
     }
 
     fn check(&self, actions: &BTreeMap<String, f64>) -> Result<(), Error> {
@@ -972,6 +1000,23 @@ fn content_hash(name: &str, documents: &[Document], bodies: &[Body]) -> u64 {
         write_body(body, &mut bytes);
     }
     xxh3_64(&bytes)
+}
+
+/// The seats of each role, numbered over the roles in the order of the project: the first number
+/// and the one after the last, `None` for a role without a limit. A role after one without a limit
+/// has no numbered seats.
+fn numbered(roles: &[kepler_project::Role]) -> BTreeMap<String, (u32, Option<u32>)> {
+    let mut numbered = BTreeMap::new();
+    let mut next = Some(0_u32);
+    for role in roles {
+        let Some(first) = next else {
+            break;
+        };
+        let end = role.seats.map(|seats| first.saturating_add(seats));
+        numbered.entry(role.name.clone()).or_insert((first, end));
+        next = end;
+    }
+    numbered
 }
 
 /// `content` with the entities of each role, by name, in the order of the placements.
